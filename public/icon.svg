@@ -1,18 +1,26 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0B1120" />
-      <stop offset="50%" stop-color="#1E1B4B" />
-      <stop offset="100%" stop-color="#070A12" />
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.45" />
+      <stop offset="55%" stop-color="#0284C7" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#060B17" stop-opacity="1" />
+    </radialGradient>
+    <linearGradient id="hudRing" x1="64" y1="64" x2="448" y2="448" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="50%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#818CF8" />
     </linearGradient>
-    <linearGradient id="accent" x1="96" y1="96" x2="416" y2="416" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6366F1" />
-      <stop offset="55%" stop-color="#8B5CF6" />
-      <stop offset="100%" stop-color="#06B6D4" />
+    <linearGradient id="xBlade" x1="164" y1="164" x2="348" y2="348" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F0F9FF" />
+      <stop offset="55%" stop-color="#67E8F9" />
+      <stop offset="100%" stop-color="#38BDF8" />
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="116" fill="url(#bg)" />
-  <rect x="64" y="64" width="384" height="384" rx="92" fill="url(#accent)" fill-opacity="0.18" stroke="url(#accent)" stroke-width="10" />
-  <path d="M196 154L362 256L196 358V154Z" fill="#FFFFFF" stroke="#E0E7FF" stroke-width="8" stroke-linejoin="round" />
-  <circle cx="372" cy="144" r="22" fill="#22D3EE" />
+  <rect width="512" height="512" rx="116" fill="#060B17" />
+  <circle cx="256" cy="256" r="228" fill="url(#coreGlow)" />
+  <circle cx="256" cy="256" r="196" stroke="url(#hudRing)" stroke-width="16" stroke-dasharray="190 70 96 70 240 70" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="146" stroke="#22D3EE" stroke-width="10" stroke-dasharray="110 64 52 64" stroke-linecap="round" opacity="0.72" />
+  <path d="M256 36V76M256 436V476M36 256H76M436 256H476" stroke="#38BDF8" stroke-width="14" stroke-linecap="round" opacity="0.85" />
+  <path d="M180 180L332 332M332 180L180 332" stroke="url(#xBlade)" stroke-width="34" stroke-linecap="round" />
+  <circle cx="256" cy="256" r="28" fill="#ECFEFF" />
 </svg>

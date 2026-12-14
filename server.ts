@@ -23,12 +23,14 @@ import {
   upsertUserProject,
 } from './src/db/queries.ts';
 import { optionalAuth, type AuthenticatedRequest } from './src/middleware/auth.ts';
+import { registerIdxPreviewRoutes } from './src/server/idxPreviewServer.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
 app.use(express.json({ limit: '35mb' }));
+registerIdxPreviewRoutes(app);
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');

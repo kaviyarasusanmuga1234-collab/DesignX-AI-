@@ -540,20 +540,20 @@ export const CompactToolSearch: React.FC<CompactToolSearchProps> = ({
   };
 
   return (
-    <div ref={wrapRef} className="relative">
+    <div ref={wrapRef} className="relative shrink-0">
       <button
         type="button"
         onClick={() => onOpenChange(!open)}
         title="Search all UI Components, Layers, Files & Tools (Ctrl+K)"
-        className={`h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs transition-all border ${
+        className={`h-7 xl:h-8 px-1.5 xl:px-2 rounded-lg flex items-center gap-1 text-xs transition-all border whitespace-nowrap shrink-0 cursor-pointer ${
           open
             ? 'bg-violet-600/25 border-violet-400/60 text-white shadow-[0_0_16px_rgba(124,58,237,0.35)]'
             : 'bg-[#10162A]/90 border-[#243054] text-slate-300 hover:text-white hover:border-cyan-400/50'
         }`}
       >
         <Search className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-        <span className="hidden md:inline text-[11px] text-slate-400">Search UI components...</span>
-        <span className="hidden xl:inline text-[9px] font-mono text-slate-500 px-1 py-0.5 rounded bg-white/5">
+        <span className="hidden xl:inline text-[11px] text-slate-300">Search</span>
+        <span className="hidden 2xl:inline text-[9px] font-mono text-slate-500 px-1 py-0.5 rounded bg-white/5">
           Ctrl+K
         </span>
       </button>

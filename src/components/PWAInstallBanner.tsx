@@ -13,11 +13,12 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={promptInstall}
-        title="Install Jarvis Code Studio as an offline app"
-        className="h-8 px-2.5 rounded-lg bg-gradient-to-r from-violet-600/80 to-cyan-500/80 hover:brightness-110 border border-cyan-300/40 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-[0_0_14px_rgba(34,211,238,0.28)] transition-all shrink-0"
+        title="Install Design X as an offline app"
+        aria-label="Install Design X"
+        className="w-7 h-7 xl:w-8 xl:h-8 2xl:w-auto 2xl:px-2.5 rounded-lg bg-gradient-to-r from-violet-600/80 to-cyan-500/80 hover:brightness-110 border border-cyan-300/40 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 shadow-[0_0_14px_rgba(34,211,238,0.28)] transition-all shrink-0 cursor-pointer"
       >
-        <Download className="w-3.5 h-3.5" />
-        <span className="hidden lg:inline">Install App</span>
+        <Download className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden 2xl:inline whitespace-nowrap">Install</span>
       </button>
     );
   }
@@ -28,11 +29,12 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          title="Install on iPhone or iPad"
-          className="h-8 px-2.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/30 text-cyan-200 text-[11px] font-semibold flex items-center gap-1.5 transition-all shrink-0"
+          title="Install Design X on iPhone or iPad"
+          aria-label="Install Design X on iOS"
+          className="w-7 h-7 xl:w-8 xl:h-8 2xl:w-auto 2xl:px-2.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-cyan-400/30 text-cyan-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer"
         >
-          <Share className="w-3.5 h-3.5" />
-          <span className="hidden lg:inline">Install on iOS</span>
+          <Share className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden 2xl:inline whitespace-nowrap">Install</span>
         </button>
 
         {showIOSGuide && (

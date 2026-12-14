@@ -53,15 +53,16 @@ import {
   DesignPage,
   DeviceType,
   ElementType,
+  ImportedCodebaseMeta,
   PageTransitionType,
   PrototypeConnection,
   WorkspaceMode,
 } from '../types/design';
 import { downloadFrameSVG, exportFrameRaster } from '../utils/codeGenerator';
-import { buildImportedPreviewDoc } from '../utils/reactProjectRunner';
 import { CanvasElementRenderer } from './CanvasElementRenderer';
 import { CanvasMinimapNavigator } from './CanvasMinimapNavigator';
 import { DraggableHudWidget } from './DraggableHudWidget';
+import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 
 interface InfiniteCanvasProps {
@@ -143,6 +144,7 @@ interface InfiniteCanvasProps {
   ) => void;
   onEditRunningFile?: (filePath: string) => void;
   onClearViewingFile?: () => void;
+  onUpdateImportedMeta?: (patch: Partial<ImportedCodebaseMeta>) => void;
   liveLinkEditActive?: boolean;
   onToggleLiveLinkEdit?: () => void;
 }
@@ -256,6 +258,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onExtendScrollSection,
   onEditRunningFile,
   onClearViewingFile,
+  onUpdateImportedMeta,
   liveLinkEditActive,
   onToggleLiveLinkEdit,
 }) => {
@@ -296,13 +299,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [spacePressed, setSpacePressed] = useState(false);
   const [scrollMenuFrameId, setScrollMenuFrameId] = useState<string | null>(null);
   const [liveCanvasOverlayEdit, setLiveCanvasOverlayEdit] = useState<Record<string, boolean>>({});
-  const [liveReloadNonce, setLiveReloadNonce] = useState(0);
   const liveIframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
-
-  const importedLiveDoc = useMemo(
-    () => (page.importedCode ? buildImportedPreviewDoc(page.importedCode) : ''),
-    [page.importedCode]
-  );
 
   useEffect(() => {
     Object.values(liveIframeRefs.current).forEach((iframe) => {
@@ -313,7 +310,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         );
       }
     });
-  }, [liveLinkEditActive, importedLiveDoc, liveReloadNonce]);
+  }, [liveLinkEditActive, page.importedCode?.liveRevision]);
 
   const scrollCanvasVertically = useCallback(
     (direction: 'up' | 'down', targetFrameId?: string) => {
@@ -1656,128 +1653,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         </div>
                       )}
 
-                      {/* Live Imported React / HTML Running Application Output */}
-                      {page.importedCode && frame.liveCodePreview && importedLiveDoc && (
-                        <div className="absolute inset-0 z-10 bg-white">
-                          <iframe
-                            ref={(el) => {
+                      {/* Live Imported React / HTML Application — Google IDX Preview & Local Server */}
+                      {page.importedCode && frame.liveCodePreview && (
+                        <div className="absolute inset-0 z-10 bg-[#0B101C]">
+                          <IdxWebPreviewFrame
+                            importedCode={page.importedCode}
+                            title={`IDX Preview · ${page.importedCode.projectName} (${frame.device})`}
+                            compact={frame.width <= 520}
+                            interactive={!Boolean(liveCanvasOverlayEdit[frame.id] || spacePressed)}
+                            liveEditActive={Boolean(liveLinkEditActive)}
+                            overlayEditActive={Boolean(liveCanvasOverlayEdit[frame.id])}
+                            onToggleLiveEdit={onToggleLiveLinkEdit}
+                            onToggleOverlayEdit={() =>
+                              setLiveCanvasOverlayEdit((prev) => ({
+                                ...prev,
+                                [frame.id]: !prev[frame.id],
+                              }))
+                            }
+                            onOpenCodeFile={onEditRunningFile}
+                            onClearViewingFile={onClearViewingFile}
+                            onUpdateImportedMeta={onUpdateImportedMeta}
+                            iframeRefCallback={(el: HTMLIFrameElement | null) => {
                               liveIframeRefs.current[frame.id] = el;
                             }}
-                            onLoad={(e) => {
-                              if (liveLinkEditActive && e.currentTarget.contentWindow) {
-                                e.currentTarget.contentWindow.postMessage(
-                                  { type: '__JARVIS_LIVE_EDIT_MODE__', enabled: true },
-                                  '*'
-                                );
-                              }
-                            }}
-                            key={`${page.id}_${frame.id}_${page.importedCode.entryFile}_${page.importedCode.viewingFile || ''}_${page.importedCode.liveRevision || 0}_${liveReloadNonce}`}
-                            title={`Live ${page.importedCode.projectName} (${frame.device})`}
-                            sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-                            srcDoc={importedLiveDoc}
-                            className={`w-full h-full border-0 bg-white ${
-                              liveCanvasOverlayEdit[frame.id] || spacePressed
-                                ? 'pointer-events-none'
-                                : 'pointer-events-auto'
-                            }`}
                           />
-                          {/* Compact Frame Live Mode Controls */}
-                          <div
-                            onMouseDown={(e) => e.stopPropagation()}
-                            className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#080C18]/90 border border-cyan-400/40 backdrop-blur-md shadow-lg"
-                          >
-                            <span
-                              className={`w-2 h-2 rounded-full animate-pulse ml-0.5 ${
-                                page.importedCode.viewingFile ? 'bg-amber-400' : 'bg-emerald-400'
-                              }`}
-                            />
-                            <span
-                              className="text-[10px] font-bold text-cyan-200 px-1 max-w-[160px] truncate"
-                              title={page.importedCode.viewingFile || page.importedCode.entryFile}
-                            >
-                              {page.importedCode.viewingFile
-                                ? `Viewing: ${page.importedCode.viewingFile.split('/').pop()}`
-                                : page.importedCode.entryFile.split('/').pop() || page.importedCode.kind}
-                            </span>
-                            {page.importedCode.viewingFile && onClearViewingFile && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onClearViewingFile();
-                                }}
-                                title="Return from file viewer to running live app"
-                                className="px-2 py-0.5 rounded bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/45 text-[10px] font-bold text-emerald-100 transition-colors"
-                              >
-                                Back to App
-                              </button>
-                            )}
-                            {onToggleLiveLinkEdit && !page.importedCode.viewingFile && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onToggleLiveLinkEdit();
-                                }}
-                                title="Click elements directly on the live React preview to edit text & styles"
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
-                                  liveLinkEditActive
-                                    ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow-[0_0_12px_rgba(34,211,238,0.45)]'
-                                    : 'bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-100'
-                                }`}
-                              >
-                                {liveLinkEditActive ? 'Live Edit: ON' : 'Live Edit'}
-                              </button>
-                            )}
-                            {onEditRunningFile && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onEditRunningFile(
-                                    page.importedCode!.viewingFile || page.importedCode!.entryFile
-                                  );
-                                }}
-                                title="Edit this file in live code editor"
-                                className="px-2 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-[10px] font-semibold text-sky-100 transition-colors"
-                              >
-                                Edit Code
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setLiveCanvasOverlayEdit((prev) => ({
-                                  ...prev,
-                                  [frame.id]: !prev[frame.id],
-                                }));
-                              }}
-                              title={
-                                liveCanvasOverlayEdit[frame.id]
-                                  ? 'Switch to Live App Interaction'
-                                  : 'Switch to Canvas Overlay Edit Mode'
-                              }
-                              className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors ${
-                                liveCanvasOverlayEdit[frame.id]
-                                  ? 'bg-violet-600 text-white'
-                                  : 'bg-white/10 text-slate-200 hover:bg-white/20'
-                              }`}
-                            >
-                              {liveCanvasOverlayEdit[frame.id] ? 'Overlay Edit' : 'Interact'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setLiveReloadNonce((n) => n + 1);
-                              }}
-                              title="Reload Live App"
-                              className="p-1 rounded bg-white/10 hover:bg-white/20 text-slate-200"
-                            >
-                              <RotateCw className="w-3 h-3" />
-                            </button>
-                          </div>
                         </div>
                       )}
 

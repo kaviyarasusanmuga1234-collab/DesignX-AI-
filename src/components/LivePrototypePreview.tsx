@@ -12,11 +12,11 @@ import {
   Tablet,
   X,
 } from 'lucide-react';
-import { DesignPage, DeviceType, PrototypeConnection } from '../types/design';
+import { DesignPage, DeviceType, ImportedCodebaseMeta, PrototypeConnection } from '../types/design';
 import { CanvasElementRenderer } from './CanvasElementRenderer';
+import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 import { reflowFrameToDevice } from '../utils/responsiveReflow';
-import { buildImportedPreviewDoc } from '../utils/reactProjectRunner';
 
 interface LivePrototypePreviewProps {
   isOpen: boolean;
@@ -24,6 +24,7 @@ interface LivePrototypePreviewProps {
   page: DesignPage;
   initialFrameId?: string | null;
   initialDevice?: DeviceType;
+  onUpdateImportedMeta?: (patch: Partial<ImportedCodebaseMeta>) => void;
 }
 
 type ResponsiveMode = 'native' | 'mobile' | 'tablet' | 'laptop' | 'desktop';
@@ -53,6 +54,7 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
   page,
   initialFrameId,
   initialDevice,
+  onUpdateImportedMeta,
 }) => {
   const firstId = initialFrameId || page.frames[0]?.id || '';
   const [history, setHistory] = useState<string[]>([firstId]);
@@ -98,11 +100,6 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
     page.importedCode &&
       page.importedCode.files.length > 0 &&
       (rawActiveFrame?.liveCodePreview || (rawActiveFrame && rawActiveFrame.elements.length === 0))
-  );
-
-  const importedPreviewDoc = useMemo(
-    () => (isLiveImportedCode && page.importedCode ? buildImportedPreviewDoc(page.importedCode) : ''),
-    [isLiveImportedCode, page.importedCode]
   );
 
   // Reflow visual canvas frames accurately when simulating a different device viewport
@@ -369,22 +366,8 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
                   : 'border border-white/20'
             }`}
           >
-            {isLiveImportedCode && importedPreviewDoc ? (
-              <div className="w-full h-full flex flex-col bg-white">
-                {/* Browser / Device Simulation Top Bar */}
-                {!isMobileLike && (
-                  <div className="h-8 px-3 bg-[#0E1426] border-b border-white/10 flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
-                      <span className="w-2.5 h-2.5 rounded-full bg-amber-400/80" />
-                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-400/80" />
-                    </div>
-                    <div className="px-3 py-0.5 rounded-md bg-[#070B16] border border-white/10 text-[10px] font-mono text-slate-300 truncate max-w-[60%]">
-                      localhost:3000/{page.importedCode?.projectName.toLowerCase().replace(/\s+/g, '-')} · {deviceSpec.label}
-                    </div>
-                    <span className="text-[10px] font-bold text-emerald-400 uppercase">Live</span>
-                  </div>
-                )}
+            {isLiveImportedCode && page.importedCode ? (
+              <div className="w-full h-full flex flex-col bg-[#0B101C]">
                 {isMobileLike && (
                   <div className="h-7 px-5 bg-[#090D18] text-white/90 flex items-center justify-between text-[10px] font-semibold shrink-0">
                     <span>9:41</span>
@@ -392,13 +375,15 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
                     <span>5G</span>
                   </div>
                 )}
-                <iframe
-                  key={`live_sim_${page.id}_${responsiveMode}_${page.importedCode?.liveRevision || 0}_${iframeReloadKey}`}
-                  title={`Live Simulation - ${page.importedCode?.projectName}`}
-                  sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-                  srcDoc={importedPreviewDoc}
-                  className="flex-1 w-full border-0 bg-white"
-                />
+                <div className="flex-1 min-h-0">
+                  <IdxWebPreviewFrame
+                    key={`live_idx_${page.id}_${iframeReloadKey}`}
+                    importedCode={page.importedCode}
+                    title={`Live IDX Preview - ${page.importedCode.projectName}`}
+                    compact={isMobileLike}
+                    onUpdateImportedMeta={onUpdateImportedMeta}
+                  />
+                </div>
               </div>
             ) : (
               <>

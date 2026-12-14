@@ -5,6 +5,8 @@ import {
   Bug,
   Check,
   Code2,
+  Columns2,
+  Eye,
   FileCode2,
   FolderOpen,
   Globe,
@@ -138,6 +140,7 @@ import {
 } from './components/UserProfileModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
 import { TerminalModal } from './components/TerminalModal';
+import { BuildStudioPreviewWorkspace } from './components/BuildStudioPreviewWorkspace';
 import { generateEditableFramesFromAnalysis } from './utils/uiDesignAnalyzer';
 
 const LOCAL_STORAGE_KEY = 'designx_ai_active_project_v1';
@@ -148,12 +151,18 @@ function loadInitialProject(): DesignProject {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as DesignProject;
-      if (parsed?.pages?.length) return parsed;
+      if (parsed?.pages?.length) {
+        if (!parsed.sectionTitle || parsed.sectionTitle === 'Jarvis Code Studio') {
+          parsed.sectionTitle = 'DesignX';
+        }
+        return parsed;
+      }
     }
   } catch {
     // ignore corrupted local storage
   }
-  return createInitialProject();
+  const fresh = createInitialProject();
+  return { ...fresh, sectionTitle: 'DesignX' };
 }
 
 interface TopIconButtonProps {
@@ -163,6 +172,7 @@ interface TopIconButtonProps {
   onClick: () => void;
   disabled?: boolean;
   variant?: 'mode' | 'ghost' | 'accent' | 'cyan';
+  tooltipAlign?: 'left' | 'center' | 'right';
   children: React.ReactNode;
 }
 
@@ -173,34 +183,44 @@ const TopIconButton: React.FC<TopIconButtonProps> = ({
   onClick,
   disabled,
   variant = 'ghost',
+  tooltipAlign = 'center',
   children,
 }) => {
   const baseClass =
     variant === 'mode'
       ? active
-        ? 'bg-violet-600 text-white shadow-[0_0_18px_rgba(109,74,255,0.45)]'
+        ? 'bg-violet-600 text-white shadow-[0_0_16px_rgba(109,74,255,0.45)]'
         : 'text-slate-400 hover:text-white hover:bg-white/8'
       : variant === 'accent'
-        ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-[0_0_16px_rgba(109,74,255,0.4)]'
+        ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-[0_0_14px_rgba(109,74,255,0.4)]'
         : variant === 'cyan'
           ? 'bg-[#11172A] hover:bg-[#192340] border border-cyan-400/40 text-cyan-200'
           : active
             ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
             : 'text-slate-300 hover:text-white hover:bg-white/8';
 
+  const tooltipPosClass =
+    tooltipAlign === 'right'
+      ? 'right-0'
+      : tooltipAlign === 'left'
+        ? 'left-0'
+        : 'left-1/2 -translate-x-1/2';
+
   return (
-    <div className="relative group/tip">
+    <div className="relative group/tip shrink-0">
       <button
         type="button"
         disabled={disabled}
         onClick={onClick}
         aria-label={title}
-        className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all disabled:opacity-30 cursor-pointer ${baseClass}`}
+        className={`w-7 h-7 xl:w-8 xl:h-8 rounded-lg flex items-center justify-center transition-all disabled:opacity-30 cursor-pointer ${baseClass}`}
       >
         {children}
       </button>
       {/* Crisp Hover Definition Tooltip */}
-      <div className="pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity duration-150 absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-48 px-3 py-2 rounded-xl bg-[#0F162C] border border-[#2A3762] shadow-[0_14px_34px_rgba(0,0,0,0.75)] text-left">
+      <div
+        className={`pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity duration-150 absolute top-full ${tooltipPosClass} mt-2 z-50 w-48 px-3 py-2 rounded-xl bg-[#0F162C] border border-[#2A3762] shadow-[0_14px_34px_rgba(0,0,0,0.75)] text-left`}
+      >
         <div className="text-[11px] font-bold text-white leading-tight">{title}</div>
         <div className="text-[10px] text-slate-300 mt-0.5 leading-snug">{definition}</div>
       </div>
@@ -250,6 +270,7 @@ function JarvisStudioWorkspace() {
   const [responsiveHudOpen, setResponsiveHudOpen] = useState(false);
 
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
+  const [studioView, setStudioView] = useState<'canvas' | 'preview' | 'split'>('canvas');
   const [leftTab, setLeftTab] = useState<LeftSidebarTab>('components');
   const [rightTab, setRightTab] = useState<RightInspectorTab>('design');
   const [zoom, setZoom] = useState(0.82);
@@ -2780,6 +2801,7 @@ function JarvisStudioWorkspace() {
     setSelectedFrameId(firstId);
     setSelectedElementId(null);
     setSelectedElementIds([]);
+    setStudioView('canvas');
     if (firstId) {
       setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 90);
     }
@@ -2806,8 +2828,8 @@ function JarvisStudioWorkspace() {
           }
 
           if (action === 'live_preview') {
-            setPreviewOpen(true);
-            notify('Opened Live Responsive Preview via Voice!');
+            setStudioView('preview');
+            notify('Opened Live React App Preview via Voice!');
             return;
           }
 
@@ -2835,7 +2857,7 @@ function JarvisStudioWorkspace() {
             return;
           }
 
-          // run_project or run_file: launch in PowerShell Terminal + live dashboard canvas
+          // run_project or run_file: open live Build Preview + launch in PowerShell Terminal
           const entryFile =
             requestedFile ||
             activePage.importedCode?.entryFile ||
@@ -2843,6 +2865,7 @@ function JarvisStudioWorkspace() {
             'src/App.tsx';
           const norm = entryFile.replace(/\\/g, '/');
           const dir = norm.includes('/') ? norm.slice(0, norm.lastIndexOf('/')) : '';
+          setStudioView('preview');
           setTerminalLaunchPath({ path: dir, nonce: Date.now() });
           setTerminalLaunchCmd({
             cmd: requestedFile ? `run ${requestedFile}` : 'npm run dev',
@@ -3510,174 +3533,259 @@ function JarvisStudioWorkspace() {
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#070A12] text-slate-100 overflow-hidden">
-      {/* Top Studio Header Bar — Smooth Hover Lift, Glowing Border & Editable Section Title + Navigation Subtitle */}
-      <header className="dx-studio-header h-14 px-3 bg-[#090D19] flex items-center justify-between gap-2 shrink-0 z-40">
-        {/* Zone 1: Left Panel Toggle + Brand + Editable Section Title & Navigation Subtitle */}
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+      {/* Top Studio Header Bar — Zero-Clipping Responsive Glassmorphic Bar + Jarvis Arc-Reactor DesignX Logo */}
+      <header className="dx-studio-header min-h-12 h-auto py-1.5 px-2 bg-[#090D19]/95 backdrop-blur-xl flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 shrink-0 z-40">
+        {/* Zone 1: Left Panel Toggle + Jarvis Arc-Reactor DesignX Logo & Editable Project Title */}
+        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
           <TopIconButton
             title={leftPanelOpen ? 'Hide Left Studio Panel' : 'Show Left Studio Panel'}
-            definition="Toggle Components, Templates, Shapes, Uploads, Layers, and Projects drawer."
+            definition="Toggle Components, Files Explorer, Templates, Shapes, Layers, and Projects drawer."
             active={leftPanelOpen}
+            tooltipAlign="left"
             onClick={() => setLeftPanelOpen((v) => !v)}
           >
-            <PanelLeft className="w-4 h-4" />
+            <PanelLeft className="w-3.5 h-3.5" />
           </TopIconButton>
 
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#EC4899] via-[#7C3AED] to-[#22D3EE] flex items-center justify-center shadow-[0_0_20px_rgba(124,58,237,0.45)] shrink-0">
-            <svg viewBox="0 0 24 24" className="w-4 h-4 fill-white">
-              <path d="M5 4l14 8-14 8V4z" />
+          {/* Jarvis Arc-Reactor + X Blade Brand Emblem */}
+          <div
+            title="DesignX — Jarvis AI Visual & React Build Studio"
+            className="w-8 h-8 rounded-xl bg-[#070D1D] border border-cyan-400/40 flex items-center justify-center shadow-[0_0_18px_rgba(34,211,238,0.35)] shrink-0 relative overflow-hidden"
+          >
+            <svg viewBox="0 0 64 64" className="w-7 h-7" aria-hidden="true">
+              <defs>
+                <linearGradient id="dxHeaderArc" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#38BDF8" />
+                  <stop offset="50%" stopColor="#22D3EE" />
+                  <stop offset="100%" stopColor="#8B5CF6" />
+                </linearGradient>
+                <radialGradient id="dxHeaderCore" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#FFFFFF" />
+                  <stop offset="45%" stopColor="#22D3EE" />
+                  <stop offset="100%" stopColor="#0EA5E9" stopOpacity="0" />
+                </radialGradient>
+              </defs>
+              {/* Outer Jarvis HUD Ring */}
+              <circle
+                cx="32"
+                cy="32"
+                r="26"
+                fill="none"
+                stroke="url(#dxHeaderArc)"
+                strokeWidth="2"
+                strokeOpacity="0.9"
+              />
+              {/* Segmented Arc-Reactor HUD Ring */}
+              <circle
+                cx="32"
+                cy="32"
+                r="21"
+                fill="none"
+                stroke="#38BDF8"
+                strokeWidth="1.8"
+                strokeDasharray="11 5 4 5"
+                strokeLinecap="round"
+                strokeOpacity="0.85"
+              />
+              {/* 4 Cardinal Jarvis HUD Ticks */}
+              <path
+                d="M32 3V9M32 55V61M3 32H9M55 32H61"
+                stroke="#67E8F9"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+              />
+              {/* Metallic Glowing X Blades */}
+              <path
+                d="M21 21L43 43M43 21L21 43"
+                stroke="url(#dxHeaderArc)"
+                strokeWidth="5.2"
+                strokeLinecap="round"
+              />
+              {/* Arc Reactor Glowing Core */}
+              <circle cx="32" cy="32" r="7.5" fill="url(#dxHeaderCore)" />
+              <circle cx="32" cy="32" r="3" fill="#ECFEFF" />
             </svg>
           </div>
 
-          <div className="hidden sm:flex flex-col min-w-0 leading-tight">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <input
-                value={project.sectionTitle ?? 'Jarvis Code Studio'}
-                onChange={(e) =>
-                  setProject((prev) => ({ ...prev, sectionTitle: e.target.value }))
-                }
-                aria-label="Editable section title"
-                title="Click to edit section title"
-                className="bg-transparent font-extrabold text-xs tracking-tight text-cyan-100 hover:text-white focus:text-white outline-none border-b border-transparent focus:border-cyan-400 w-32 md:w-40 truncate"
-              />
-              <span className="text-slate-600 text-xs">/</span>
-              <input
-                value={project.name}
-                onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
-                aria-label="Project name"
-                title="Click to edit project name"
-                className="bg-transparent text-xs font-semibold text-slate-300 hover:text-white focus:text-white outline-none border-b border-transparent focus:border-violet-500 w-24 md:w-32 truncate"
-              />
-            </div>
-            <div className="flex items-center gap-2 min-w-0">
-              <input
-                value={project.navSubtitle ?? 'Visual Design · Prototype · Code & Security'}
-                onChange={(e) =>
-                  setProject((prev) => ({ ...prev, navSubtitle: e.target.value }))
-                }
-                aria-label="Editable navigation subtitle"
-                title="Click to edit navigation subtitle"
-                className="bg-transparent text-[10px] font-medium text-slate-400 hover:text-cyan-200 focus:text-cyan-200 outline-none border-b border-transparent focus:border-cyan-400/70 w-44 md:w-60 truncate"
-              />
-            </div>
+          <div className="hidden sm:flex items-center gap-1 min-w-0 leading-tight">
+            <input
+              value={
+                project.sectionTitle && project.sectionTitle !== 'Jarvis Code Studio'
+                  ? project.sectionTitle
+                  : 'DesignX'
+              }
+              onChange={(e) =>
+                setProject((prev) => ({ ...prev, sectionTitle: e.target.value }))
+              }
+              aria-label="DesignX brand title"
+              title="DesignX — click to customize studio title"
+              className="bg-transparent font-black text-[13px] tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-cyan-300 via-sky-200 to-violet-300 focus:text-white focus:bg-none outline-none border-b border-transparent focus:border-cyan-400 w-[72px] truncate"
+            />
+            <span className="text-slate-600 text-xs hidden lg:inline">/</span>
+            <input
+              value={project.name}
+              onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
+              aria-label="Project name"
+              title="Click to edit project name"
+              className="hidden lg:block bg-transparent text-[11px] font-semibold text-slate-300 hover:text-white focus:text-white outline-none border-b border-transparent focus:border-violet-500 w-20 2xl:w-28 truncate"
+            />
           </div>
         </div>
 
-        {/* Zone 2: Icon-Only Core Studio Modes with Hover Definitions */}
-        <nav className="flex items-center gap-1 p-1 rounded-xl bg-[#0F1526] border border-[#1E2744]">
-          {(
-            [
-              {
-                id: 'design',
-                title: 'Design Studio',
-                definition: 'Edit frames, components, shapes, typography, glassmorphism, and auto-layout.',
-                Icon: Palette,
-              },
-              {
-                id: 'prototype',
-                title: 'Interactive Prototype',
-                definition: 'Drag cyan handles between frames to wire clean orthogonal navigation flows.',
-                Icon: Link2,
-              },
-              {
-                id: 'code',
-                title: 'Convert to Code',
-                definition: 'Inspect and export production React + Tailwind TSX, HTML/CSS, SVG, PNG, or ZIP.',
-                Icon: Code2,
-              },
-              {
-                id: 'assets',
-                title: 'Assets & Media',
-                definition: 'Generate vector illustrations, manage stock visuals, and set frame media backgrounds.',
-                Icon: ImageIcon,
-              },
-            ] as {
-              id: WorkspaceMode;
-              title: string;
-              definition: string;
-              Icon: React.ComponentType<{ className?: string }>;
-            }[]
-          ).map(({ id, title, definition, Icon }) => (
-            <TopIconButton
-              key={id}
-              title={title}
-              definition={definition}
-              variant="mode"
-              active={workspaceMode === id}
-              onClick={() => handleModeSwitch(id)}
+        {/* Zone 2: Google AI Studio Build View Switcher (Canvas / App Preview / Split) + Core Studio Tools */}
+        <nav className="flex items-center gap-0.5 p-0.5 rounded-xl bg-[#0F1526] border border-[#1E2744] shrink-0">
+          {/* Google AI Studio Build Workspace Switcher */}
+          <div className="flex items-center gap-0.5 bg-[#090D19] p-0.5 rounded-lg border border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                setStudioView('canvas');
+                handleModeSwitch('design');
+              }}
+              title="Visual Canvas Editor"
+              className={`h-6 xl:h-7 px-1.5 xl:px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                studioView === 'canvas'
+                  ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(124,58,237,0.45)]'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
             >
-              <Icon className="w-4 h-4" />
-            </TopIconButton>
-          ))}
+              <Palette className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Canvas</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioView('preview')}
+              title="Google AI Studio Build Live React Preview & Visual Click-to-Edit"
+              className={`h-6 xl:h-7 px-1.5 xl:px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                studioView === 'preview'
+                  ? 'bg-gradient-to-r from-cyan-500 to-sky-500 text-slate-950 font-bold shadow-[0_0_14px_rgba(34,211,238,0.45)]'
+                  : 'text-cyan-300/85 hover:text-cyan-100 hover:bg-cyan-500/10'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Preview</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioView('split')}
+              title="Split React Code + Live Preview Workspace"
+              className={`h-6 xl:h-7 px-1.5 xl:px-2 rounded-md text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer ${
+                studioView === 'split'
+                  ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow-[0_0_14px_rgba(124,58,237,0.45)]'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Split</span>
+            </button>
+          </div>
 
-          <div className="w-px h-5 bg-white/10 mx-0.5" />
+          <div className="w-px h-4 bg-white/10 mx-0.5" />
+
+          <TopIconButton
+            title="Interactive Prototype"
+            definition="Drag cyan handles between frames to wire clean orthogonal navigation flows."
+            variant="mode"
+            active={studioView === 'canvas' && workspaceMode === 'prototype'}
+            onClick={() => {
+              setStudioView('canvas');
+              handleModeSwitch('prototype');
+            }}
+          >
+            <Link2 className="w-3.5 h-3.5" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Convert to Code"
+            definition="Inspect and export production React + Tailwind TSX, HTML/CSS, SVG, PNG, or ZIP."
+            variant="mode"
+            active={codeStudioOpen}
+            onClick={() => handleModeSwitch('code')}
+          >
+            <Code2 className="w-3.5 h-3.5" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Assets & Media"
+            definition="Generate vector illustrations, manage stock visuals, and set frame media backgrounds."
+            variant="mode"
+            active={workspaceMode === 'assets'}
+            onClick={() => handleModeSwitch('assets')}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+          </TopIconButton>
 
           <TopIconButton
             title="URL Reverse-Engineer & Redesign"
-            definition="Reverse-engineer any public website URL (Ria-Extra) or totally redesign & bulk-style your project."
+            definition="Reverse-engineer any public website URL or redesign & bulk-style your project."
             active={urlStudioOpen}
             onClick={() => {
               setUrlStudioTab('url');
               setUrlStudioOpen(true);
             }}
           >
-            <Globe className="w-4 h-4 text-cyan-300" />
+            <Globe className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
 
           <TopIconButton
-            title="Interactive Terminal & AI Shell"
-            definition="Run shell commands, npm install, build scripts, and give direct prompt instructions to Jarvis AI."
+            title="PowerShell Terminal & AI Shell"
+            definition="Run files, npm scripts, detect & auto-fix runtime errors, and command DesignX AI."
             active={terminalOpen}
             onClick={() => setTerminalOpen(true)}
           >
-            <Terminal className="w-4 h-4 text-cyan-300" />
+            <Terminal className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
 
           <TopIconButton
             title="MCP Server (Claude / ChatGPT / Gemini)"
-            definition="Connect Claude Code, ChatGPT, Gemini CLI & Antigravity to live-control Jarvis Code Studio via MCP."
+            definition="Connect Claude Code, ChatGPT, Gemini CLI & Antigravity to live-control DesignX via MCP."
             active={mcpModalOpen}
             onClick={() => setMcpModalOpen(true)}
           >
-            <Plug className={`w-4 h-4 ${mcpConnected ? 'text-emerald-300' : 'text-violet-300'}`} />
+            <Plug className={`w-3.5 h-3.5 ${mcpConnected ? 'text-emerald-300' : 'text-violet-300'}`} />
           </TopIconButton>
 
           <TopIconButton
             title="Import Folder (React / HTML)"
-            definition="Import an entire React or HTML project folder, run live simulation, edit code, and convert to editable canvas."
+            definition="Import an entire React or HTML project folder, run live React preview, edit code, and convert to editable canvas."
             active={folderImportOpen}
             onClick={() => {
               setFolderSimMeta(activePage.importedCode || null);
               setFolderImportOpen(true);
             }}
           >
-            <FolderOpen className="w-4 h-4 text-emerald-300" />
+            <FolderOpen className="w-3.5 h-3.5 text-emerald-300" />
           </TopIconButton>
 
           <TopIconButton
             title="User Guide & Shortcuts"
-            definition="Searchable manual covering Jarvis voice, MCP server, URL reverse-engineering & all keyboard shortcuts."
+            definition="Searchable manual covering DesignX voice, MCP server, URL reverse-engineering & keyboard shortcuts."
             active={userGuideOpen}
             onClick={() => setUserGuideOpen(true)}
           >
-            <BookOpen className="w-4 h-4 text-cyan-300" />
+            <BookOpen className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
         </nav>
 
-        {/* Zone 3: Compact Search + Icon-Only Actions */}
-        <div className="flex items-center gap-1 shrink-0">
+        {/* Zone 3: Compact Search + All Studio Controls (100% Visible, Zero Clipping) */}
+        <div className="flex items-center gap-0.5 xl:gap-1 min-w-0 flex-wrap justify-end shrink-0">
           <CompactToolSearch
             open={toolSearchOpen}
             onOpenChange={setToolSearchOpen}
             page={activePage}
-            onAddElement={(type, overrides) => handleAddElement(type, overrides)}
+            onAddElement={(type, overrides) => {
+              setStudioView('canvas');
+              handleAddElement(type, overrides);
+            }}
             onSelectCanvasElement={(fId, eId) => {
+              setStudioView('canvas');
               setSelectedFrameId(fId);
               setSelectedElementId(eId);
               setSelectedElementIds([eId]);
               setFocusRequest({ frameId: fId, nonce: Date.now() });
             }}
             onSelectCanvasFrame={(fId) => {
+              setStudioView('canvas');
               setSelectedFrameId(fId);
               setSelectedElementId(null);
               setSelectedElementIds([]);
@@ -3694,7 +3802,10 @@ function JarvisStudioWorkspace() {
             }}
             onOpenTerminal={() => setTerminalOpen(true)}
             onApplyTemplate={handleApplyTemplate}
-            onAddFrame={handleAddFrame}
+            onAddFrame={(d) => {
+              setStudioView('canvas');
+              handleAddFrame(d);
+            }}
             onOpenCodeStudio={() => setCodeStudioOpen(true)}
             onOpenFolderImport={() => {
               setFolderSimMeta(activePage.importedCode || null);
@@ -3721,8 +3832,11 @@ function JarvisStudioWorkspace() {
               const fr = selectedFrame || activePage.frames[0];
               if (fr) downloadFrameSVG(fr);
             }}
-            onOpenPreview={() => setPreviewOpen(true)}
-            onToggleTimeline={() => setTimelineOpen((v) => !v)}
+            onOpenPreview={() => setStudioView('preview')}
+            onToggleTimeline={() => {
+              setStudioView('canvas');
+              setTimelineOpen((v) => !v);
+            }}
             onOpenGuide={() => setUserGuideOpen(true)}
           />
 
@@ -3732,18 +3846,18 @@ function JarvisStudioWorkspace() {
             active={findReplaceOpen}
             onClick={() => setFindReplaceOpen((v) => !v)}
           >
-            <Replace className="w-4 h-4 text-cyan-300" />
+            <Replace className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
 
           <TopIconButton
-            title={`Step-by-Step Bug Finder (${bugReport.isClean ? '0 Errors' : `${bugReport.bugs.length} Bug(s)`})`}
+            title={`Bug Finder (${bugReport.isClean ? '0 Errors' : `${bugReport.bugs.length} Bug(s)`})`}
             definition="Scan design frames, prototype links, accessibility & generated code step-by-step and fix bugs until 0 errors remain."
             active={bugFinderOpen}
             onClick={() => setBugFinderOpen(true)}
           >
             <span className="relative flex items-center justify-center">
               <Bug
-                className={`w-4 h-4 ${
+                className={`w-3.5 h-3.5 ${
                   bugReport.isClean ? 'text-emerald-400' : 'text-amber-300'
                 }`}
               />
@@ -3756,14 +3870,14 @@ function JarvisStudioWorkspace() {
           </TopIconButton>
 
           <TopIconButton
-            title={`Security Checkup & Red Team (${securityReport.score}% · ${securityReport.grade})`}
-            definition="Step-by-step security checkboxes, Red Team hacker team simulation, loophole patching, and AI hardening."
+            title={`Security Checkup (${securityReport.score}% · ${securityReport.grade})`}
+            definition="Step-by-step security checkboxes, Red Team simulation, loophole patching, and AI hardening."
             active={securityModalOpen}
             onClick={() => setSecurityModalOpen(true)}
           >
             <span className="relative flex items-center justify-center">
               <ShieldCheck
-                className={`w-4 h-4 ${
+                className={`w-3.5 h-3.5 ${
                   securityReport.score >= 95 ? 'text-emerald-400' : 'text-amber-300'
                 }`}
               />
@@ -3777,49 +3891,54 @@ function JarvisStudioWorkspace() {
 
           <TopIconButton
             title="Global Undo (Ctrl+Z)"
-            definition="Revert the last project-wide change across the studio. (Right-click any component for single-component undo.)"
+            definition="Revert the last project-wide change across the studio."
             disabled={!historyPast.length}
+            tooltipAlign="right"
             onClick={handleUndo}
           >
-            <Undo2 className="w-4 h-4" />
+            <Undo2 className="w-3.5 h-3.5" />
           </TopIconButton>
           <TopIconButton
             title="Global Redo (Ctrl+Shift+Z)"
             definition="Re-apply a globally undone change across the studio."
             disabled={!historyFuture.length}
+            tooltipAlign="right"
             onClick={handleRedo}
           >
-            <Redo2 className="w-4 h-4" />
+            <Redo2 className="w-3.5 h-3.5" />
           </TopIconButton>
 
           <TopIconButton
-            title="Live Prototype Preview"
+            title="Live Prototype Modal"
             definition="Play your interactive clickable prototype across mobile, tablet, and desktop viewports."
             variant="cyan"
+            tooltipAlign="right"
             onClick={() => setPreviewOpen(true)}
           >
-            <Play className="w-4 h-4 fill-current" />
+            <Play className="w-3.5 h-3.5 fill-current" />
           </TopIconButton>
 
           <TopIconButton
             title={savedJustNow ? 'Saved!' : 'Save Project (Ctrl+S)'}
             definition={
               authUser
-                ? 'Save and sync this project to your Cloud SQL account.'
+                ? 'Save and sync this project to your cloud account.'
                 : 'Save project snapshot locally or sign in to sync across devices.'
             }
+            tooltipAlign="right"
             onClick={handleSaveProject}
           >
             {savedJustNow ? (
-              <Check className="w-4 h-4 text-emerald-400" />
+              <Check className="w-3.5 h-3.5 text-emerald-400" />
             ) : (
-              <Save className="w-4 h-4" />
+              <Save className="w-3.5 h-3.5" />
             )}
           </TopIconButton>
 
           <TopIconButton
             title="Export Vector SVG"
             definition="Download the selected frame as a crisp high-resolution scalable vector SVG file."
+            tooltipAlign="right"
             onClick={() => {
               const target = selectedFrame || activePage.frames[0];
               if (!target) {
@@ -3830,19 +3949,20 @@ function JarvisStudioWorkspace() {
               notify(`Exported "${target.name}" as scalable vector SVG`);
             }}
           >
-            <FileCode2 className="w-4 h-4 text-cyan-300" />
+            <FileCode2 className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
 
           <TopIconButton
             title="Live QR & Link Share"
             definition="Show a scannable QR code & live link to experience your UI live on mobile, tablet, or laptop."
             variant="accent"
+            tooltipAlign="right"
             onClick={() => {
               setQrModalOpen(true);
               publishLiveShareNow(true);
             }}
           >
-            <QrCode className="w-4 h-4" />
+            <QrCode className="w-3.5 h-3.5" />
           </TopIconButton>
 
           <PWAInstallButton />
@@ -3856,25 +3976,25 @@ function JarvisStudioWorkspace() {
                 ? `${customProfile?.displayName || authUser?.displayName || authUser?.email} · Click to edit profile & photo`
                 : 'Profile & Google Sign-In · Click to set photo or sign in'
             }
-            className="h-8 pl-1 pr-2 rounded-lg bg-[#0F162B] hover:bg-[#17213E] border border-[#24325B] flex items-center gap-1.5 transition-all shrink-0"
+            className="h-7 xl:h-8 w-7 xl:w-8 2xl:w-auto 2xl:pl-1 2xl:pr-2 rounded-lg bg-[#0F162B] hover:bg-[#17213E] border border-[#24325B] flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer"
           >
             {customProfile?.photoURL || authUser?.photoURL ? (
               <img
                 src={customProfile?.photoURL || authUser?.photoURL || STUDIO_ASSETS.avatar}
                 alt="Profile"
                 referrerPolicy="no-referrer"
-                className="w-6 h-6 rounded-full object-cover border border-cyan-400/60"
+                className="w-5 h-5 xl:w-6 xl:h-6 rounded-full object-cover border border-cyan-400/60"
               />
             ) : (
-              <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-violet-600 to-cyan-400 flex items-center justify-center text-[10px] font-bold text-white">
+              <span className="w-5 h-5 xl:w-6 xl:h-6 rounded-full bg-gradient-to-tr from-violet-600 to-cyan-400 flex items-center justify-center text-[10px] font-bold text-white">
                 {authUser ? (
                   (authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()
                 ) : (
-                  <LogIn className="w-3.5 h-3.5" />
+                  <LogIn className="w-3 h-3" />
                 )}
               </span>
             )}
-            <span className="hidden xl:inline text-[11px] font-semibold text-slate-200 max-w-[84px] truncate">
+            <span className="hidden 2xl:inline text-[11px] font-semibold text-slate-200 max-w-[76px] truncate">
               {customProfile?.displayName || authUser?.displayName || (authUser ? 'Account' : 'Profile')}
             </span>
           </button>
@@ -3883,9 +4003,10 @@ function JarvisStudioWorkspace() {
             title={rightPanelOpen ? 'Hide Inspector Panel' : 'Show Inspector Panel'}
             definition="Toggle Design, Prototype, and Inspect properties panel."
             active={rightPanelOpen}
+            tooltipAlign="right"
             onClick={() => setRightPanelOpen((v) => !v)}
           >
-            <PanelRight className="w-4 h-4" />
+            <PanelRight className="w-3.5 h-3.5" />
           </TopIconButton>
         </div>
       </header>
@@ -4071,21 +4192,35 @@ function JarvisStudioWorkspace() {
               </button>
             </div>
 
-            {activePage.importedCode && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => {
-                  setFolderSimMeta(activePage.importedCode || null);
-                  setFolderImportOpen(true);
-                }}
-                className="h-6 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-semibold text-emerald-200 flex items-center gap-1 shrink-0"
+                onClick={() =>
+                  setStudioView((prev) => (prev === 'canvas' ? 'preview' : 'canvas'))
+                }
+                className={`h-6 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 shrink-0 transition-all cursor-pointer ${
+                  studioView !== 'canvas'
+                    ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-100'
+                    : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-200'
+                }`}
               >
-                <Play className="w-3 h-3 fill-emerald-300" />
-                <span>
-                  Live {activePage.importedCode.kind === 'react' ? 'React' : 'HTML'} Sim
-                </span>
+                {studioView !== 'canvas' ? (
+                  <>
+                    <Palette className="w-3 h-3" />
+                    <span>Back to Canvas</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3 h-3 fill-emerald-300" />
+                    <span>
+                      {activePage.importedCode
+                        ? `Live ${activePage.importedCode.kind === 'react' ? 'React' : 'HTML'} Preview`
+                        : 'Live React Preview'}
+                    </span>
+                  </>
+                )}
               </button>
-            )}
+            </div>
           </div>
 
           {/* Right-Click Context Menu on Selected Page Tab */}
@@ -4159,131 +4294,166 @@ function JarvisStudioWorkspace() {
             );
           })()}
 
-          {/* Infinite Multi-Frame Canvas with Minimap, Zoom, Smart Guides & Page Transitions */}
-          <InfiniteCanvas
-            pages={project.pages}
-            page={activePage}
-            workspaceMode={workspaceMode}
-            zoom={zoom}
-            onZoomChange={setZoom}
-            pageTransition={pageTransition}
-            selectedFrameId={selectedFrameId}
-            selectedElementId={selectedElementId}
-            selectedElementIds={selectedElementIds}
-            selectedConnectionId={selectedConnectionId}
-            animationTick={animationTick}
-            focusRequest={focusRequest}
-            onSelectFrame={(id) => {
-              setSelectedFrameId(id);
-              setSelectedElementId(null);
-              setSelectedElementIds([]);
-            }}
-            onSelectElement={(fId, eId, additive) => {
-              setSelectedFrameId(fId);
-              setSelectedElementId(eId);
-              if (!eId) {
-                setSelectedElementIds([]);
-              } else if (additive) {
-                setSelectedElementIds((prev) =>
-                  prev.includes(eId) ? prev.filter((x) => x !== eId) : [...prev, eId]
-                );
-              } else {
-                setSelectedElementIds([eId]);
-              }
-            }}
-            onSelectConnection={(connId) => {
-              setSelectedConnectionId(connId);
-              if (connId) {
-                setRightTab('prototype');
-                setRightPanelOpen(true);
-              }
-            }}
-            onJumpToPageFrame={handleJumpToPageFrame}
-            onUpdateFrame={handleUpdateFrame}
-            onUpdateElement={handleUpdateElement}
-            onBatchAutoAlign={handleBatchAutoAlign}
-            onAddFrame={handleAddFrame}
-            onDuplicateFrame={handleDuplicateFrame}
-            onDeleteFrame={handleDeleteFrame}
-            onDropNewElement={handleDropNewElement}
-            onCreateConnection={handleCreateConnection}
-            onDuplicateElement={handleDuplicateElement}
-            onDeleteElement={handleDeleteElement}
-            onReorderElementZ={handleReorderElementZ}
-            onCopyElement={handleCopyElement}
-            onPasteElement={handlePasteElement}
-            hasClipboard={Boolean(clipboardElement)}
-            onScopedElementAIEdit={handleScopedElementAIEdit}
-            onGenerateElementBgImage={handleGenerateElementBgImage}
-            onGenerateElementAIAnimation={handleGenerateElementAIAnimation}
-            onReplayAnimations={() => setAnimationTick((t) => t + 1)}
-            onBulkMatchStyleFromElement={handleBulkMatchStyleFromElement}
-            onReflowDevice={handleReflowDevice}
-            onClonePairedDevice={handleClonePairedDevice}
-            onAutoPolishFrame={handleAutoPolishFrame}
-            onScopedFrameAIEdit={handleScopedFrameAIEdit}
-            onGenerateFrameBgImage={handleGenerateFrameBgImage}
-            getElementHistoryCounts={getElementHistoryCounts}
-            onElementUndo={handleElementUndo}
-            onElementRedo={handleElementRedo}
-            onElementResetHistory={handleElementResetHistory}
-            getFrameHistoryCounts={getFrameHistoryCounts}
-            onFrameUndo={handleFrameUndo}
-            onFrameRedo={handleFrameRedo}
-            responsiveHudOpen={responsiveHudOpen}
-            onResponsiveHudOpenChange={setResponsiveHudOpen}
-            liveLinkEditActive={liveLinkEditActive}
-            onToggleLiveLinkEdit={() => setLiveLinkEditActive((v) => !v)}
-            onEditRunningFile={(filePath) => {
-              setLeftTab('files');
-              setLeftPanelOpen(true);
-              setExternalOpenFile({ path: filePath, nonce: Date.now() });
-            }}
-            onClearViewingFile={handleClearViewingFile}
-            onToggleTimeline={() => setTimelineOpen((v) => !v)}
-            timelineOpen={timelineOpen}
-            onExtendScrollSection={handleExtendScrollSection}
-          />
+          {/* Google AI Studio Build Live React Preview & Split Code Workspace OR Infinite Visual Canvas */}
+          {studioView !== 'canvas' ? (
+            <BuildStudioPreviewWorkspace
+              project={project}
+              page={activePage}
+              initialLayout={studioView === 'split' ? 'split' : 'preview'}
+              liveEditActive={liveLinkEditActive}
+              onToggleLiveEdit={() => setLiveLinkEditActive((v) => !v)}
+              onUpdatePageImportedCode={(meta) => {
+                updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+              }}
+              onClearViewingFile={handleClearViewingFile}
+              onOpenFolderImport={() => {
+                setFolderSimMeta(activePage.importedCode || null);
+                setFolderImportOpen(true);
+              }}
+              onOpenTerminal={() => setTerminalOpen(true)}
+              onOpenFileInSidebar={(filePath) => {
+                setLeftTab('files');
+                setLeftPanelOpen(true);
+                setExternalOpenFile({ path: filePath, nonce: Date.now() });
+              }}
+              onSwitchToCanvas={() => setStudioView('canvas')}
+              onNotify={notify}
+            />
+          ) : (
+            <>
+              {/* Infinite Multi-Frame Canvas with Minimap, Zoom, Smart Guides & Page Transitions */}
+              <InfiniteCanvas
+                pages={project.pages}
+                page={activePage}
+                workspaceMode={workspaceMode}
+                zoom={zoom}
+                onZoomChange={setZoom}
+                pageTransition={pageTransition}
+                selectedFrameId={selectedFrameId}
+                selectedElementId={selectedElementId}
+                selectedElementIds={selectedElementIds}
+                selectedConnectionId={selectedConnectionId}
+                animationTick={animationTick}
+                focusRequest={focusRequest}
+                onSelectFrame={(id) => {
+                  setSelectedFrameId(id);
+                  setSelectedElementId(null);
+                  setSelectedElementIds([]);
+                }}
+                onSelectElement={(fId, eId, additive) => {
+                  setSelectedFrameId(fId);
+                  setSelectedElementId(eId);
+                  if (!eId) {
+                    setSelectedElementIds([]);
+                  } else if (additive) {
+                    setSelectedElementIds((prev) =>
+                      prev.includes(eId) ? prev.filter((x) => x !== eId) : [...prev, eId]
+                    );
+                  } else {
+                    setSelectedElementIds([eId]);
+                  }
+                }}
+                onSelectConnection={(connId) => {
+                  setSelectedConnectionId(connId);
+                  if (connId) {
+                    setRightTab('prototype');
+                    setRightPanelOpen(true);
+                  }
+                }}
+                onJumpToPageFrame={handleJumpToPageFrame}
+                onUpdateFrame={handleUpdateFrame}
+                onUpdateElement={handleUpdateElement}
+                onBatchAutoAlign={handleBatchAutoAlign}
+                onAddFrame={handleAddFrame}
+                onDuplicateFrame={handleDuplicateFrame}
+                onDeleteFrame={handleDeleteFrame}
+                onDropNewElement={handleDropNewElement}
+                onCreateConnection={handleCreateConnection}
+                onDuplicateElement={handleDuplicateElement}
+                onDeleteElement={handleDeleteElement}
+                onReorderElementZ={handleReorderElementZ}
+                onCopyElement={handleCopyElement}
+                onPasteElement={handlePasteElement}
+                hasClipboard={Boolean(clipboardElement)}
+                onScopedElementAIEdit={handleScopedElementAIEdit}
+                onGenerateElementBgImage={handleGenerateElementBgImage}
+                onGenerateElementAIAnimation={handleGenerateElementAIAnimation}
+                onReplayAnimations={() => setAnimationTick((t) => t + 1)}
+                onBulkMatchStyleFromElement={handleBulkMatchStyleFromElement}
+                onReflowDevice={handleReflowDevice}
+                onClonePairedDevice={handleClonePairedDevice}
+                onAutoPolishFrame={handleAutoPolishFrame}
+                onScopedFrameAIEdit={handleScopedFrameAIEdit}
+                onGenerateFrameBgImage={handleGenerateFrameBgImage}
+                getElementHistoryCounts={getElementHistoryCounts}
+                onElementUndo={handleElementUndo}
+                onElementRedo={handleElementRedo}
+                onElementResetHistory={handleElementResetHistory}
+                getFrameHistoryCounts={getFrameHistoryCounts}
+                onFrameUndo={handleFrameUndo}
+                onFrameRedo={handleFrameRedo}
+                responsiveHudOpen={responsiveHudOpen}
+                onResponsiveHudOpenChange={setResponsiveHudOpen}
+                liveLinkEditActive={liveLinkEditActive}
+                onToggleLiveLinkEdit={() => setLiveLinkEditActive((v) => !v)}
+                onEditRunningFile={(filePath) => {
+                  setLeftTab('files');
+                  setLeftPanelOpen(true);
+                  setExternalOpenFile({ path: filePath, nonce: Date.now() });
+                }}
+                onClearViewingFile={handleClearViewingFile}
+                onUpdateImportedMeta={(patch) => {
+                  updateActivePage(
+                    (p) => (p.importedCode ? { ...p, importedCode: { ...p.importedCode, ...patch } } : p),
+                    false
+                  );
+                }}
+                onToggleTimeline={() => setTimelineOpen((v) => !v)}
+                timelineOpen={timelineOpen}
+                onExtendScrollSection={handleExtendScrollSection}
+              />
 
-          {/* Collapsible Entrance Effect & Page Transition Timeline Drawer */}
-          <EntranceTimelineDrawer
-            isOpen={timelineOpen}
-            onClose={() => setTimelineOpen(false)}
-            activeFrame={selectedFrame || activePage.frames[0] || null}
-            pageTransition={pageTransition}
-            onPageTransitionChange={setPageTransition}
-            onSelectElement={(fId, eId) => {
-              setSelectedFrameId(fId);
-              setSelectedElementId(eId);
-              setSelectedElementIds([eId]);
-            }}
-            onUpdateElementAnimation={(fId, eId, patch) => {
-              const f = activePage.frames.find((fr) => fr.id === fId);
-              const el = f?.elements.find((item) => item.id === eId);
-              if (!el) return;
-              handleUpdateElement(
-                fId,
-                eId,
-                {
-                  animation: {
-                    ...el.animation,
-                    ...patch,
-                    ...(patch.entrance
-                      ? {
-                          customName: undefined,
-                          customAnimationName: undefined,
-                          customKeyframesCss: undefined,
-                        }
-                      : {}),
-                  },
-                },
-                true
-              );
-            }}
-            onAutoStaggerFrame={handleAutoStaggerFrame}
-            onApplyStaggerPreset={handleApplyStaggerPreset}
-            onReplayAnimations={() => setAnimationTick((t) => t + 1)}
-          />
+              {/* Collapsible Entrance Effect & Page Transition Timeline Drawer */}
+              <EntranceTimelineDrawer
+                isOpen={timelineOpen}
+                onClose={() => setTimelineOpen(false)}
+                activeFrame={selectedFrame || activePage.frames[0] || null}
+                pageTransition={pageTransition}
+                onPageTransitionChange={setPageTransition}
+                onSelectElement={(fId, eId) => {
+                  setSelectedFrameId(fId);
+                  setSelectedElementId(eId);
+                  setSelectedElementIds([eId]);
+                }}
+                onUpdateElementAnimation={(fId, eId, patch) => {
+                  const f = activePage.frames.find((fr) => fr.id === fId);
+                  const el = f?.elements.find((item) => item.id === eId);
+                  if (!el) return;
+                  handleUpdateElement(
+                    fId,
+                    eId,
+                    {
+                      animation: {
+                        ...el.animation,
+                        ...patch,
+                        ...(patch.entrance
+                          ? {
+                              customName: undefined,
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                            }
+                          : {}),
+                      },
+                    },
+                    true
+                  );
+                }}
+                onAutoStaggerFrame={handleAutoStaggerFrame}
+                onApplyStaggerPreset={handleApplyStaggerPreset}
+                onReplayAnimations={() => setAnimationTick((t) => t + 1)}
+              />
+            </>
+          )}
         </div>
 
         {/* Collapsible Right Properties / Prototype / Inspect Sidebar */}
@@ -4354,7 +4524,9 @@ function JarvisStudioWorkspace() {
           setSelectedElementIds([]);
           setLeftTab('files');
           setLeftPanelOpen(true);
-          if (firstFrameId) {
+          if (importedPage.frames.some((f) => f.liveCodePreview)) {
+            setStudioView('preview');
+          } else if (firstFrameId) {
             setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
           }
         }}
@@ -4371,6 +4543,12 @@ function JarvisStudioWorkspace() {
         page={activePage}
         initialFrameId={selectedFrameId}
         initialDevice={activeDeviceTarget}
+        onUpdateImportedMeta={(patch) => {
+          updateActivePage(
+            (p) => (p.importedCode ? { ...p, importedCode: { ...p.importedCode, ...patch } } : p),
+            false
+          );
+        }}
       />
 
       {/* Full Convert to Code Studio (Structured Folders, Data Models, React .tsx + HTML .html + ZIP) */}

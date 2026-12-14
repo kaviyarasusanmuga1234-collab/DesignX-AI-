@@ -9,10 +9,11 @@ import {
   FileCode2,
   FolderOpen,
   Globe,
-  Layers,
+  HardDrive,
   Loader2,
   Play,
   RefreshCw,
+  Server,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -32,6 +33,12 @@ import {
   analyzeImportedUiProject,
   generateEditableFramesFromAnalysis,
 } from '../utils/uiDesignAnalyzer';
+import {
+  detectSuggestedLocalServerUrl,
+  normalizeLocalServerUrl,
+  syncIdxPreviewSession,
+} from '../utils/idxPreviewClient';
+import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
 import { uid } from '../data/presets';
 
 interface FolderImportModalProps {
@@ -149,6 +156,18 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
   const [hardeningCode, setHardeningCode] = useState(false);
   const [showAuditDetails, setShowAuditDetails] = useState(false);
   const [auditFixSummary, setAuditFixSummary] = useState<string | null>(null);
+  const [previewSource, setPreviewSource] = useState<'idx-server' | 'local-server'>(
+    initialImported?.previewSource === 'local-server' ? 'local-server' : 'idx-server'
+  );
+  const [localServerUrl, setLocalServerUrl] = useState(
+    initialImported?.localServerUrl || 'http://localhost:5173'
+  );
+  const [idxSessionId, setIdxSessionId] = useState<string | undefined>(
+    initialImported?.idxSessionId
+  );
+  const [idxPreviewUrl, setIdxPreviewUrl] = useState<string | undefined>(
+    initialImported?.idxPreviewUrl
+  );
 
   const codeAudit = useMemo(
     () => (files.length > 0 ? auditImportedCodebase(files) : null),
@@ -169,6 +188,14 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       setFiles(initialImported.files);
       setAssets(initialImported.assets || {});
       setActiveFilePath(initialImported.entryFile || initialImported.files[0]?.path || '');
+      setPreviewSource(
+        initialImported.previewSource === 'local-server' ? 'local-server' : 'idx-server'
+      );
+      setLocalServerUrl(
+        initialImported.localServerUrl || detectSuggestedLocalServerUrl(initialImported.files)
+      );
+      setIdxSessionId(initialImported.idxSessionId);
+      setIdxPreviewUrl(initialImported.idxPreviewUrl);
     }
   }, [open, initialImported]);
 
@@ -223,6 +250,27 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       }
 
       const detected = detectProjectKindAndEntry(loaded);
+      const detectedLocalUrl =
+        normalizeLocalServerUrl(localServerUrl) || detectSuggestedLocalServerUrl(loaded);
+
+      let createdSessionId: string | undefined;
+      let createdPreviewUrl: string | undefined;
+      if (previewSource === 'idx-server') {
+        try {
+          const built = await syncIdxPreviewSession({
+            projectName: nextName,
+            kind: detected.kind,
+            entryFile: detected.entryFile,
+            files: loaded,
+            assets: loadedAssets,
+          });
+          createdSessionId = built.sessionId;
+          createdPreviewUrl = built.previewUrl;
+        } catch {
+          // IdxWebPreviewFrame will gracefully retry or fall back
+        }
+      }
+
       const nextMeta: ImportedCodebaseMeta = {
         kind: detected.kind,
         projectName: nextName,
@@ -230,6 +278,10 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
         files: loaded,
         assets: loadedAssets,
         liveRevision: Date.now(),
+        previewSource,
+        localServerUrl: detectedLocalUrl,
+        idxSessionId: createdSessionId,
+        idxPreviewUrl: createdPreviewUrl,
       };
 
       setProjectName(nextName);
@@ -237,6 +289,9 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       setEntryFile(detected.entryFile);
       setFiles(loaded);
       setAssets(loadedAssets);
+      setLocalServerUrl(detectedLocalUrl);
+      setIdxSessionId(createdSessionId);
+      setIdxPreviewUrl(createdPreviewUrl);
       setActiveFilePath(detected.entryFile);
       setSimKey((k) => k + 1);
 
@@ -244,12 +299,14 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
         const livePage = buildLiveImportedStudioPage(nextMeta);
         onImportToCanvas(livePage);
         onNotify(
-          `Running "${nextName}" (${loaded.length} files · ${detected.kind.toUpperCase()}) live in Jarvis Code Studio!`
+          previewSource === 'local-server'
+            ? `Connected "${nextName}" to Local Server (${detectedLocalUrl}) in Google IDX Preview!`
+            : `Running "${nextName}" (${loaded.length} files) live on IDX Preview Server!`
         );
         onClose();
       } else {
         onNotify(
-          `Loaded ${loaded.length} files from "${nextName}" — live ${detected.kind.toUpperCase()} preview ready!`
+          `Loaded ${loaded.length} files from "${nextName}" — IDX preview ready!`
         );
       }
     } finally {
@@ -295,10 +352,14 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
         files,
         assets,
         liveRevision: Date.now(),
+        previewSource,
+        localServerUrl: normalizeLocalServerUrl(localServerUrl) || 'http://localhost:5173',
+        idxSessionId,
+        idxPreviewUrl,
       };
       const livePage = buildLiveImportedStudioPage(liveMeta);
       onImportToCanvas(livePage);
-      onNotify(`Opened live "${projectName}" (${kind.toUpperCase()}) output directly in Jarvis Code Studio!`);
+      onNotify(`Opened live "${projectName}" (${kind.toUpperCase()}) output directly in DesignX!`);
       onClose();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to open React project');
@@ -495,6 +556,57 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
               Select your local project folder (for example <span className="font-mono text-cyan-300">D:\full stack e-commerce</span>). Jarvis Code Studio automatically bundles your real React components, routes, CSS, and images and runs the live app directly on the studio canvas — with a VS Code File Structure explorer on the left.
             </p>
 
+            <div className="w-full max-w-lg mb-4 p-3 rounded-xl bg-[#0F1526] border border-[#1E2942] space-y-2.5 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">
+                  Google IDX Preview Server Mode
+                </span>
+                <div className="flex items-center p-0.5 rounded-lg bg-[#080C16] border border-[#1E2942]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSource('idx-server')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      previewSource === 'idx-server'
+                        ? 'bg-[#1D2842] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Server className="w-3 h-3 text-sky-400" />
+                    <span>IDX Built-in Server</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewSource('local-server')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1.5 transition-colors ${
+                      previewSource === 'local-server'
+                        ? 'bg-[#1D2842] text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <HardDrive className="w-3 h-3 text-emerald-400" />
+                    <span>My Local Server</span>
+                  </button>
+                </div>
+              </div>
+              {previewSource === 'local-server' ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    value={localServerUrl}
+                    onChange={(e) => setLocalServerUrl(e.target.value)}
+                    placeholder="http://localhost:5173"
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-[#080C16] border border-[#243252] text-xs font-mono text-emerald-200 outline-none focus:border-sky-500"
+                  />
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                    Vite / CRA / Next
+                  </span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-400">
+                  Bundles your imported React folder on our live IDX server automatically — you can switch to your own localhost server anytime from the preview bar.
+                </p>
+              )}
+            </div>
+
             <label className="mb-5 inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none px-3 py-1.5 rounded-lg bg-[#11172A] border border-white/10">
               <input
                 type="checkbox"
@@ -502,7 +614,7 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 onChange={(e) => setAutoOpenInStudio(e.target.checked)}
                 className="accent-cyan-400 rounded"
               />
-              <span>Run &amp; open live output directly in Studio Canvas on folder select</span>
+              <span>Run &amp; open IDX live preview directly in Studio Canvas on folder select</span>
             </label>
 
             <div className="flex flex-wrap items-center justify-center gap-3">
@@ -795,29 +907,31 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 </div>
               )}
 
-              {/* Live Running React / HTML Simulation Pane */}
+              {/* Live Google IDX / Local Server Preview Pane */}
               {(viewMode === 'sim' || viewMode === 'split') && (
-                <div className="flex-1 flex flex-col min-w-0 bg-white">
-                  <div className="px-3 py-1.5 border-b border-slate-200 bg-[#0E1428] flex items-center justify-between text-[11px]">
-                    <span className="flex items-center gap-1.5 font-semibold text-emerald-300">
-                      <Play className="w-3 h-3 fill-emerald-400" />
-                      <span>
-                        {kind === 'react'
-                          ? 'Live React Output Runtime'
-                          : 'Live HTML Browser Runtime'}
-                      </span>
-                    </span>
-                    <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                      <Layers className="w-3 h-3" />
-                      Live Hot Reload
-                    </span>
-                  </div>
-                  <iframe
-                    key={`${kind}_${entryFile}_${simKey}`}
-                    title="Live Imported Project Simulation"
-                    sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-                    srcDoc={previewSrcDoc}
-                    className="flex-1 w-full h-full border-0 bg-white"
+                <div className="flex-1 flex flex-col min-w-0 bg-[#0B101C]">
+                  <IdxWebPreviewFrame
+                    importedCode={{
+                      kind,
+                      projectName,
+                      entryFile: entryFile || files[0]?.path || 'src/App.tsx',
+                      files,
+                      assets,
+                      liveRevision: simKey,
+                      previewSource,
+                      localServerUrl,
+                      idxSessionId,
+                      idxPreviewUrl,
+                    }}
+                    title={`IDX Preview - ${projectName}`}
+                    onUpdateImportedMeta={(patch) => {
+                      if (patch.previewSource && patch.previewSource !== 'browser-runtime') {
+                        setPreviewSource(patch.previewSource);
+                      }
+                      if (patch.localServerUrl) setLocalServerUrl(patch.localServerUrl);
+                      if (patch.idxSessionId) setIdxSessionId(patch.idxSessionId);
+                      if (patch.idxPreviewUrl) setIdxPreviewUrl(patch.idxPreviewUrl);
+                    }}
                   />
                 </div>
               )}

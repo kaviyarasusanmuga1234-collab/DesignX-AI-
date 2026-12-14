@@ -309,6 +309,10 @@ export interface ImportedCodebaseMeta {
   files: { path: string; content: string }[];
   assets?: Record<string, string>;
   liveRevision?: number;
+  idxSessionId?: string;
+  idxPreviewUrl?: string;
+  previewSource?: 'idx-server' | 'local-server' | 'browser-runtime';
+  localServerUrl?: string;
 }
 
 export interface DesignPage {

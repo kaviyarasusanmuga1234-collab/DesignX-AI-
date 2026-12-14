@@ -1295,6 +1295,34 @@ export function buildUniversalReactPreviewDoc(
           const tagEl = document.getElementById('__j_tag__');
           if (tagEl) tagEl.textContent = '<' + t.tagName.toLowerCase() + '>';
           toolbar.style.display = 'flex';
+          try {
+            const cs = getComputedStyle(t);
+            const toHex = function (rgb) {
+              if (!rgb) return '';
+              const m = rgb.match(/rgba?\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)/i);
+              if (!m) return '';
+              const h = function (n) { return ('0' + parseInt(n, 10).toString(16)).slice(-2); };
+              return '#' + h(m[1]) + h(m[2]) + h(m[3]);
+            };
+            window.parent && window.parent.postMessage({
+              type: '__JARVIS_PREVIEW_ELEMENT_SELECTED__',
+              element: {
+                tagName: t.tagName.toLowerCase(),
+                selector: t.tagName.toLowerCase() + (t.id ? '#' + t.id : ''),
+                text: originalTextSnapshot.slice(0, 240),
+                className: typeof t.className === 'string' ? t.className : '',
+                isTextEditable: t.children.length === 0 || /^H[1-6]|P|SPAN|BUTTON|A|LI|LABEL$/i.test(t.tagName),
+                computedStyle: {
+                  color: toHex(cs.color) || '#ffffff',
+                  backgroundColor: cs.backgroundColor === 'rgba(0, 0, 0, 0)' ? '' : toHex(cs.backgroundColor),
+                  fontSize: parseInt(cs.fontSize, 10) || 16,
+                  fontWeight: String(cs.fontWeight || '500'),
+                  borderRadius: parseInt(cs.borderRadius, 10) || 0,
+                  padding: parseInt(cs.paddingTop, 10) || 0,
+                },
+              },
+            }, '*');
+          } catch (_err) {}
         }, true);
 
         const fgIn = document.getElementById('__j_fg__');
@@ -1326,6 +1354,7 @@ export function buildUniversalReactPreviewDoc(
           if (!selectedEl) return;
           selectedEl.remove();
           clearSelection();
+          window.parent && window.parent.postMessage({ type: '__JARVIS_PREVIEW_ELEMENT_SELECTED__', element: null }, '*');
         });
         if (syncBtn) syncBtn.addEventListener('click', function () {
           if (!selectedEl) return;
@@ -1341,8 +1370,24 @@ export function buildUniversalReactPreviewDoc(
         });
 
         window.addEventListener('message', function (ev) {
-          if (ev.data && ev.data.type === '__JARVIS_LIVE_EDIT_MODE__') {
+          if (!ev.data) return;
+          if (ev.data.type === '__JARVIS_LIVE_EDIT_MODE__') {
             setEditMode(ev.data.enabled);
+          } else if (ev.data.type === '__JARVIS_LIVE_STYLE_PATCH__' && selectedEl) {
+            const st = ev.data.style || {};
+            if (st.color !== undefined) selectedEl.style.color = st.color;
+            if (st.backgroundColor !== undefined) selectedEl.style.backgroundColor = st.backgroundColor;
+            if (st.fontSize !== undefined) selectedEl.style.fontSize = st.fontSize + 'px';
+            if (st.fontWeight !== undefined) selectedEl.style.fontWeight = String(st.fontWeight);
+            if (st.borderRadius !== undefined) selectedEl.style.borderRadius = st.borderRadius + 'px';
+            if (st.padding !== undefined) selectedEl.style.padding = st.padding + 'px';
+            if (ev.data.text !== undefined) {
+              selectedEl.textContent = String(ev.data.text);
+            }
+          } else if (ev.data.type === '__JARVIS_LIVE_DELETE_SELECTED__' && selectedEl) {
+            selectedEl.remove();
+            clearSelection();
+            window.parent && window.parent.postMessage({ type: '__JARVIS_PREVIEW_ELEMENT_SELECTED__', element: null }, '*');
           }
         });
       })();

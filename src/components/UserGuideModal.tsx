@@ -160,9 +160,9 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({ isOpen, onClose 
               <BookOpen className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">Jarvis Code Studio · User Guide &amp; Shortcuts</h2>
+              <h2 className="text-sm font-bold text-white">DesignX · User Guide &amp; Shortcuts</h2>
               <p className="text-[11px] text-slate-400">
-                Complete guide to Jarvis voice design, MCP server, URL reverse-engineering, high-res PNG/SVG export &amp; shortcuts
+                Complete guide to DesignX Jarvis voice design, live React Build preview, MCP server, URL reverse-engineering &amp; shortcuts
               </p>
             </div>
           </div>

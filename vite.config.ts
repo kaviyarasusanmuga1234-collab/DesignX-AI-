@@ -21,9 +21,9 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Jarvis Code Studio',
-          short_name: 'JarvisStudio',
-          description: 'Visual UI/UX Design, Prototype, Code Studio & Offline AI',
+          name: 'Design X',
+          short_name: 'Design X',
+          description: 'Design X — Visual UI/UX Design, Live Preview & Code Studio',
           theme_color: '#070A12',
           background_color: '#070A12',
           display: 'standalone',

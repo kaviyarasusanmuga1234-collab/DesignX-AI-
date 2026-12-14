@@ -217,14 +217,14 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
     [workspaceFiles]
   );
 
-  const rootLabel = page.importedCode?.projectName || project.name || 'JarvisStudio';
+  const rootLabel = page.importedCode?.projectName || project.name || 'DesignX';
 
   const [logs, setLogs] = useState<CommandLog[]>([
     {
       id: 'ps_boot',
       type: 'output',
       text:
-        'Windows PowerShell 7.4 — Jarvis Code Studio Integrated Terminal\n' +
+        'Windows PowerShell 7.4 — DesignX Integrated Terminal\n' +
         'Run any specific React/HTML/JS file and click its dev link to convert into a Live Visual & Code Editor:\n' +
         '  run <file>       Run file & get clickable http://localhost:5173/... Live Editor link\n' +
         '  edit <file>      Open file in live VS Code Editor\n' +
