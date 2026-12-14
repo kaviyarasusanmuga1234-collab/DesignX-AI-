@@ -1,0 +1,3768 @@
+import React, { useCallback, useEffect, useRef, useState, useMemo } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignHorizontalJustifyEnd,
+  AlignHorizontalJustifyStart,
+  AlignVerticalDistributeCenter,
+  AlignVerticalJustifyStart,
+  ArrowDown,
+  ArrowLeftRight,
+  ArrowUp,
+  Columns2,
+  Copy,
+  Download,
+  FileCode2,
+  Film,
+  Grid2X2,
+  Grid3X3,
+  Image as ImageIcon,
+  Laptop,
+  LayoutList,
+  Link2,
+  Loader2,
+  Lock,
+  Magnet,
+  Monitor,
+  Music,
+  PanelTop,
+  Play,
+  Plus,
+  Redo2,
+  RotateCcw,
+  RotateCw,
+  SlidersHorizontal,
+  Smartphone,
+  Sparkles,
+  Square,
+  Tablet,
+  Trash2,
+  Type as TypeIcon,
+  Undo2,
+  Unlock,
+  Video,
+  Wand2,
+  X,
+  Zap,
+  Search,
+} from 'lucide-react';
+import {
+  DesignElement,
+  DesignFrame,
+  DesignPage,
+  DeviceType,
+  ElementType,
+  PageTransitionType,
+  PrototypeConnection,
+  WorkspaceMode,
+} from '../types/design';
+import { downloadFrameSVG, exportFrameRaster } from '../utils/codeGenerator';
+import { buildImportedPreviewDoc } from '../utils/reactProjectRunner';
+import { CanvasElementRenderer } from './CanvasElementRenderer';
+import { CanvasMinimapNavigator } from './CanvasMinimapNavigator';
+import { DraggableHudWidget } from './DraggableHudWidget';
+import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
+
+interface InfiniteCanvasProps {
+  pages: DesignPage[];
+  page: DesignPage;
+  workspaceMode: WorkspaceMode;
+  zoom: number;
+  onZoomChange: (next: number) => void;
+  pageTransition: PageTransitionType;
+  selectedFrameId: string | null;
+  selectedElementId: string | null;
+  selectedElementIds: string[];
+  selectedConnectionId: string | null;
+  animationTick: number;
+  focusRequest: { frameId: string; nonce: number } | null;
+  onSelectFrame: (frameId: string | null) => void;
+  onSelectElement: (frameId: string, elementId: string | null, additive?: boolean) => void;
+  onSelectConnection: (connectionId: string | null) => void;
+  onJumpToPageFrame: (pageId: string, frameId?: string) => void;
+  onUpdateFrame: (frameId: string, patch: Partial<DesignFrame>, commitHistory?: boolean) => void;
+  onUpdateElement: (
+    frameId: string,
+    elementId: string,
+    patch: Partial<DesignElement>,
+    commitHistory?: boolean
+  ) => void;
+  onBatchAutoAlign: (
+    frameId: string,
+    mode:
+      | 'stack-col'
+      | 'smart-grid'
+      | 'center-h'
+      | 'align-left'
+      | 'align-right'
+      | 'align-top'
+      | 'center-v'
+      | 'distribute-v'
+      | 'toggle-autolayout'
+  ) => void;
+  onAddFrame: (device: DeviceType) => void;
+  onDuplicateFrame: (frameId: string) => void;
+  onDeleteFrame: (frameId: string) => void;
+  onDropNewElement: (frameId: string, type: ElementType, x: number, y: number) => void;
+  onCreateConnection: (fromFrameId: string, fromElementId: string, toFrameId: string) => void;
+  onDuplicateElement: (frameId: string, elementId: string) => void;
+  onDeleteElement: (frameId: string, elementId: string) => void;
+  onReorderElementZ: (frameId: string, elementId: string, direction: 'front' | 'back') => void;
+  onCopyElement?: (frameId: string, elementId: string) => void;
+  onPasteElement?: () => void;
+  hasClipboard?: boolean;
+  onScopedElementAIEdit?: (frameId: string, elementId: string, prompt: string) => Promise<void>;
+  onGenerateElementBgImage?: (frameId: string, elementId: string, prompt: string) => Promise<void>;
+  onGenerateElementAIAnimation?: (frameId: string, elementId: string, prompt: string) => Promise<void>;
+  onReplayAnimations?: () => void;
+  onBulkMatchStyleFromElement?: (frameId: string, elementId: string) => void;
+  onReflowDevice: (
+    device: DeviceType,
+    scope: 'frame' | 'page' | 'project',
+    mobileMode?: 'standard-scroll' | 'tall-canvas'
+  ) => void;
+  onClonePairedDevice: (frameId: string) => void;
+  onAutoPolishFrame: (frameId: string) => void;
+  onScopedFrameAIEdit?: (frameId: string, prompt: string) => Promise<void>;
+  onGenerateFrameBgImage?: (frameId: string, prompt: string) => Promise<void>;
+  getElementHistoryCounts?: (elementId: string) => { past: number; future: number };
+  onElementUndo?: (frameId: string, elementId: string) => void;
+  onElementRedo?: (frameId: string, elementId: string) => void;
+  onElementResetHistory?: (frameId: string, elementId: string) => void;
+  getFrameHistoryCounts?: (frameId: string) => { past: number; future: number };
+  onFrameUndo?: (frameId: string) => void;
+  onFrameRedo?: (frameId: string) => void;
+  responsiveHudOpen: boolean;
+  onResponsiveHudOpenChange: (open: boolean) => void;
+  onToggleTimeline: () => void;
+  timelineOpen: boolean;
+  onExtendScrollSection?: (
+    frameId: string,
+    sectionKind?: 'blank' | 'products' | 'features' | 'reviews' | 'footer'
+  ) => void;
+  onEditRunningFile?: (filePath: string) => void;
+  onClearViewingFile?: () => void;
+  liveLinkEditActive?: boolean;
+  onToggleLiveLinkEdit?: () => void;
+}
+
+type DragState =
+  | {
+      kind: 'pan';
+      startX: number;
+      startY: number;
+      origPanX: number;
+      origPanY: number;
+    }
+  | {
+      kind: 'move-frame';
+      frameId: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+    }
+  | {
+      kind: 'move-el';
+      frameId: string;
+      elementId: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+    }
+  | {
+      kind: 'resize-el';
+      frameId: string;
+      elementId: string;
+      handle: string;
+      startX: number;
+      startY: number;
+      origX: number;
+      origY: number;
+      origW: number;
+      origH: number;
+    }
+  | {
+      kind: 'rotate-el';
+      frameId: string;
+      elementId: string;
+      centerX: number;
+      centerY: number;
+    }
+  | {
+      kind: 'connect';
+      fromFrameId: string;
+      fromElementId: string;
+      startCanvasX: number;
+      startCanvasY: number;
+      currCanvasX: number;
+      currCanvasY: number;
+    };
+
+export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
+  pages,
+  page,
+  workspaceMode,
+  zoom,
+  onZoomChange,
+  pageTransition,
+  selectedFrameId,
+  selectedElementId,
+  selectedElementIds,
+  selectedConnectionId,
+  animationTick,
+  focusRequest,
+  onSelectFrame,
+  onSelectElement,
+  onSelectConnection,
+  onJumpToPageFrame,
+  onUpdateFrame,
+  onUpdateElement,
+  onBatchAutoAlign,
+  onAddFrame,
+  onDuplicateFrame,
+  onDeleteFrame,
+  onDropNewElement,
+  onCreateConnection,
+  onDuplicateElement,
+  onDeleteElement,
+  onReorderElementZ,
+  onCopyElement,
+  onPasteElement,
+  hasClipboard = false,
+  onScopedElementAIEdit,
+  onGenerateElementBgImage,
+  onGenerateElementAIAnimation,
+  onReplayAnimations,
+  onBulkMatchStyleFromElement,
+  onReflowDevice,
+  onClonePairedDevice,
+  onAutoPolishFrame,
+  onScopedFrameAIEdit,
+  onGenerateFrameBgImage,
+  getElementHistoryCounts,
+  onElementUndo,
+  onElementRedo,
+  onElementResetHistory,
+  getFrameHistoryCounts,
+  onFrameUndo,
+  onFrameRedo,
+  responsiveHudOpen,
+  onResponsiveHudOpenChange,
+  onToggleTimeline,
+  timelineOpen,
+  onExtendScrollSection,
+  onEditRunningFile,
+  onClearViewingFile,
+  liveLinkEditActive,
+  onToggleLiveLinkEdit,
+}) => {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const bgImgInputRef = useRef<HTMLInputElement>(null);
+  const bgVidInputRef = useRef<HTMLInputElement>(null);
+  const bgAudInputRef = useRef<HTMLInputElement>(null);
+  const frameBgImgInputRef = useRef<HTMLInputElement>(null);
+  const frameBgVidInputRef = useRef<HTMLInputElement>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 960, height: 680 });
+  const [pan, setPan] = useState({ x: 60, y: 50 });
+  const [showGrid, setShowGrid] = useState(true);
+  const [snapToGrid, setSnapToGrid] = useState(true);
+  const [snapStep, setSnapStep] = useState<4 | 8 | 16>(8);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [guides, setGuides] = useState<{
+    frameId: string;
+    xLines: number[];
+    yLines: number[];
+    distX?: { from: number; to: number; y: number; value: number };
+    distY?: { from: number; to: number; x: number; value: number };
+  } | null>(null);
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: 'element'; x: number; y: number; frameId: string; elementId: string }
+    | { kind: 'frame'; x: number; y: number; frameId: string }
+    | null
+  >(null);
+  const [ctxAiPrompt, setCtxAiPrompt] = useState('');
+  const [ctxBgPrompt, setCtxBgPrompt] = useState('');
+  const [ctxAnimPrompt, setCtxAnimPrompt] = useState('');
+  const [ctxBusy, setCtxBusy] = useState(false);
+  const [reflowScope, setReflowScope] = useState<'frame' | 'page' | 'project'>('project');
+  const [mobileReflowMode, setMobileReflowMode] = useState<'standard-scroll' | 'tall-canvas'>('standard-scroll');
+  const [frameScrollMap, setFrameScrollMap] = useState<Record<string, number>>({});
+  const [frameSearchFilter, setFrameSearchFilter] = useState('');
+  const frameTouchRef = useRef<{ frameId: string; lastY: number } | null>(null);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [scrollMenuFrameId, setScrollMenuFrameId] = useState<string | null>(null);
+  const [liveCanvasOverlayEdit, setLiveCanvasOverlayEdit] = useState<Record<string, boolean>>({});
+  const [liveReloadNonce, setLiveReloadNonce] = useState(0);
+  const liveIframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+
+  const importedLiveDoc = useMemo(
+    () => (page.importedCode ? buildImportedPreviewDoc(page.importedCode) : ''),
+    [page.importedCode]
+  );
+
+  useEffect(() => {
+    Object.values(liveIframeRefs.current).forEach((iframe) => {
+      if (iframe && iframe.contentWindow) {
+        iframe.contentWindow.postMessage(
+          { type: '__JARVIS_LIVE_EDIT_MODE__', enabled: Boolean(liveLinkEditActive) },
+          '*'
+        );
+      }
+    });
+  }, [liveLinkEditActive, importedLiveDoc, liveReloadNonce]);
+
+  const scrollCanvasVertically = useCallback(
+    (direction: 'up' | 'down', targetFrameId?: string) => {
+      if (targetFrameId) {
+        const f = page.frames.find((fr) => fr.id === targetFrameId);
+        if (f) {
+          const contentH = Math.max(
+            f.height,
+            f.scrollContentHeight || 0,
+            f.elements.reduce((acc, el) => Math.max(acc, el.y + el.height + 36), f.height)
+          );
+          const maxScroll = Math.max(0, contentH - f.height);
+          if (maxScroll > 0) {
+            setFrameScrollMap((prev) => ({
+              ...prev,
+              [f.id]: Math.max(0, Math.min(maxScroll, (prev[f.id] || 0) + (direction === 'down' ? 220 : -220))),
+            }));
+            return;
+          }
+        }
+      }
+      const stepPx = Math.round(360 * zoom);
+      setPan((prev) => ({
+        x: prev.x,
+        y: direction === 'down' ? prev.y - stepPx : prev.y + stepPx,
+      }));
+    },
+    [zoom, page.frames]
+  );
+
+  const snap = (val: number) => (snapToGrid ? Math.round(val / snapStep) * snapStep : Math.round(val));
+
+  // Track viewport size accurately for centered zooming & minimap box
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setViewportSize({ width: r.width, height: r.height });
+      }
+    };
+    updateSize();
+    const obs = new ResizeObserver(updateSize);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, []);
+
+  // Viewport-anchored zoom so zooming in/out NEVER drifts content off-screen
+  const zoomAroundPoint = useCallback(
+    (nextZoomRaw: number, anchorX?: number, anchorY?: number) => {
+      const nextZoom = Math.min(2.2, Math.max(0.22, Number(nextZoomRaw.toFixed(2))));
+      const cx = anchorX ?? viewportSize.width / 2;
+      const cy = anchorY ?? viewportSize.height / 2;
+      setPan((prevPan) => {
+        const worldX = (cx - prevPan.x) / zoom;
+        const worldY = (cy - prevPan.y) / zoom;
+        return {
+          x: Math.round(cx - worldX * nextZoom),
+          y: Math.round(cy - worldY * nextZoom),
+        };
+      });
+      onZoomChange(nextZoom);
+    },
+    [zoom, viewportSize.width, viewportSize.height, onZoomChange]
+  );
+
+  // Fit all frames cleanly centered in the viewport
+  const fitAllFrames = useCallback(() => {
+    if (!page.frames.length) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const f of page.frames) {
+      minX = Math.min(minX, f.x);
+      minY = Math.min(minY, f.y - 36);
+      maxX = Math.max(maxX, f.x + f.width);
+      maxY = Math.max(maxY, f.y + f.height);
+    }
+    const contentW = Math.max(200, maxX - minX);
+    const contentH = Math.max(200, maxY - minY);
+    const padX = 96;
+    const padY = 128;
+    const availW = Math.max(280, viewportSize.width - padX);
+    const availH = Math.max(240, viewportSize.height - padY);
+    const fitZoom = Math.min(1.1, Math.max(0.25, Number(Math.min(availW / contentW, availH / contentH).toFixed(2))));
+    const centerWorldX = (minX + maxX) / 2;
+    const centerWorldY = (minY + maxY) / 2;
+    setPan({
+      x: Math.round(viewportSize.width / 2 - centerWorldX * fitZoom),
+      y: Math.round(viewportSize.height / 2 - centerWorldY * fitZoom),
+    });
+    onZoomChange(fitZoom);
+  }, [page.frames, viewportSize.width, viewportSize.height, onZoomChange]);
+
+  // Center directly onto a specific frame when clicked from Minimap / Pages List
+  const centerOnFrame = useCallback(
+    (frameId: string) => {
+      const f = page.frames.find((fr) => fr.id === frameId);
+      if (!f) return;
+      const availW = Math.max(300, viewportSize.width - 120);
+      const availH = Math.max(260, viewportSize.height - 150);
+      const idealZoom = Math.min(
+        1.05,
+        Math.max(0.35, Number(Math.min(availW / f.width, availH / f.height).toFixed(2)))
+      );
+      const cx = f.x + f.width / 2;
+      const cy = f.y + f.height / 2;
+      setPan({
+        x: Math.round(viewportSize.width / 2 - cx * idealZoom),
+        y: Math.round(viewportSize.height / 2 - cy * idealZoom),
+      });
+      onZoomChange(idealZoom);
+    },
+    [page.frames, viewportSize.width, viewportSize.height, onZoomChange]
+  );
+
+  // Trigger focus when App asks to jump to a frame
+  useEffect(() => {
+    if (!focusRequest) return;
+    centerOnFrame(focusRequest.frameId);
+  }, [focusRequest, centerOnFrame]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.code === 'Space' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA'
+      ) {
+        setSpacePressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+
+  const clientToCanvas = (clientX: number, clientY: number) => {
+    const rect = viewportRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom,
+    };
+  };
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handleMove = (e: MouseEvent) => {
+      if (dragState.kind === 'pan') {
+        setPan({
+          x: dragState.origPanX + (e.clientX - dragState.startX),
+          y: dragState.origPanY + (e.clientY - dragState.startY),
+        });
+      } else if (dragState.kind === 'move-frame') {
+        const dx = (e.clientX - dragState.startX) / zoom;
+        const dy = (e.clientY - dragState.startY) / zoom;
+        onUpdateFrame(
+          dragState.frameId,
+          { x: snap(dragState.origX + dx), y: snap(dragState.origY + dy) },
+          false
+        );
+      } else if (dragState.kind === 'move-el') {
+        const dx = (e.clientX - dragState.startX) / zoom;
+        const dy = (e.clientY - dragState.startY) / zoom;
+        let nextX = snap(dragState.origX + dx);
+        let nextY = snap(dragState.origY + dy);
+
+        // Enhanced Smart Snapping Guides (all edges + centers + spacing badges)
+        const frame = page.frames.find((f) => f.id === dragState.frameId);
+        const movingEl = frame?.elements.find((el) => el.id === dragState.elementId);
+        if (frame && movingEl && snapToGrid) {
+          const xLines: number[] = [];
+          const yLines: number[] = [];
+          const threshold = 7;
+          let snappedX = false;
+          let snappedY = false;
+
+          const trySnapX = (targetVal: number, guidePos: number, mode: 'left' | 'center' | 'right') => {
+            if (snappedX) return;
+            const current =
+              mode === 'left'
+                ? nextX
+                : mode === 'center'
+                  ? nextX + movingEl.width / 2
+                  : nextX + movingEl.width;
+            if (Math.abs(current - targetVal) <= threshold) {
+              nextX =
+                mode === 'left'
+                  ? Math.round(targetVal)
+                  : mode === 'center'
+                    ? Math.round(targetVal - movingEl.width / 2)
+                    : Math.round(targetVal - movingEl.width);
+              xLines.push(guidePos);
+              snappedX = true;
+            }
+          };
+
+          const trySnapY = (targetVal: number, guidePos: number, mode: 'top' | 'center' | 'bottom') => {
+            if (snappedY) return;
+            const current =
+              mode === 'top'
+                ? nextY
+                : mode === 'center'
+                  ? nextY + movingEl.height / 2
+                  : nextY + movingEl.height;
+            if (Math.abs(current - targetVal) <= threshold) {
+              nextY =
+                mode === 'top'
+                  ? Math.round(targetVal)
+                  : mode === 'center'
+                    ? Math.round(targetVal - movingEl.height / 2)
+                    : Math.round(targetVal - movingEl.height);
+              yLines.push(guidePos);
+              snappedY = true;
+            }
+          };
+
+          // Frame center & safe margins (16px / 24px)
+          trySnapX(frame.width / 2, frame.width / 2, 'center');
+          trySnapX(24, 24, 'left');
+          trySnapX(frame.width - 24, frame.width - 24, 'right');
+          trySnapY(frame.height / 2, frame.height / 2, 'center');
+          trySnapY(24, 24, 'top');
+          trySnapY(frame.height - 24, frame.height - 24, 'bottom');
+
+          // Sibling left, center, right, top, middle, bottom edges
+          let nearestGapX: { from: number; to: number; y: number; value: number } | undefined;
+          let nearestGapY: { from: number; to: number; x: number; value: number } | undefined;
+
+          for (const sib of frame.elements) {
+            if (sib.id === movingEl.id || !sib.visible) continue;
+            trySnapX(sib.x, sib.x, 'left');
+            trySnapX(sib.x + sib.width / 2, sib.x + sib.width / 2, 'center');
+            trySnapX(sib.x + sib.width, sib.x + sib.width, 'right');
+            trySnapX(sib.x + sib.width, sib.x + sib.width, 'left');
+            trySnapX(sib.x, sib.x, 'right');
+
+            trySnapY(sib.y, sib.y, 'top');
+            trySnapY(sib.y + sib.height / 2, sib.y + sib.height / 2, 'center');
+            trySnapY(sib.y + sib.height, sib.y + sib.height, 'bottom');
+            trySnapY(sib.y + sib.height, sib.y + sib.height, 'top');
+            trySnapY(sib.y, sib.y, 'bottom');
+
+            // Compute live spacing badge to closest overlapping sibling
+            const yOverlap = nextY < sib.y + sib.height && nextY + movingEl.height > sib.y;
+            if (yOverlap) {
+              if (nextX >= sib.x + sib.width) {
+                const gap = Math.round(nextX - (sib.x + sib.width));
+                if (gap > 0 && gap < 140 && (!nearestGapX || gap < nearestGapX.value)) {
+                  nearestGapX = {
+                    from: sib.x + sib.width,
+                    to: nextX,
+                    y: Math.round(nextY + movingEl.height / 2),
+                    value: gap,
+                  };
+                }
+              } else if (sib.x >= nextX + movingEl.width) {
+                const gap = Math.round(sib.x - (nextX + movingEl.width));
+                if (gap > 0 && gap < 140 && (!nearestGapX || gap < nearestGapX.value)) {
+                  nearestGapX = {
+                    from: nextX + movingEl.width,
+                    to: sib.x,
+                    y: Math.round(nextY + movingEl.height / 2),
+                    value: gap,
+                  };
+                }
+              }
+            }
+
+            const xOverlap = nextX < sib.x + sib.width && nextX + movingEl.width > sib.x;
+            if (xOverlap) {
+              if (nextY >= sib.y + sib.height) {
+                const gap = Math.round(nextY - (sib.y + sib.height));
+                if (gap > 0 && gap < 140 && (!nearestGapY || gap < nearestGapY.value)) {
+                  nearestGapY = {
+                    from: sib.y + sib.height,
+                    to: nextY,
+                    x: Math.round(nextX + movingEl.width / 2),
+                    value: gap,
+                  };
+                }
+              } else if (sib.y >= nextY + movingEl.height) {
+                const gap = Math.round(sib.y - (nextY + movingEl.height));
+                if (gap > 0 && gap < 140 && (!nearestGapY || gap < nearestGapY.value)) {
+                  nearestGapY = {
+                    from: nextY + movingEl.height,
+                    to: sib.y,
+                    x: Math.round(nextX + movingEl.width / 2),
+                    value: gap,
+                  };
+                }
+              }
+            }
+          }
+
+          setGuides(
+            xLines.length || yLines.length || nearestGapX || nearestGapY
+              ? { frameId: frame.id, xLines, yLines, distX: nearestGapX, distY: nearestGapY }
+              : null
+          );
+        }
+
+        onUpdateElement(dragState.frameId, dragState.elementId, { x: nextX, y: nextY }, false);
+      } else if (dragState.kind === 'resize-el') {
+        const dx = (e.clientX - dragState.startX) / zoom;
+        const dy = (e.clientY - dragState.startY) / zoom;
+        let { origX: x, origY: y, origW: w, origH: h } = dragState;
+        const hnd = dragState.handle;
+        if (hnd.includes('e')) w = Math.max(24, snap(w + dx));
+        if (hnd.includes('s')) h = Math.max(20, snap(h + dy));
+        if (hnd.includes('w')) {
+          const nextW = Math.max(24, snap(w - dx));
+          x = snap(x + (w - nextW));
+          w = nextW;
+        }
+        if (hnd.includes('n')) {
+          const nextH = Math.max(20, snap(h - dy));
+          y = snap(y + (h - nextH));
+          h = nextH;
+        }
+        onUpdateElement(dragState.frameId, dragState.elementId, { x, y, width: w, height: h }, false);
+      } else if (dragState.kind === 'rotate-el') {
+        const angle =
+          Math.atan2(e.clientY - dragState.centerY, e.clientX - dragState.centerX) * (180 / Math.PI) +
+          90;
+        onUpdateElement(dragState.frameId, dragState.elementId, { rotation: Math.round(angle) }, false);
+      } else if (dragState.kind === 'connect') {
+        const pt = clientToCanvas(e.clientX, e.clientY);
+        setDragState((prev) =>
+          prev && prev.kind === 'connect' ? { ...prev, currCanvasX: pt.x, currCanvasY: pt.y } : prev
+        );
+      }
+    };
+
+    const handleUp = (e: MouseEvent) => {
+      setGuides(null);
+      if (dragState.kind === 'connect') {
+        const pt = clientToCanvas(e.clientX, e.clientY);
+        const targetFrame = page.frames.find(
+          (f) =>
+            f.id !== dragState.fromFrameId &&
+            pt.x >= f.x &&
+            pt.x <= f.x + f.width &&
+            pt.y >= f.y &&
+            pt.y <= f.y + f.height
+        );
+        if (targetFrame) {
+          onCreateConnection(dragState.fromFrameId, dragState.fromElementId, targetFrame.id);
+        }
+      } else if (
+        dragState.kind === 'move-frame' ||
+        dragState.kind === 'move-el' ||
+        dragState.kind === 'resize-el' ||
+        dragState.kind === 'rotate-el'
+      ) {
+        if (dragState.kind === 'move-frame') {
+          const f = page.frames.find((fr) => fr.id === dragState.frameId);
+          if (f) onUpdateFrame(f.id, { x: f.x, y: f.y }, true);
+        } else {
+          const f = page.frames.find((fr) => fr.id === dragState.frameId);
+          const el = f?.elements.find((item) => item.id === dragState.elementId);
+          if (f && el) {
+            onUpdateElement(
+              f.id,
+              el.id,
+              { x: el.x, y: el.y, width: el.width, height: el.height, rotation: el.rotation },
+              true
+            );
+          }
+        }
+      }
+      setDragState(null);
+    };
+
+    window.addEventListener('mousemove', handleMove);
+    window.addEventListener('mouseup', handleUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMove);
+      window.removeEventListener('mouseup', handleUp);
+    };
+  }, [dragState, zoom, pan, page.frames, snapToGrid, snapStep]);
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const factor = e.deltaY < 0 ? 1.09 : 0.92;
+      zoomAroundPoint(
+        zoom * factor,
+        rect ? e.clientX - rect.left : undefined,
+        rect ? e.clientY - rect.top : undefined
+      );
+    } else {
+      setPan((prev) => ({
+        x: prev.x - e.deltaX * 0.65,
+        y: prev.y - e.deltaY * 0.65,
+      }));
+    }
+  };
+
+  const handleCanvasMouseDown = (e: React.MouseEvent) => {
+    setContextMenu(null);
+    setEditingTextId(null);
+    if (e.button === 1 || spacePressed || e.target === viewportRef.current) {
+      if (e.button === 0 && !spacePressed) {
+        onSelectFrame(null);
+        onSelectConnection(null);
+      }
+      setDragState({
+        kind: 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      });
+    }
+  };
+
+  // Structured Orthogonal Single-Track Prototype Connector Routing (Clean 90° Bus Lines)
+  const getConnectionPath = (conn: PrototypeConnection, index: number) => {
+    const fromFrame = page.frames.find((f) => f.id === conn.fromFrameId);
+    const toFrame = page.frames.find((f) => f.id === conn.toFrameId);
+    if (!fromFrame || !toFrame) return null;
+    const fromEl = fromFrame.elements.find((el) => el.id === conn.fromElementId);
+    if (!fromEl) return null;
+
+    const isForward = toFrame.x >= fromFrame.x + fromFrame.width * 0.45;
+    const startX = isForward ? fromFrame.x + fromEl.x + fromEl.width : fromFrame.x + fromEl.x;
+    const startY = Math.round(fromFrame.y + fromEl.y + fromEl.height / 2);
+    const endX = isForward ? toFrame.x : toFrame.x + toFrame.width;
+    // Distribute arrival pins cleanly along target frame edge so multiple lines never overlap
+    const laneStep = (index % 5) * 34;
+    const endY = Math.round(
+      toFrame.y + Math.min(toFrame.height - 80, Math.max(96, 130 + laneStep))
+    );
+
+    const laneOffset = ((index % 5) - 2) * 16;
+
+    if (isForward) {
+      const gutterStart = fromFrame.x + fromFrame.width;
+      const gutterEnd = toFrame.x;
+      const midX =
+        gutterEnd - gutterStart >= 48
+          ? Math.round((gutterStart + gutterEnd) / 2 + laneOffset)
+          : Math.round(Math.max(startX + 36, endX - 36) + laneOffset);
+      const dy = endY - startY;
+      const r = Math.min(12, Math.abs(dy) / 2, Math.max(4, Math.abs(midX - startX) / 2));
+
+      let d: string;
+      if (Math.abs(dy) < 4) {
+        d = `M ${startX} ${startY} L ${endX} ${endY}`;
+      } else {
+        const signY = dy > 0 ? 1 : -1;
+        d = [
+          `M ${startX} ${startY}`,
+          `H ${midX - r}`,
+          `Q ${midX} ${startY} ${midX} ${startY + signY * r}`,
+          `V ${endY - signY * r}`,
+          `Q ${midX} ${endY} ${midX + r} ${endY}`,
+          `H ${endX}`,
+        ].join(' ');
+      }
+      const labelX = midX;
+      const labelY = Math.round((startY + endY) / 2);
+      return { d, startX, startY, endX, endY, midX: labelX, midY: labelY };
+    }
+
+    // Backward or vertically stacked orthogonal route cleanly via top corridor
+    const topRailY = Math.round(Math.min(fromFrame.y, toFrame.y) - 48 - (index % 4) * 24);
+    const outX = Math.round(startX - 28 - (index % 3) * 10);
+    const inX = Math.round(endX + 28 + (index % 3) * 10);
+    const r = 10;
+    const d = [
+      `M ${startX} ${startY}`,
+      `H ${outX + r}`,
+      `Q ${outX} ${startY} ${outX} ${startY - r}`,
+      `V ${topRailY + r}`,
+      `Q ${outX} ${topRailY} ${outX + r} ${topRailY}`,
+      `H ${inX - r}`,
+      `Q ${inX} ${topRailY} ${inX} ${topRailY + r}`,
+      `V ${endY - r}`,
+      `Q ${inX} ${endY} ${inX - r} ${endY}`,
+      `H ${endX}`,
+    ].join(' ');
+
+    return {
+      d,
+      startX,
+      startY,
+      endX,
+      endY,
+      midX: Math.round((outX + inX) / 2),
+      midY: topRailY,
+    };
+  };
+
+  const activeFrame = page.frames.find((f) => f.id === selectedFrameId) || page.frames[0] || null;
+  const activeDevice = activeFrame?.device || 'mobile';
+  const selectedConn =
+    page.connections.find((c) => c.id === selectedConnectionId) || null;
+
+  const filteredFrames = useMemo(() => {
+    const q = frameSearchFilter.trim().toLowerCase();
+    if (!q) return page.frames;
+    return page.frames.filter(
+      (f) =>
+        f.name.toLowerCase().includes(q) ||
+        f.device.toLowerCase().includes(q) ||
+        f.elements.some(
+          (el) =>
+            el.name.toLowerCase().includes(q) ||
+            String(el.props.text || '').toLowerCase().includes(q) ||
+            String(el.props.subtitle || '').toLowerCase().includes(q)
+        )
+    );
+  }, [page.frames, frameSearchFilter]);
+
+  const transitionVariants = {
+    fade: { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 } },
+    slide: { initial: { opacity: 0, x: 42 }, animate: { opacity: 1, x: 0 }, exit: { opacity: 0, x: -42 } },
+    scale: { initial: { opacity: 0, scale: 0.94 }, animate: { opacity: 1, scale: 1 }, exit: { opacity: 0, scale: 1.03 } },
+    blur: {
+      initial: { opacity: 0, filter: 'blur(10px)' },
+      animate: { opacity: 1, filter: 'blur(0px)' },
+      exit: { opacity: 0, filter: 'blur(10px)' },
+    },
+  }[pageTransition];
+
+  return (
+    <div className="relative flex-1 h-full overflow-hidden bg-[#070A12] select-none">
+      {/* Top Floating Movable Toolbars (Drag handle on each panel to place anywhere!) */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 pointer-events-none">
+        <DraggableHudWidget
+          widgetId="hud-devices"
+          handleTitle="Drag Device Switcher bar anywhere"
+          className="pointer-events-auto"
+        >
+        <div className="flex items-center gap-1 p-1 rounded-r-xl bg-[#0E1324]/95 border border-[#1E2642] shadow-xl backdrop-blur-md shrink-0">
+          {(
+            [
+              { id: 'mobile', label: 'Mobile', Icon: Smartphone },
+              { id: 'tablet', label: 'Tablet', Icon: Tablet },
+              { id: 'laptop', label: 'Laptop', Icon: Laptop },
+              { id: 'desktop', label: 'Desktop', Icon: Monitor },
+              { id: 'custom', label: 'Custom', Icon: SlidersHorizontal },
+            ] as { id: DeviceType; label: string; Icon: React.ComponentType<{ className?: string }> }[]
+          ).map(({ id, label, Icon }) => {
+            const isActive = activeDevice === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={(e) => {
+                  if ((e.ctrlKey && e.altKey) || responsiveHudOpen) {
+                    onReflowDevice(id, reflowScope);
+                    onResponsiveHudOpenChange(false);
+                  } else {
+                    onAddFrame(id);
+                  }
+                }}
+                title={`Click: Add ${label} Frame · Ctrl+Alt+Click: Convert Design to ${label}`}
+                aria-label={`Add or Convert to ${label}`}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-all ${
+                  isActive
+                    ? 'bg-violet-600 text-white shadow-[0_0_16px_rgba(109,74,255,0.45)]'
+                    : 'text-slate-300 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            );
+          })}
+          <div className="w-px h-5 bg-white/10 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => onResponsiveHudOpenChange(!responsiveHudOpen)}
+            title="Convert Total Design to Mobile / Tablet / Laptop / Desktop (Ctrl+Alt)"
+            className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-all whitespace-nowrap ${
+              responsiveHudOpen
+                ? 'bg-gradient-to-r from-cyan-500 to-violet-600 text-white shadow-[0_0_16px_rgba(34,211,238,0.45)]'
+                : 'text-cyan-300 hover:text-white hover:bg-cyan-500/15'
+            }`}
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span className="hidden lg:inline">Reflow</span>
+            <span className="hidden 2xl:inline text-[9px] px-1 py-0.5 rounded bg-black/30 text-cyan-200 font-mono">
+              Ctrl+Alt
+            </span>
+          </button>
+        </div>
+        </DraggableHudWidget>
+
+        {/* Auto-Layout & Smart Grid Alignment Cluster */}
+        {activeFrame && (
+          <DraggableHudWidget
+            widgetId="hud-autolayout"
+            handleTitle="Drag Auto-Layout bar anywhere"
+            className="pointer-events-auto"
+          >
+          <div className="flex items-center gap-1 p-1 rounded-r-xl bg-[#0E1324]/95 border border-[#1E2642] shadow-xl shrink-0">
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'toggle-autolayout')}
+              title="Toggle Responsive Auto-Layout on active frame"
+              className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap ${
+                activeFrame.autoLayout.enabled
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                  : 'text-slate-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Auto-Layout</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'stack-col')}
+              title="Auto-Stack selected/frame elements cleanly"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <LayoutList className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'smart-grid')}
+              title="Smart 2-Column Grid Align"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <Grid2X2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'center-h')}
+              title="Center Horizontally in frame"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignCenterHorizontal className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'align-left')}
+              title="Align Left Edge"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignHorizontalJustifyStart className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'align-right')}
+              title="Align Right Edge"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignHorizontalJustifyEnd className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'align-top')}
+              title="Align Top Edge"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignVerticalJustifyStart className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'center-v')}
+              title="Center Vertically in frame"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignCenterVertical className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onBatchAutoAlign(activeFrame.id, 'distribute-v')}
+              title="Distribute Vertical Spacing Evenly"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/5"
+            >
+              <AlignVerticalDistributeCenter className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          </DraggableHudWidget>
+        )}
+
+        {/* Grid, Smart Snap & Step Controls */}
+        <DraggableHudWidget
+          widgetId="hud-grid"
+          handleTitle="Drag Grid & Snap bar anywhere"
+          className="pointer-events-auto"
+        >
+        <div className="flex items-center gap-1 p-1 rounded-r-xl bg-[#0E1324]/95 border border-[#1E2642] shadow-xl shrink-0">
+          <div className="relative flex items-center px-2">
+            <Search className="w-3.5 h-3.5 text-cyan-400 mr-1.5 shrink-0" />
+            <input
+              value={frameSearchFilter}
+              onChange={(e) => setFrameSearchFilter(e.target.value)}
+              placeholder="Filter screens by keyword..."
+              className="w-36 sm:w-48 bg-transparent text-[11px] text-white placeholder:text-slate-400 outline-none"
+            />
+            {frameSearchFilter && (
+              <button
+                type="button"
+                onClick={() => setFrameSearchFilter('')}
+                className="text-slate-400 hover:text-white ml-1"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          <div className="w-px h-5 bg-white/15 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => setShowGrid((v) => !v)}
+            title="Toggle dot grid"
+            className={`p-1.5 rounded-lg transition-colors ${
+              showGrid ? 'bg-violet-600/25 text-violet-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Grid3X3 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSnapToGrid((v) => !v)}
+            title="Toggle smart snapping guides"
+            className={`p-1.5 rounded-lg transition-colors ${
+              snapToGrid ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Magnet className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSnapStep((prev) => (prev === 4 ? 8 : prev === 8 ? 16 : 4))}
+            title="Cycle grid snap increment (4px / 8px / 16px)"
+            className="px-1.5 py-1 rounded-lg text-[10px] font-mono font-semibold text-cyan-200 bg-white/5 hover:bg-white/10"
+          >
+            {snapStep}px
+          </button>
+        </div>
+        </DraggableHudWidget>
+      </div>
+
+      {/* Prototype Mode Guidance Hint */}
+      {workspaceMode === 'prototype' && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-[#0F172E]/90 border border-cyan-400/35 text-xs text-cyan-200 shadow-lg whitespace-nowrap">
+          Drag any cyan handle on an element to another frame to wire an interactive flow
+        </div>
+      )}
+
+      {/* Multi-Select Badge */}
+      {selectedElementIds.length > 1 && (
+        <div className="absolute top-16 left-4 z-20 px-3 py-1 rounded-lg bg-violet-600/25 border border-violet-500/40 text-[11px] font-semibold text-violet-200 flex items-center gap-1.5">
+          <AlignCenterVertical className="w-3.5 h-3.5" />
+          <span>{selectedElementIds.length} layers selected · Use Smart Align above</span>
+        </div>
+      )}
+
+      {/* Ctrl+Alt Floating Responsive Device Switcher HUD */}
+      {responsiveHudOpen && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-16 left-1/2 -translate-x-1/2 z-40 w-[min(560px,calc(100%-2rem))] rounded-2xl bg-[#0B1124]/96 border border-cyan-400/40 shadow-[0_24px_70px_rgba(0,0,0,0.85)] backdrop-blur-xl p-3.5 text-xs text-slate-200"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-white/10">
+            <div className="flex items-center gap-2">
+              <ArrowLeftRight className="w-4 h-4 text-cyan-300" />
+              <span className="font-bold text-white text-[13px]">
+                Responsive Viewport Converter
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/30 text-[10px] font-mono text-cyan-200">
+                Ctrl+Alt + M / T / L / D
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onResponsiveHudOpenChange(false)}
+              className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Scope & Mobile Scroll Mode Selectors */}
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#070B17] border border-white/10">
+              {(
+                [
+                  { id: 'frame', label: 'Frame' },
+                  { id: 'page', label: 'Page' },
+                  { id: 'project', label: 'Total Project' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setReflowScope(opt.id)}
+                  className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
+                    reflowScope === opt.id
+                      ? 'bg-violet-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#070B17] border border-cyan-400/25">
+              <button
+                type="button"
+                onClick={() => setMobileReflowMode('standard-scroll')}
+                className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
+                  mobileReflowMode === 'standard-scroll'
+                    ? 'bg-cyan-500/30 text-cyan-100'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                390×844 Scroll
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileReflowMode('tall-canvas')}
+                className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
+                  mobileReflowMode === 'tall-canvas'
+                    ? 'bg-cyan-500/30 text-cyan-100'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                Tall Canvas
+              </button>
+            </div>
+          </div>
+
+          {/* 4 Responsive Target Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3">
+            {(
+              [
+                { id: 'mobile', label: 'Mobile', dims: mobileReflowMode === 'standard-scroll' ? '390 × 844 (Scroll)' : '390 × Tall', keyHint: 'M', Icon: Smartphone },
+                { id: 'tablet', label: 'Tablet', dims: '768 × 1024', keyHint: 'T', Icon: Tablet },
+                { id: 'laptop', label: 'Laptop', dims: '1280 × 760', keyHint: 'L', Icon: Laptop },
+                { id: 'desktop', label: 'Desktop', dims: '1440 × 900', keyHint: 'D', Icon: Monitor },
+              ] as {
+                id: DeviceType;
+                label: string;
+                dims: string;
+                keyHint: string;
+                Icon: React.ComponentType<{ className?: string }>;
+              }[]
+            ).map(({ id, label, dims, keyHint, Icon }) => {
+              const isCurrent = activeDevice === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    onReflowDevice(id, reflowScope, mobileReflowMode);
+                    onResponsiveHudOpenChange(false);
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition-all flex flex-col gap-1.5 ${
+                    isCurrent
+                      ? 'bg-violet-600/25 border-violet-400 text-white shadow-[0_0_20px_rgba(124,58,237,0.35)]'
+                      : 'bg-[#111932] border-white/10 hover:border-cyan-400/60 hover:bg-[#162142] text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <Icon className="w-4 h-4 text-cyan-300" />
+                    <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-black/35 text-slate-300">
+                      Ctrl+Alt+{keyHint}
+                    </span>
+                  </div>
+                  <div className="font-bold text-xs text-white">{label}</div>
+                  <div className="text-[10px] font-mono text-slate-400">{dims}</div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Studio Power Actions */}
+          {activeFrame && (
+            <div className="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClonePairedDevice(activeFrame.id);
+                  onResponsiveHudOpenChange(false);
+                }}
+                className="flex-1 py-1.5 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 font-semibold text-[11px] flex items-center justify-center gap-1.5"
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                <span>
+                  Add Paired {activeDevice === 'mobile' ? 'Desktop' : 'Mobile'} Side-by-Side
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onAutoPolishFrame(activeFrame.id);
+                  onResponsiveHudOpenChange(false);
+                }}
+                className="py-1.5 px-3 rounded-lg bg-violet-600/20 hover:bg-violet-600/35 border border-violet-400/35 text-violet-200 font-semibold text-[11px] flex items-center justify-center gap-1.5"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                <span>Auto-Polish Layout</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Infinite Viewport with Smooth Page Transitions */}
+      <div
+        ref={viewportRef}
+        onMouseDown={handleCanvasMouseDown}
+        onWheel={handleWheel}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const targetFrameId = selectedFrameId || page.frames[0]?.id;
+          if (!targetFrameId) return;
+          const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
+          const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
+          setContextMenu({
+            kind: 'frame',
+            x: clampedX,
+            y: clampedY,
+            frameId: targetFrameId,
+          });
+        }}
+        className={`w-full h-full relative overflow-hidden ${showGrid ? 'canvas-dot-grid' : ''} ${
+          spacePressed || dragState?.kind === 'pan' ? 'cursor-grabbing' : 'cursor-default'
+        }`}
+        style={{
+          backgroundPosition: `${pan.x}px ${pan.y}px`,
+        }}
+      >
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={page.id}
+            initial={transitionVariants.initial}
+            animate={transitionVariants.animate}
+            exit={transitionVariants.exit}
+            transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full h-full relative pointer-events-none"
+          >
+            <div
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transformOrigin: '0 0',
+              }}
+              className="absolute inset-0 pointer-events-none"
+            >
+              {/* Frames */}
+              {filteredFrames.map((frame: DesignFrame) => {
+                const isFrameSelected = selectedFrameId === frame.id && !selectedElementId;
+                const isPhone =
+                  frame.device === 'mobile' || frame.device === 'iphone' || frame.device === 'android';
+                const frameContentH = Math.max(
+                  frame.height,
+                  frame.scrollContentHeight || 0,
+                  frame.elements.reduce((acc: number, el: DesignElement) => Math.max(acc, el.y + el.height + 36), frame.height)
+                );
+                const maxFrameScroll = Math.max(0, frameContentH - frame.height);
+                const currentFrameScroll = Math.min(maxFrameScroll, frameScrollMap[frame.id] || 0);
+
+                const frameBgStyle: React.CSSProperties =
+                  frame.backgroundType === 'gradient'
+                    ? { background: frame.gradient }
+                    : frame.backgroundType === 'image' && frame.backgroundImage
+                      ? {
+                          backgroundImage: `url(${frame.backgroundImage})`,
+                          backgroundSize: 'cover',
+                          backgroundPosition: 'center',
+                        }
+                      : { backgroundColor: frame.backgroundColor };
+
+                return (
+                  <div
+                    key={frame.id}
+                    style={{
+                      left: frame.x,
+                      top: frame.y,
+                      width: frame.width,
+                      height: frame.height,
+                    }}
+                    className="absolute pointer-events-auto"
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'copy';
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const elType = e.dataTransfer.getData('application/designx-element') as ElementType;
+                      if (!elType) return;
+                      const pt = clientToCanvas(e.clientX, e.clientY);
+                      onDropNewElement(
+                        frame.id,
+                        elType,
+                        snap(Math.max(12, pt.x - frame.x - 80)),
+                        snap(Math.max(12, pt.y - frame.y - 24))
+                      );
+                    }}
+                  >
+                    {/* Frame Title Header */}
+                    <div
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        onSelectFrame(frame.id);
+                        onSelectConnection(null);
+                        if (frame.locked) return;
+                        setDragState({
+                          kind: 'move-frame',
+                          frameId: frame.id,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origX: frame.x,
+                          origY: frame.y,
+                        });
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onSelectFrame(frame.id);
+                        onSelectConnection(null);
+                        const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
+                        const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
+                        setContextMenu({
+                          kind: 'frame',
+                          x: clampedX,
+                          y: clampedY,
+                          frameId: frame.id,
+                        });
+                      }}
+                      className="absolute -top-9 left-0 right-0 flex items-center justify-between gap-2 px-1 cursor-move"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`px-2.5 py-1 rounded-lg text-xs font-semibold truncate transition-colors ${
+                            selectedFrameId === frame.id
+                              ? 'bg-violet-600 text-white shadow-[0_0_16px_rgba(109,74,255,0.45)]'
+                              : 'bg-[#151C32] text-slate-300 border border-white/10'
+                          }`}
+                        >
+                          {frame.name}
+                        </span>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextMode =
+                              frame.siteMode === 'single-page' ? 'multi-page' : 'single-page';
+                            onUpdateFrame(
+                              frame.id,
+                              {
+                                siteMode: nextMode,
+                                clipContent: true,
+                                scrollContentHeight:
+                                  nextMode === 'single-page'
+                                    ? Math.max(frame.scrollContentHeight || frame.height, frame.height + 640)
+                                    : frame.scrollContentHeight,
+                              },
+                              true
+                            );
+                          }}
+                          title="Switch between Single-Page Full Scroll Website and Multi-Page Screen"
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border whitespace-nowrap transition-colors ${
+                            frame.siteMode === 'single-page'
+                              ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200'
+                              : 'bg-[#13192D] border-white/10 text-slate-300 hover:border-cyan-400/40'
+                          }`}
+                        >
+                          {frame.siteMode === 'single-page' ? 'Single Page' : 'Multi Page'}
+                        </button>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                          {frame.width} × {frame.height}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportFrameRaster(frame, 'png', 3);
+                          }}
+                          title="Export High-Res PNG (3x)"
+                          className="px-1.5 py-0.5 rounded bg-[#13192D] text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/20 border border-cyan-400/25 flex items-center gap-0.5"
+                        >
+                          <Download className="w-2.5 h-2.5" />
+                          <span>PNG</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            downloadFrameSVG(frame);
+                          }}
+                          title="Export Vector SVG"
+                          className="px-1.5 py-0.5 rounded bg-[#13192D] text-[10px] font-semibold text-violet-300 hover:bg-violet-500/20 border border-violet-400/25 flex items-center gap-0.5"
+                        >
+                          <FileCode2 className="w-2.5 h-2.5" />
+                          <span>SVG</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onUpdateFrame(frame.id, { locked: !frame.locked }, true);
+                          }}
+                          title={frame.locked ? 'Unlock frame' : 'Lock frame'}
+                          className="p-1 rounded bg-[#13192D] text-slate-400 hover:text-white border border-white/10"
+                        >
+                          {frame.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDuplicateFrame(frame.id);
+                          }}
+                          title="Duplicate frame"
+                          className="p-1 rounded bg-[#13192D] text-slate-400 hover:text-white border border-white/10"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        {page.frames.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteFrame(frame.id);
+                            }}
+                            title="Delete frame"
+                            className="p-1 rounded bg-[#13192D] text-slate-400 hover:text-rose-400 border border-white/10"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Frame Artboard Body */}
+                    <div
+                      onMouseDown={(e) => {
+                        e.stopPropagation();
+                        onSelectFrame(frame.id);
+                        onSelectConnection(null);
+                        setContextMenu(null);
+                        setEditingTextId(null);
+                      }}
+                      onWheel={(e) => {
+                        if (e.ctrlKey || e.metaKey) return;
+                        if (
+                          selectedFrameId === frame.id &&
+                          (maxFrameScroll > 0 || frame.siteMode === 'single-page')
+                        ) {
+                          e.stopPropagation();
+                          if (maxFrameScroll > 0) {
+                            setFrameScrollMap((prev) => ({
+                              ...prev,
+                              [frame.id]: Math.max(
+                                0,
+                                Math.min(maxFrameScroll, (prev[frame.id] || 0) + e.deltaY)
+                              ),
+                            }));
+                          }
+                        }
+                      }}
+                      onTouchStart={(e) => {
+                        if (
+                          e.touches.length === 2 &&
+                          selectedFrameId === frame.id &&
+                          maxFrameScroll > 0
+                        ) {
+                          const avgY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                          frameTouchRef.current = { frameId: frame.id, lastY: avgY };
+                        }
+                      }}
+                      onTouchMove={(e) => {
+                        const touchRef = frameTouchRef.current;
+                        if (
+                          e.touches.length === 2 &&
+                          touchRef?.frameId === frame.id &&
+                          selectedFrameId === frame.id &&
+                          maxFrameScroll > 0
+                        ) {
+                          e.stopPropagation();
+                          const avgY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                          const deltaY = touchRef.lastY - avgY;
+                          touchRef.lastY = avgY;
+                          setFrameScrollMap((prev) => ({
+                            ...prev,
+                            [frame.id]: Math.max(
+                              0,
+                              Math.min(maxFrameScroll, (prev[frame.id] || 0) + deltaY)
+                            ),
+                          }));
+                        }
+                      }}
+                      onTouchEnd={(e) => {
+                        if (e.touches.length < 2 && frameTouchRef.current?.frameId === frame.id) {
+                          frameTouchRef.current = null;
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onSelectFrame(frame.id);
+                        onSelectConnection(null);
+                        const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
+                        const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
+                        setContextMenu({
+                          kind: 'frame',
+                          x: clampedX,
+                          y: clampedY,
+                          frameId: frame.id,
+                        });
+                      }}
+                      style={{
+                        borderRadius: `${frame.borderRadius}px`,
+                        overflow: frame.clipContent || maxFrameScroll > 0 ? 'hidden' : 'visible',
+                      }}
+                      className={`relative w-full h-full transition-all duration-300 ease-out hover:scale-[1.012] hover:shadow-[0_32px_90px_rgba(34,211,238,0.25)] ${
+                        selectedConn?.toFrameId === frame.id
+                          ? 'ring-2 ring-fuchsia-400 shadow-[0_0_46px_rgba(232,121,249,0.75)]'
+                          : isFrameSelected
+                            ? 'ring-2 ring-violet-500 shadow-[0_0_50px_rgba(109,74,255,0.28)]'
+                            : 'ring-1 ring-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.65)]'
+                      }`}
+                    >
+                      {/* Link Target Beacon when a Connection Link Line points here */}
+                      {selectedConn?.toFrameId === frame.id && (
+                        <div className="absolute top-3 right-3 z-40 px-2.5 py-1 rounded-lg bg-fuchsia-600/95 border border-fuchsia-300 text-[10px] font-extrabold text-white shadow-[0_0_20px_rgba(232,121,249,0.9)] pointer-events-none">
+                          LINK TARGET → {frame.name}
+                        </div>
+                      )}
+                      {/* Background Layer */}
+                      <div
+                        style={{
+                          ...frameBgStyle,
+                          opacity: frame.backgroundOpacity,
+                          filter: frame.backgroundBlur > 0 ? `blur(${frame.backgroundBlur}px)` : undefined,
+                        }}
+                        className={`absolute inset-0 pointer-events-none ${
+                          frame.animatedBackground ? 'dx-bg-animated' : ''
+                        }`}
+                      />
+
+                      {/* Video Background Layer */}
+                      {frame.backgroundType === 'video' && frame.backgroundVideo && (
+                        <video
+                          src={frame.backgroundVideo}
+                          autoPlay
+                          muted
+                          loop
+                          playsInline
+                          style={{
+                            opacity: frame.backgroundOpacity,
+                            filter: frame.backgroundBlur > 0 ? `blur(${frame.backgroundBlur}px)` : undefined,
+                          }}
+                          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                        />
+                      )}
+
+                      {/* Color Overlay Layer */}
+                      {frame.overlayOpacity > 0 && (
+                        <div
+                          style={{
+                            backgroundColor: frame.overlayColor,
+                            opacity: frame.overlayOpacity,
+                          }}
+                          className="absolute inset-0 pointer-events-none"
+                        />
+                      )}
+
+                      {/* Smart Snapping Guide Lines & Live Distance Badges */}
+                      {guides && guides.frameId === frame.id && (
+                        <div className="absolute inset-0 pointer-events-none z-50">
+                          {guides.xLines.map((gx, i) => (
+                            <div
+                              key={`gx-${i}`}
+                              style={{ left: gx }}
+                              className="absolute top-0 bottom-0 w-px border-l border-dashed border-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.85)]"
+                            />
+                          ))}
+                          {guides.yLines.map((gy, i) => (
+                            <div
+                              key={`gy-${i}`}
+                              style={{ top: gy }}
+                              className="absolute left-0 right-0 h-px border-t border-dashed border-fuchsia-400 shadow-[0_0_8px_rgba(232,121,249,0.85)]"
+                            />
+                          ))}
+                          {guides.distX && (
+                            <div
+                              style={{
+                                left: guides.distX.from,
+                                top: guides.distX.y,
+                                width: Math.max(1, guides.distX.to - guides.distX.from),
+                              }}
+                              className="absolute h-px bg-amber-400 flex items-center justify-center"
+                            >
+                              <span className="px-1 py-0.5 rounded bg-amber-500 text-[9px] font-mono font-bold text-slate-950 -translate-y-2.5 shadow">
+                                {guides.distX.value}px
+                              </span>
+                            </div>
+                          )}
+                          {guides.distY && (
+                            <div
+                              style={{
+                                left: guides.distY.x,
+                                top: guides.distY.from,
+                                height: Math.max(1, guides.distY.to - guides.distY.from),
+                              }}
+                              className="absolute w-px bg-amber-400 flex items-center justify-center"
+                            >
+                              <span className="px-1 py-0.5 rounded bg-amber-500 text-[9px] font-mono font-bold text-slate-950 translate-x-2 shadow">
+                                {guides.distY.value}px
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Subtle Mobile Status Bar Chrome (hide on live web/React apps so navbar isn't covered) */}
+                      {isPhone && !(page.importedCode && frame.liveCodePreview) && (
+                        <div className="absolute top-0 inset-x-0 h-9 px-6 flex items-center justify-between text-[11px] font-semibold text-white/80 pointer-events-none z-10">
+                          <span className="tabular-nums">9:41</span>
+                          <div className="w-20 h-4 rounded-full bg-black/70 border border-white/10" />
+                          <div className="flex items-center gap-1.5 text-[10px]">
+                            <span>5G</span>
+                            <div className="w-5 h-2.5 rounded-sm border border-white/60 p-0.5">
+                              <div className="w-full h-full bg-white rounded-[1px]" />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Live Imported React / HTML Running Application Output */}
+                      {page.importedCode && frame.liveCodePreview && importedLiveDoc && (
+                        <div className="absolute inset-0 z-10 bg-white">
+                          <iframe
+                            ref={(el) => {
+                              liveIframeRefs.current[frame.id] = el;
+                            }}
+                            onLoad={(e) => {
+                              if (liveLinkEditActive && e.currentTarget.contentWindow) {
+                                e.currentTarget.contentWindow.postMessage(
+                                  { type: '__JARVIS_LIVE_EDIT_MODE__', enabled: true },
+                                  '*'
+                                );
+                              }
+                            }}
+                            key={`${page.id}_${frame.id}_${page.importedCode.entryFile}_${page.importedCode.viewingFile || ''}_${page.importedCode.liveRevision || 0}_${liveReloadNonce}`}
+                            title={`Live ${page.importedCode.projectName} (${frame.device})`}
+                            sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
+                            srcDoc={importedLiveDoc}
+                            className={`w-full h-full border-0 bg-white ${
+                              liveCanvasOverlayEdit[frame.id] || spacePressed
+                                ? 'pointer-events-none'
+                                : 'pointer-events-auto'
+                            }`}
+                          />
+                          {/* Compact Frame Live Mode Controls */}
+                          <div
+                            onMouseDown={(e) => e.stopPropagation()}
+                            className="absolute top-2.5 right-2.5 z-30 flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[#080C18]/90 border border-cyan-400/40 backdrop-blur-md shadow-lg"
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full animate-pulse ml-0.5 ${
+                                page.importedCode.viewingFile ? 'bg-amber-400' : 'bg-emerald-400'
+                              }`}
+                            />
+                            <span
+                              className="text-[10px] font-bold text-cyan-200 px-1 max-w-[160px] truncate"
+                              title={page.importedCode.viewingFile || page.importedCode.entryFile}
+                            >
+                              {page.importedCode.viewingFile
+                                ? `Viewing: ${page.importedCode.viewingFile.split('/').pop()}`
+                                : page.importedCode.entryFile.split('/').pop() || page.importedCode.kind}
+                            </span>
+                            {page.importedCode.viewingFile && onClearViewingFile && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onClearViewingFile();
+                                }}
+                                title="Return from file viewer to running live app"
+                                className="px-2 py-0.5 rounded bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/45 text-[10px] font-bold text-emerald-100 transition-colors"
+                              >
+                                Back to App
+                              </button>
+                            )}
+                            {onToggleLiveLinkEdit && !page.importedCode.viewingFile && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleLiveLinkEdit();
+                                }}
+                                title="Click elements directly on the live React preview to edit text & styles"
+                                className={`px-2 py-0.5 rounded text-[10px] font-bold transition-colors ${
+                                  liveLinkEditActive
+                                    ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow-[0_0_12px_rgba(34,211,238,0.45)]'
+                                    : 'bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-100'
+                                }`}
+                              >
+                                {liveLinkEditActive ? 'Live Edit: ON' : 'Live Edit'}
+                              </button>
+                            )}
+                            {onEditRunningFile && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditRunningFile(
+                                    page.importedCode!.viewingFile || page.importedCode!.entryFile
+                                  );
+                                }}
+                                title="Edit this file in live code editor"
+                                className="px-2 py-0.5 rounded bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400/40 text-[10px] font-semibold text-sky-100 transition-colors"
+                              >
+                                Edit Code
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLiveCanvasOverlayEdit((prev) => ({
+                                  ...prev,
+                                  [frame.id]: !prev[frame.id],
+                                }));
+                              }}
+                              title={
+                                liveCanvasOverlayEdit[frame.id]
+                                  ? 'Switch to Live App Interaction'
+                                  : 'Switch to Canvas Overlay Edit Mode'
+                              }
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors ${
+                                liveCanvasOverlayEdit[frame.id]
+                                  ? 'bg-violet-600 text-white'
+                                  : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                              }`}
+                            >
+                              {liveCanvasOverlayEdit[frame.id] ? 'Overlay Edit' : 'Interact'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLiveReloadNonce((n) => n + 1);
+                              }}
+                              title="Reload Live App"
+                              className="p-1 rounded bg-white/10 hover:bg-white/20 text-slate-200"
+                            >
+                              <RotateCw className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Elements Layer */}
+                      <div
+                        className={`relative w-full h-full transition-transform duration-75 ease-out ${
+                          page.importedCode && frame.liveCodePreview && !liveCanvasOverlayEdit[frame.id]
+                            ? 'pointer-events-none z-20'
+                            : 'z-20'
+                        }`}
+                        style={
+                          frame.autoLayout.enabled
+                            ? {
+                                display: frame.autoLayout.mode === 'grid' ? 'grid' : 'flex',
+                                flexDirection: frame.autoLayout.mode === 'flex-row' ? 'row' : 'column',
+                                gridTemplateColumns:
+                                  frame.autoLayout.mode === 'grid'
+                                    ? `repeat(${frame.autoLayout.gridColumns || 2}, minmax(0, 1fr))`
+                                    : undefined,
+                                gap: `${frame.autoLayout.gap}px`,
+                                padding: `${frame.autoLayout.paddingY}px ${frame.autoLayout.paddingX}px`,
+                                alignItems: frame.autoLayout.align,
+                                justifyContent:
+                                  frame.autoLayout.justify === 'between'
+                                    ? 'space-between'
+                                    : frame.autoLayout.justify,
+                                overflowY: 'auto',
+                              }
+                            : maxFrameScroll > 0
+                              ? { transform: `translateY(-${currentFrameScroll}px)` }
+                              : undefined
+                        }
+                      >
+                        {[...frame.elements]
+                          .filter((el) => el.visible)
+                          .sort((a, b) => a.zIndex - b.zIndex)
+                          .map((el) => {
+                            const isPrimarySelected =
+                              selectedFrameId === frame.id && selectedElementId === el.id;
+                            const isMultiSelected =
+                              selectedFrameId === frame.id && selectedElementIds.includes(el.id);
+                            const isSelected = isPrimarySelected || isMultiSelected;
+                            const showConnectHandle =
+                              workspaceMode === 'prototype' || isPrimarySelected;
+
+                            return (
+                              <div
+                                key={el.id}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  setContextMenu(null);
+                                  onSelectElement(frame.id, el.id, e.shiftKey);
+                                  onSelectConnection(null);
+                                  if (
+                                    el.locked ||
+                                    frame.locked ||
+                                    frame.autoLayout.enabled ||
+                                    editingTextId === el.id ||
+                                    e.shiftKey
+                                  ) {
+                                    return;
+                                  }
+                                  setDragState({
+                                    kind: 'move-el',
+                                    frameId: frame.id,
+                                    elementId: el.id,
+                                    startX: e.clientX,
+                                    startY: e.clientY,
+                                    origX: el.x,
+                                    origY: el.y,
+                                  });
+                                }}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  if (el.type === 'text' || el.type === 'button') {
+                                    setEditingTextId(el.id);
+                                  }
+                                }}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  onSelectElement(frame.id, el.id);
+                                  const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
+                                  const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 490));
+                                  setContextMenu({
+                                    kind: 'element',
+                                    x: clampedX,
+                                    y: clampedY,
+                                    frameId: frame.id,
+                                    elementId: el.id,
+                                  });
+                                }}
+                                style={
+                                  frame.autoLayout.enabled
+                                    ? {
+                                        position: 'relative',
+                                        width: '100%',
+                                        minHeight: el.height,
+                                        opacity: el.opacity,
+                                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                                        zIndex: el.zIndex,
+                                      }
+                                    : {
+                                        position: 'absolute',
+                                        left: el.x,
+                                        top: el.y,
+                                        width: el.width,
+                                        height: el.height,
+                                        opacity: el.opacity,
+                                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                                        zIndex: el.zIndex,
+                                      }
+                                }
+                                className={`group ${
+                                  selectedConn?.fromElementId === el.id
+                                    ? 'ring-2 ring-cyan-300 shadow-[0_0_28px_rgba(34,211,238,0.95)]'
+                                    : isSelected
+                                      ? 'ring-2 ring-cyan-400 shadow-[0_0_0_1px_rgba(34,211,238,0.5)]'
+                                      : 'hover:ring-1 hover:ring-violet-400/60'
+                                } ${el.locked ? 'cursor-not-allowed' : 'cursor-move'}`}
+                              >
+                                {selectedConn?.fromElementId === el.id && (
+                                  <div className="absolute -top-6 left-0 z-40 px-2 py-0.5 rounded bg-cyan-500 text-slate-950 text-[9px] font-extrabold shadow-[0_0_16px_rgba(34,211,238,0.95)] whitespace-nowrap pointer-events-none">
+                                    LINK SOURCE
+                                  </div>
+                                )}
+                                <CanvasElementRenderer
+                                  element={el}
+                                  isEditingText={editingTextId === el.id}
+                                  animationTick={animationTick}
+                                  onTextChange={(nextText) =>
+                                    onUpdateElement(frame.id, el.id, {
+                                      props: { ...el.props, text: nextText },
+                                    })
+                                  }
+                                  onFinishEdit={() => setEditingTextId(null)}
+                                />
+
+                                {/* Resize & Rotate Handles */}
+                                {isPrimarySelected && !el.locked && !frame.autoLayout.enabled && (
+                                  <>
+                                    {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((hnd) => {
+                                      const pos: Record<string, string> = {
+                                        nw: '-top-1.5 -left-1.5 cursor-nwse-resize',
+                                        n: '-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
+                                        ne: '-top-1.5 -right-1.5 cursor-nesw-resize',
+                                        e: 'top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize',
+                                        se: '-bottom-1.5 -right-1.5 cursor-nwse-resize',
+                                        s: '-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize',
+                                        sw: '-bottom-1.5 -left-1.5 cursor-nesw-resize',
+                                        w: 'top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize',
+                                      };
+                                      return (
+                                        <div
+                                          key={hnd}
+                                          onMouseDown={(e) => {
+                                            e.stopPropagation();
+                                            setDragState({
+                                              kind: 'resize-el',
+                                              frameId: frame.id,
+                                              elementId: el.id,
+                                              handle: hnd,
+                                              startX: e.clientX,
+                                              startY: e.clientY,
+                                              origX: el.x,
+                                              origY: el.y,
+                                              origW: el.width,
+                                              origH: el.height,
+                                            });
+                                          }}
+                                          className={`absolute w-3 h-3 rounded-[3px] bg-white border-2 border-violet-600 shadow z-30 ${pos[hnd]}`}
+                                        />
+                                      );
+                                    })}
+
+                                    <div
+                                      onMouseDown={(e) => {
+                                        e.stopPropagation();
+                                        const rect = (
+                                          e.currentTarget.parentElement as HTMLElement
+                                        ).getBoundingClientRect();
+                                        setDragState({
+                                          kind: 'rotate-el',
+                                          frameId: frame.id,
+                                          elementId: el.id,
+                                          centerX: rect.left + rect.width / 2,
+                                          centerY: rect.top + rect.height / 2,
+                                        });
+                                      }}
+                                      title="Drag to rotate"
+                                      className="absolute -top-8 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-[#0E1428] border border-cyan-400 text-cyan-300 flex items-center justify-center cursor-grab shadow z-30"
+                                    >
+                                      <RotateCw className="w-2.5 h-2.5" />
+                                    </div>
+                                  </>
+                                )}
+
+                                {/* Interactive Prototype Drag-to-Connect Handle */}
+                                {showConnectHandle && (
+                                  <div
+                                    onMouseDown={(e) => {
+                                      e.stopPropagation();
+                                      const startCanvasX = frame.x + el.x + el.width;
+                                      const startCanvasY = frame.y + el.y + el.height / 2;
+                                      setDragState({
+                                        kind: 'connect',
+                                        fromFrameId: frame.id,
+                                        fromElementId: el.id,
+                                        startCanvasX,
+                                        startCanvasY,
+                                        currCanvasX: startCanvasX + 20,
+                                        currCanvasY: startCanvasY,
+                                      });
+                                    }}
+                                    title="Drag to another frame to create a prototype connection"
+                                    className={`absolute top-1/2 -right-3 -translate-y-1/2 w-4.5 h-4.5 rounded-full bg-cyan-400 border-2 border-white shadow-[0_0_14px_rgba(34,211,238,0.9)] flex items-center justify-center cursor-crosshair z-40 transition-transform hover:scale-125 ${
+                                      workspaceMode === 'prototype'
+                                        ? 'opacity-100'
+                                        : 'opacity-0 group-hover:opacity-100'
+                                    }`}
+                                  >
+                                    <Plus className="w-2.5 h-2.5 text-slate-950 stroke-[3]" />
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                      </div>
+
+                      {/* Linked Scroll Dock & Sticky Anchor Bar for Selected Overflowing Frames */}
+                      {((selectedFrameId === frame.id && (maxFrameScroll > 0 || frame.siteMode === 'single-page')) ||
+                        (isPhone && maxFrameScroll > 0)) && (
+                        <ScrollAnchorDockOverlay
+                          width={frame.width}
+                          height={frame.height}
+                          scrollTop={currentFrameScroll}
+                          maxScroll={maxFrameScroll}
+                          onScrollToFraction={(frac) =>
+                            setFrameScrollMap((prev) => ({
+                              ...prev,
+                              [frame.id]: Math.round(frac * maxFrameScroll),
+                            }))
+                          }
+                          onStepScroll={(dir) => scrollCanvasVertically(dir, frame.id)}
+                        />
+                      )}
+                    </div>
+
+                    {/* Vertical Scroll & Extend Section Rail (Single-Page & Multi-Page Websites!) */}
+                    {selectedFrameId === frame.id && (
+                      <div
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="absolute top-12 -right-12 z-30 flex flex-col items-center gap-1.5 p-1 rounded-xl bg-[#0D1326]/95 border border-cyan-400/35 shadow-[0_12px_36px_rgba(0,0,0,0.75)] backdrop-blur-md"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => scrollCanvasVertically('up', frame.id)}
+                          title="Scroll Up inside selected frame"
+                          className="w-7 h-7 rounded-lg bg-white/6 hover:bg-cyan-500/25 text-cyan-200 flex items-center justify-center transition-colors"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        {maxFrameScroll > 0 && (
+                          <span
+                            title="Frame internal scroll position"
+                            className="text-[9px] font-mono font-bold text-cyan-300 tabular-nums"
+                          >
+                            {Math.round((currentFrameScroll / maxFrameScroll) * 100)}%
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => scrollCanvasVertically('down', frame.id)}
+                          title="Scroll Down inside selected frame"
+                          className="w-7 h-7 rounded-lg bg-white/6 hover:bg-cyan-500/25 text-cyan-200 flex items-center justify-center transition-colors"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <div className="w-5 h-px bg-white/15" />
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setScrollMenuFrameId((prev) => (prev === frame.id ? null : frame.id))
+                            }
+                            title="Add Scrollable Page Section (+520px)"
+                            className="w-7 h-7 rounded-lg bg-gradient-to-tr from-violet-600 to-cyan-500 hover:brightness-110 text-white flex items-center justify-center shadow"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+
+                          {scrollMenuFrameId === frame.id && (
+                            <div className="absolute left-9 top-0 w-44 rounded-xl bg-[#0B1124]/98 border border-cyan-400/40 shadow-2xl p-1.5 space-y-1 text-[11px] z-50">
+                              <div className="px-2 py-1 text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                                Add Scroll Section (+520px)
+                              </div>
+                              {(
+                                [
+                                  { kind: 'products', label: 'E-Commerce Products Grid' },
+                                  { kind: 'features', label: 'Features / Highlights' },
+                                  { kind: 'reviews', label: 'Customer Reviews' },
+                                  { kind: 'footer', label: 'Website Footer' },
+                                  { kind: 'blank', label: 'Blank Scroll Space' },
+                                ] as const
+                              ).map((sec) => (
+                                <button
+                                  key={sec.kind}
+                                  type="button"
+                                  onClick={() => {
+                                    if (onExtendScrollSection) {
+                                      onExtendScrollSection(frame.id, sec.kind);
+                                    } else {
+                                      onUpdateFrame(
+                                        frame.id,
+                                        {
+                                          clipContent: true,
+                                          scrollContentHeight:
+                                            Math.max(frame.height, frame.scrollContentHeight || frame.height) + 520,
+                                        },
+                                        true
+                                      );
+                                    }
+                                    setScrollMenuFrameId(null);
+                                    scrollCanvasVertically('down', frame.id);
+                                  }}
+                                  className="w-full px-2 py-1.5 rounded-lg text-left text-slate-200 hover:bg-violet-600/30 hover:text-white transition-colors"
+                                >
+                                  {sec.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* SVG Prototype Connections Overlay */}
+              <svg
+                className="absolute inset-0 overflow-visible pointer-events-none z-50"
+                width="1"
+                height="1"
+              >
+                <defs>
+                  <linearGradient id="dxProtoGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#22D3EE" />
+                    <stop offset="100%" stopColor="#818CF8" />
+                  </linearGradient>
+                  <filter id="dxGlow" x="-30%" y="-30%" width="160%" height="160%">
+                    <feGaussianBlur stdDeviation="4" result="blur" />
+                    <feMerge>
+                      <feMergeNode in="blur" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                  <filter id="dxSuperGlow" x="-60%" y="-60%" width="220%" height="220%">
+                    <feGaussianBlur stdDeviation="8" result="blur1" />
+                    <feGaussianBlur stdDeviation="3" result="blur2" />
+                    <feMerge>
+                      <feMergeNode in="blur1" />
+                      <feMergeNode in="blur2" />
+                      <feMergeNode in="SourceGraphic" />
+                    </feMerge>
+                  </filter>
+                  <marker
+                    id="dxArrowHead"
+                    viewBox="0 0 12 12"
+                    refX="9"
+                    refY="6"
+                    markerWidth="8"
+                    markerHeight="8"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1 1 L 11 6 L 1 11 z" fill="#60A5FA" />
+                  </marker>
+                  <marker
+                    id="dxArrowHeadBright"
+                    viewBox="0 0 12 12"
+                    refX="9"
+                    refY="6"
+                    markerWidth="10"
+                    markerHeight="10"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1 1 L 11 6 L 1 11 z" fill="#67E8F9" />
+                  </marker>
+                </defs>
+
+                {page.connections.map((conn, idx) => {
+                  const geom = getConnectionPath(conn, idx);
+                  if (!geom) return null;
+                  const isSelected = selectedConnectionId === conn.id;
+                  const fromFrame = page.frames.find((f) => f.id === conn.fromFrameId);
+                  const toFrame = page.frames.find((f) => f.id === conn.toFrameId);
+                  const fromEl = fromFrame?.elements.find((e) => e.id === conn.fromElementId);
+                  const triggerLabel =
+                    conn.trigger === 'onClick'
+                      ? 'On Click'
+                      : conn.trigger === 'onHover'
+                        ? 'On Hover'
+                        : conn.trigger === 'onDrag'
+                          ? 'On Drag'
+                          : 'While Press';
+                  const pillText = isSelected
+                    ? `${(fromEl?.name || 'Source').slice(0, 14)} → ${(toFrame?.name || 'Target').slice(0, 14)}`
+                    : triggerLabel;
+                  const pillW = isSelected ? Math.max(146, pillText.length * 6.8 + 20) : 84;
+
+                  return (
+                    <g key={conn.id} className="pointer-events-auto cursor-pointer">
+                      {/* Wide invisible click hit target so selecting any link is effortless */}
+                      <path
+                        d={geom.d}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth={18}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectConnection(conn.id);
+                        }}
+                      />
+
+                      {/* Intense Neon Outer Halo when Link Line is Selected */}
+                      {isSelected && (
+                        <path
+                          d={geom.d}
+                          fill="none"
+                          stroke="#22D3EE"
+                          strokeWidth={12}
+                          strokeOpacity={0.42}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          filter="url(#dxSuperGlow)"
+                          className="pointer-events-none"
+                        />
+                      )}
+
+                      {/* Core Connection Path */}
+                      <path
+                        d={geom.d}
+                        fill="none"
+                        stroke={isSelected ? '#67E8F9' : 'url(#dxProtoGrad)'}
+                        strokeWidth={isSelected ? 4.2 : 2.4}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        filter={isSelected ? 'url(#dxSuperGlow)' : 'url(#dxGlow)'}
+                        markerEnd={isSelected ? 'url(#dxArrowHeadBright)' : 'url(#dxArrowHead)'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectConnection(conn.id);
+                        }}
+                      />
+
+                      {/* Animated Bright Flowing Pulse Beam along Selected Link */}
+                      {isSelected && (
+                        <path
+                          d={geom.d}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth={2.4}
+                          strokeDasharray="10 10"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="dx-conn-flow-line pointer-events-none"
+                        />
+                      )}
+
+                      {/* Start Endpoint Beacon */}
+                      <circle
+                        cx={geom.startX}
+                        cy={geom.startY}
+                        r={isSelected ? 7.5 : 5}
+                        fill={isSelected ? '#67E8F9' : '#22D3EE'}
+                        stroke="#FFFFFF"
+                        strokeWidth={isSelected ? 2.5 : 1.8}
+                        filter={isSelected ? 'url(#dxSuperGlow)' : undefined}
+                      />
+
+                      {/* Destination Endpoint Beacon when Selected */}
+                      {isSelected && (
+                        <circle
+                          cx={geom.endX}
+                          cy={geom.endY}
+                          r={7}
+                          fill="#E879F9"
+                          stroke="#FFFFFF"
+                          strokeWidth={2.2}
+                          filter="url(#dxSuperGlow)"
+                        />
+                      )}
+
+                      <g
+                        transform={`translate(${Math.round(geom.midX - pillW / 2)}, ${geom.midY - 14})`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectConnection(conn.id);
+                        }}
+                      >
+                        <rect
+                          width={pillW}
+                          height="27"
+                          rx="9"
+                          fill={isSelected ? '#0B2340' : '#0E152B'}
+                          stroke={isSelected ? '#67E8F9' : '#38BDF8'}
+                          strokeOpacity={isSelected ? 1 : 0.45}
+                          strokeWidth={isSelected ? '2' : '1.2'}
+                          filter={isSelected ? 'url(#dxGlow)' : undefined}
+                        />
+                        <text
+                          x={pillW / 2}
+                          y="17"
+                          textAnchor="middle"
+                          fill={isSelected ? '#FFFFFF' : '#E0E7FF'}
+                          fontSize="10.5"
+                          fontWeight="700"
+                          fontFamily="Plus Jakarta Sans, sans-serif"
+                        >
+                          {pillText}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+
+                {dragState?.kind === 'connect' && (
+                  <path
+                    d={`M ${dragState.startCanvasX} ${dragState.startCanvasY} H ${(dragState.startCanvasX + dragState.currCanvasX) / 2} V ${dragState.currCanvasY} H ${dragState.currCanvasX}`}
+                    fill="none"
+                    stroke="#22D3EE"
+                    strokeWidth="2.6"
+                    strokeDasharray="6 4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    markerEnd="url(#dxArrowHead)"
+                  />
+                )}
+              </svg>
+            </div>
+          </motion.div>
+        </AnimatePresence>
+      </div>
+
+      {/* Bottom-Left Freely Movable Minimap + Zoom Controls */}
+      <DraggableHudWidget
+        widgetId="hud-minimap"
+        handleTitle="Drag Canvas Map & Zoom Bar anywhere"
+        className="absolute bottom-4 left-4 z-30 items-end"
+      >
+        <CanvasMinimapNavigator
+          pages={pages}
+          activePage={page}
+          selectedFrameId={selectedFrameId}
+          zoom={zoom}
+          pan={pan}
+          viewportSize={viewportSize}
+          onZoomStep={(dir) => zoomAroundPoint(dir === 'in' ? zoom * 1.15 : zoom * 0.87)}
+          onFitAll={fitAllFrames}
+          onPanToCanvasPoint={(worldX, worldY) => {
+            setPan({
+              x: Math.round(viewportSize.width / 2 - worldX * zoom),
+              y: Math.round(viewportSize.height / 2 - worldY * zoom),
+            });
+          }}
+          onJumpToPageFrame={onJumpToPageFrame}
+        />
+      </DraggableHudWidget>
+
+      {/* Bottom-Right Freely Movable Timeline Drawer Trigger */}
+      <DraggableHudWidget
+        widgetId="hud-timeline-btn"
+        handleTitle="Drag Timeline trigger anywhere"
+        className="absolute bottom-4 right-4 z-30"
+      >
+        <button
+          type="button"
+          onClick={onToggleTimeline}
+          title="Open Entrance Effect Timeline & Page Transitions"
+          className={`px-3 py-2 rounded-r-xl border text-xs font-semibold flex items-center gap-1.5 shadow-xl backdrop-blur-md transition-all ${
+            timelineOpen
+              ? 'bg-violet-600 text-white border-violet-400 shadow-[0_0_20px_rgba(124,58,237,0.5)]'
+              : 'bg-[#0C1121]/95 border-[#232D4F] text-slate-200 hover:text-white hover:border-cyan-400/50'
+          }`}
+        >
+          <Film className="w-3.5 h-3.5 text-cyan-300" />
+          <span className="hidden sm:inline">Timeline</span>
+        </button>
+      </DraggableHudWidget>
+
+      {/* Hidden File Inputs for Selected-Only Element & Frame/Index Quick BG Media Upload */}
+      <input
+        ref={bgImgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu || contextMenu.kind !== 'element') return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          const el = fr?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!fr || !el) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              {
+                props: {
+                  ...el.props,
+                  backgroundImage: String(reader.result || ''),
+                  backgroundOverlayOpacity: el.props.backgroundOverlayOpacity ?? 0.32,
+                },
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={bgVidInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu || contextMenu.kind !== 'element') return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          const el = fr?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!fr || !el) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              {
+                props: {
+                  ...el.props,
+                  backgroundVideo: String(reader.result || ''),
+                  backgroundOverlayOpacity: el.props.backgroundOverlayOpacity ?? 0.35,
+                },
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={bgAudInputRef}
+        type="file"
+        accept="audio/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu || contextMenu.kind !== 'element') return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          const el = fr?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!fr || !el) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              { props: { ...el.props, backgroundAudio: String(reader.result || '') } },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={frameBgImgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu) return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          if (!fr) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateFrame(
+              fr.id,
+              {
+                backgroundType: 'image',
+                backgroundImage: String(reader.result || ''),
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={frameBgVidInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu) return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          if (!fr) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateFrame(
+              fr.id,
+              {
+                backgroundType: 'video',
+                backgroundVideo: String(reader.result || ''),
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+
+      {/* UNIVERSAL RIGHT-CLICK QUICK DESIGN EDITOR (ELEMENT OR INDEX / FRAME) */}
+      {contextMenu &&
+        contextMenu.kind === 'element' &&
+        (() => {
+          const ctxFrame = page.frames.find((f) => f.id === contextMenu.frameId);
+          const ctxEl = ctxFrame?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!ctxFrame || !ctxEl) return null;
+
+          const quickSwatches = ['#6D4AFF', '#22D3EE', '#10B981', '#F43F5E', '#F59E0B', '#161D33'];
+          const histCounts = getElementHistoryCounts
+            ? getElementHistoryCounts(ctxEl.id)
+            : { past: 0, future: 0 };
+
+          return (
+            <div
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              className="fixed z-50 w-[308px] rounded-2xl bg-[#0D1326]/98 border border-[#2B3966] shadow-[0_24px_70px_rgba(0,0,0,0.85)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
+            >
+              {/* Popover Header */}
+              <div className="px-3 py-2 border-b border-white/10 bg-[#121A34] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="font-bold text-[11px] text-white truncate">
+                    Jarvis · Selected Only: {ctxEl.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setContextMenu(null)}
+                  className="p-0.5 rounded text-slate-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="p-3 space-y-2.5 max-h-[78vh] overflow-y-auto">
+                {/* Isolated Per-Component Undo / Redo Bar (NEVER affects any other component!) */}
+                {onElementUndo && onElementRedo && (
+                  <div className="p-2 rounded-xl bg-[#090F22] border border-cyan-500/25 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                        This Component Undo / Redo
+                      </span>
+                      <span className="text-[9px] text-slate-400">Isolated Only</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={histCounts.past === 0}
+                        onClick={() => onElementUndo(ctxFrame.id, ctxEl.id)}
+                        className="flex-1 py-1.5 px-2 rounded-lg bg-white/6 hover:bg-cyan-500/20 disabled:opacity-35 border border-white/10 text-[11px] font-semibold text-white flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Undo2 className="w-3 h-3 text-cyan-300" />
+                        <span>Undo</span>
+                        {histCounts.past > 0 && (
+                          <span className="text-[9px] font-mono text-cyan-200">
+                            ({histCounts.past})
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={histCounts.future === 0}
+                        onClick={() => onElementRedo(ctxFrame.id, ctxEl.id)}
+                        className="flex-1 py-1.5 px-2 rounded-lg bg-white/6 hover:bg-violet-500/25 disabled:opacity-35 border border-white/10 text-[11px] font-semibold text-white flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Redo2 className="w-3 h-3 text-violet-300" />
+                        <span>Redo</span>
+                        {histCounts.future > 0 && (
+                          <span className="text-[9px] font-mono text-violet-200">
+                            ({histCounts.future})
+                          </span>
+                        )}
+                      </button>
+                      {onElementResetHistory && (
+                        <button
+                          type="button"
+                          disabled={histCounts.past === 0}
+                          onClick={() => onElementResetHistory(ctxFrame.id, ctxEl.id)}
+                          title="Reset only this component back to its first state"
+                          className="p-1.5 rounded-lg bg-white/6 hover:bg-amber-500/20 disabled:opacity-35 border border-white/10 text-amber-300"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Inline Scoped Jarvis AI Text Box */}
+                {onScopedElementAIEdit && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                      Ask Jarvis (Modifies ONLY this component)
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        autoFocus
+                        value={ctxAiPrompt}
+                        onChange={(e) => setCtxAiPrompt(e.target.value)}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter' && ctxAiPrompt.trim() && !ctxBusy) {
+                            setCtxBusy(true);
+                            try {
+                              await onScopedElementAIEdit(ctxFrame.id, ctxEl.id, ctxAiPrompt.trim());
+                              setCtxAiPrompt('');
+                            } finally {
+                              setCtxBusy(false);
+                            }
+                          }
+                        }}
+                        placeholder="e.g. Make neon pill, change font or BG..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C18] border border-cyan-400/35 text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={ctxBusy || !ctxAiPrompt.trim()}
+                        onClick={async () => {
+                          if (!ctxAiPrompt.trim() || ctxBusy) return;
+                          setCtxBusy(true);
+                          try {
+                            await onScopedElementAIEdit(ctxFrame.id, ctxEl.id, ctxAiPrompt.trim());
+                            setCtxAiPrompt('');
+                          } finally {
+                            setCtxBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {ctxBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Ask'}
+                      </button>
+                    </div>
+                    {onBulkMatchStyleFromElement && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onBulkMatchStyleFromElement(ctxFrame.id, ctxEl.id);
+                          setContextMenu(null);
+                        }}
+                        className="w-full py-1 px-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-400/25 text-[10px] font-semibold text-cyan-200 text-center transition-colors"
+                      >
+                        Apply This Font/Size to All Matching in Project
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Quick Label & Fill Color */}
+                {ctxEl.props.text !== undefined && (
+                  <input
+                    value={ctxEl.props.text}
+                    onChange={(e) =>
+                      onUpdateElement(
+                        ctxFrame.id,
+                        ctxEl.id,
+                        { props: { ...ctxEl.props, text: e.target.value } },
+                        true
+                      )
+                    }
+                    placeholder="Element label..."
+                    className="w-full px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white outline-none focus:border-violet-400"
+                  />
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    {quickSwatches.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: hex } },
+                            true
+                          )
+                        }
+                        style={{ backgroundColor: hex }}
+                        className="w-5 h-5 rounded-md border border-white/25 hover:scale-110 transition-transform"
+                        title={`Fill ${hex}`}
+                      />
+                    ))}
+                    <input
+                      type="color"
+                      value={
+                        ctxEl.style.backgroundColor.startsWith('#')
+                          ? ctxEl.style.backgroundColor.slice(0, 7)
+                          : '#6D4AFF'
+                      }
+                      onChange={(e) =>
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: e.target.value } },
+                          true
+                        )
+                      }
+                      className="w-5 h-5 rounded bg-transparent cursor-pointer"
+                      title="Custom Fill Color"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-slate-400">R</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={48}
+                      value={ctxEl.style.borderRadius}
+                      onChange={(e) =>
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          { style: { ...ctxEl.style, borderRadius: Number(e.target.value) } },
+                          true
+                        )
+                      }
+                      className="w-16 accent-violet-500"
+                    />
+                  </div>
+                </div>
+
+                {/* Typography: Multi-Font Family & Text Shadow + Shadow Color */}
+                {(ctxEl.type === 'text' || ctxEl.type === 'button' || ctxEl.props.text !== undefined) && (
+                  <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                        Fonts & Text Shadow
+                      </span>
+                      <span className="text-[9px] text-slate-400">22 Google Fonts</span>
+                    </div>
+
+                    {/* Multi-Font Family Dropdown + Color */}
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={ctxEl.style.fontFamily}
+                        onChange={(e) =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { style: { ...ctxEl.style, fontFamily: e.target.value } },
+                            true
+                          )
+                        }
+                        style={{ fontFamily: `'${ctxEl.style.fontFamily}', sans-serif` }}
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white outline-none focus:border-cyan-400"
+                      >
+                        {[
+                          'Plus Jakarta Sans',
+                          'Inter',
+                          'Outfit',
+                          'Space Grotesk',
+                          'Syne',
+                          'Poppins',
+                          'Montserrat',
+                          'DM Sans',
+                          'Sora',
+                          'Playfair Display',
+                          'Merriweather',
+                          'Lora',
+                          'Bebas Neue',
+                          'Oswald',
+                          'Raleway',
+                          'Orbitron',
+                          'Cinzel',
+                          'JetBrains Mono',
+                          'Fira Code',
+                          'Pacifico',
+                          'Caveat',
+                          'Dancing Script',
+                        ].map((font) => (
+                          <option key={font} value={font}>
+                            {font}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        type="color"
+                        value={ctxEl.style.color.startsWith('#') ? ctxEl.style.color.slice(0, 7) : '#FFFFFF'}
+                        onChange={(e) =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { style: { ...ctxEl.style, color: e.target.value } },
+                            true
+                          )
+                        }
+                        title="Text Color"
+                        className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
+                      />
+                    </div>
+
+                    {/* Quick Multi-Font Preview Chips */}
+                    <div className="grid grid-cols-3 gap-1">
+                      {['Outfit', 'Playfair Display', 'Orbitron', 'Space Grotesk', 'Pacifico', 'JetBrains Mono'].map(
+                        (f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() =>
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                { style: { ...ctxEl.style, fontFamily: f } },
+                                true
+                              )
+                            }
+                            style={{ fontFamily: `'${f}', sans-serif` }}
+                            className={`py-1 px-1.5 rounded-md text-[10px] truncate border transition-colors ${
+                              ctxEl.style.fontFamily === f
+                                ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                                : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {f.split(' ')[0]}
+                          </button>
+                        )
+                      )}
+                    </div>
+
+                    {/* Text Shadow Presets */}
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: 'none', label: 'Off', x: 0, y: 0, blur: 0, color: '#000000', val: 'none' },
+                          { id: 'soft', label: 'Soft', x: 0, y: 3, blur: 10, color: '#000000', val: '0px 3px 10px #000000' },
+                          { id: 'neon', label: 'Neon', x: 0, y: 0, blur: 16, color: '#22D3EE', val: '0px 0px 16px #22D3EE' },
+                          { id: 'hard', label: '3D', x: 3, y: 3, blur: 0, color: '#6D4AFF', val: '3px 3px 0px #6D4AFF' },
+                          { id: 'deep', label: 'Lift', x: 0, y: 8, blur: 20, color: '#020617', val: '0px 8px 20px #020617' },
+                        ] as const
+                      ).map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textShadow: preset.val,
+                                  textShadowX: preset.x,
+                                  textShadowY: preset.y,
+                                  textShadowBlur: preset.blur,
+                                  textShadowColor: preset.id === 'none' ? undefined : preset.color,
+                                },
+                              },
+                              true
+                            )
+                          }
+                          className="py-1 rounded-md bg-white/6 hover:bg-violet-600/25 border border-white/10 text-[9px] font-semibold text-slate-200"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Text Shadow Color Swatches + Color Picker + Blur */}
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1">
+                        {['#22D3EE', '#8B5CF6', '#EC4899', '#F59E0B', '#10B981', '#000000'].map((shHex) => (
+                          <button
+                            key={shHex}
+                            type="button"
+                            onClick={() => {
+                              const sx = ctxEl.style.textShadowX ?? 0;
+                              const sy = ctxEl.style.textShadowY ?? 2;
+                              const sb = ctxEl.style.textShadowBlur ?? 12;
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    textShadowColor: shHex,
+                                    textShadowX: sx,
+                                    textShadowY: sy,
+                                    textShadowBlur: sb,
+                                    textShadow: `${sx}px ${sy}px ${sb}px ${shHex}`,
+                                  },
+                                },
+                                true
+                              );
+                            }}
+                            style={{ backgroundColor: shHex }}
+                            title={`Text Shadow ${shHex}`}
+                            className="w-4 h-4 rounded-full border border-white/30 hover:scale-110 transition-transform"
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={ctxEl.style.textShadowColor || '#22D3EE'}
+                          onChange={(e) => {
+                            const col = e.target.value;
+                            const sx = ctxEl.style.textShadowX ?? 0;
+                            const sy = ctxEl.style.textShadowY ?? 2;
+                            const sb = ctxEl.style.textShadowBlur ?? 12;
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textShadowColor: col,
+                                  textShadowX: sx,
+                                  textShadowY: sy,
+                                  textShadowBlur: sb,
+                                  textShadow: `${sx}px ${sy}px ${sb}px ${col}`,
+                                },
+                              },
+                              true
+                            );
+                          }}
+                          title="Custom Text Shadow Color"
+                          className="w-4.5 h-4.5 rounded bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <label className="flex items-center gap-1 text-[9px] text-slate-400">
+                        <span>Blur</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={32}
+                          value={ctxEl.style.textShadowBlur ?? 10}
+                          onChange={(e) => {
+                            const sb = Number(e.target.value);
+                            const sx = ctxEl.style.textShadowX ?? 0;
+                            const sy = ctxEl.style.textShadowY ?? 2;
+                            const col = ctxEl.style.textShadowColor || '#22D3EE';
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textShadowColor: col,
+                                  textShadowBlur: sb,
+                                  textShadow: `${sx}px ${sy}px ${sb}px ${col}`,
+                                },
+                              },
+                              true
+                            );
+                          }}
+                          className="w-14 accent-cyan-400"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {/* AI Custom Animation & FX Studio (Works on Buttons, Images, Text, Cards — Everything!) */}
+                <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-fuchsia-300 flex items-center gap-1">
+                      <Zap className="w-3 h-3" />
+                      AI Animation & FX
+                    </span>
+                    {onReplayAnimations && (
+                      <button
+                        type="button"
+                        onClick={onReplayAnimations}
+                        className="px-1.5 py-0.5 rounded bg-fuchsia-500/20 hover:bg-fuchsia-500/35 text-[9px] font-semibold text-fuchsia-200 flex items-center gap-0.5"
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                        <span>Replay</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Quick 1-Click Animation & FX Pills */}
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              entrance: 'dotMorph',
+                              duration: 3,
+                              delay: 0,
+                              iterationCount: '1',
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                              fxEffect: 'neon-glow',
+                              fxColor: '#38BDF8',
+                            },
+                          },
+                          true
+                        );
+                        onReplayAnimations?.();
+                      }}
+                      className="py-1 px-1 rounded-md bg-violet-600/25 hover:bg-violet-600/40 border border-violet-400/35 text-[9px] font-semibold text-violet-100"
+                    >
+                      Dot→Morph 3s
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              entrance: 'rotate',
+                              duration: 2.5,
+                              delay: 0,
+                              iterationCount: 'infinite',
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                            },
+                          },
+                          true
+                        );
+                        onReplayAnimations?.();
+                      }}
+                      className="py-1 px-1 rounded-md bg-white/6 hover:bg-cyan-500/25 border border-white/10 text-[9px] font-semibold text-slate-200"
+                    >
+                      360° Spin
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              entrance: 'neonPulse',
+                              duration: 2,
+                              delay: 0,
+                              iterationCount: 'infinite',
+                              fxEffect: 'neon-glow',
+                              fxColor: '#22D3EE',
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                            },
+                          },
+                          true
+                        );
+                        onReplayAnimations?.();
+                      }}
+                      className="py-1 px-1 rounded-md bg-white/6 hover:bg-cyan-500/25 border border-white/10 text-[9px] font-semibold text-slate-200"
+                    >
+                      Neon Pulse
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              entrance: 'float',
+                              duration: 2.6,
+                              iterationCount: 'infinite',
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                            },
+                          },
+                          true
+                        );
+                        onReplayAnimations?.();
+                      }}
+                      className="py-1 px-1 rounded-md bg-white/6 hover:bg-cyan-500/25 border border-white/10 text-[9px] font-semibold text-slate-200"
+                    >
+                      Float
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              fxEffect: 'shimmer',
+                              fxColor: '#8B5CF6',
+                            },
+                          },
+                          true
+                        );
+                        onReplayAnimations?.();
+                      }}
+                      className="py-1 px-1 rounded-md bg-white/6 hover:bg-fuchsia-500/25 border border-white/10 text-[9px] font-semibold text-fuchsia-200"
+                    >
+                      Shimmer FX
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            animation: {
+                              ...ctxEl.animation,
+                              entrance: 'none',
+                              fxEffect: 'none',
+                              customName: undefined,
+                              customAnimationName: undefined,
+                              customKeyframesCss: undefined,
+                            },
+                          },
+                          true
+                        );
+                      }}
+                      className="py-1 px-1 rounded-md bg-white/5 hover:bg-rose-500/20 border border-white/10 text-[9px] font-semibold text-slate-400"
+                    >
+                      Reset FX
+                    </button>
+                  </div>
+
+                  {/* Describe ANY Custom Animation for AI to Build */}
+                  {onGenerateElementAIAnimation && (
+                    <div className="flex gap-1">
+                      <input
+                        value={ctxAnimPrompt}
+                        onChange={(e) => setCtxAnimPrompt(e.target.value)}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter' && ctxAnimPrompt.trim() && !ctxBusy) {
+                            setCtxBusy(true);
+                            try {
+                              await onGenerateElementAIAnimation(ctxFrame.id, ctxEl.id, ctxAnimPrompt.trim());
+                              setCtxAnimPrompt('');
+                            } finally {
+                              setCtxBusy(false);
+                            }
+                          }
+                        }}
+                        placeholder="e.g. 3s tiny dot morphing into button, 3D flip..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C18] border border-fuchsia-400/35 text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-fuchsia-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={ctxBusy || !ctxAnimPrompt.trim()}
+                        onClick={async () => {
+                          if (!ctxAnimPrompt.trim() || ctxBusy) return;
+                          setCtxBusy(true);
+                          try {
+                            await onGenerateElementAIAnimation(ctxFrame.id, ctxEl.id, ctxAnimPrompt.trim());
+                            setCtxAnimPrompt('');
+                          } finally {
+                            setCtxBusy(false);
+                          }
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-gradient-to-r from-fuchsia-600 to-violet-600 text-white text-[10px] font-semibold disabled:opacity-50"
+                      >
+                        {ctxBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'FX'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* AI Generate Element Background Image */}
+                {onGenerateElementBgImage && (
+                  <div className="space-y-1 pt-1.5 border-t border-white/10">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                      AI Background Image inside Element
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        value={ctxBgPrompt}
+                        onChange={(e) => setCtxBgPrompt(e.target.value)}
+                        placeholder="e.g. Cyberpunk aurora mountains..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-violet-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={ctxBusy || !ctxBgPrompt.trim()}
+                        onClick={async () => {
+                          if (!ctxBgPrompt.trim() || ctxBusy) return;
+                          setCtxBusy(true);
+                          try {
+                            await onGenerateElementBgImage(ctxFrame.id, ctxEl.id, ctxBgPrompt.trim());
+                            setCtxBgPrompt('');
+                          } finally {
+                            setCtxBusy(false);
+                          }
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-[10px] font-semibold disabled:opacity-50"
+                      >
+                        {ctxBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Gen BG'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Upload BG Image / Video / Audio + Link */}
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => bgImgInputRef.current?.click()}
+                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
+                  >
+                    <ImageIcon className="w-3 h-3 text-cyan-300" />
+                    <span>BG Img</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => bgVidInputRef.current?.click()}
+                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
+                  >
+                    <Video className="w-3 h-3 text-fuchsia-300" />
+                    <span>BG Vid</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => bgAudInputRef.current?.click()}
+                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
+                  >
+                    <Music className="w-3 h-3 text-emerald-300" />
+                    <span>BG Aud</span>
+                  </button>
+                </div>
+
+                <input
+                  value={ctxEl.props.linkUrl || ''}
+                  onChange={(e) =>
+                    onUpdateElement(
+                      ctxFrame.id,
+                      ctxEl.id,
+                      { props: { ...ctxEl.props, linkUrl: e.target.value } },
+                      true
+                    )
+                  }
+                  placeholder="Clickable Link URL (https://...)"
+                  className="w-full px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-cyan-200 placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                />
+
+                {/* Actions Footer */}
+                <div className="pt-1.5 border-t border-white/10 grid grid-cols-3 gap-1 text-[11px]">
+                  {onCopyElement && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onCopyElement(ctxFrame.id, ctxEl.id);
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
+                    >
+                      Copy
+                    </button>
+                  )}
+                  {onPasteElement && hasClipboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPasteElement();
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
+                    >
+                      Paste
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDuplicateElement(ctxFrame.id, ctxEl.id);
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReorderElementZ(ctxFrame.id, ctxEl.id, 'front');
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
+                  >
+                    Front
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onReorderElementZ(ctxFrame.id, ctxEl.id, 'back');
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = page.frames.find((f) => f.id !== ctxFrame.id);
+                      if (target) {
+                        onCreateConnection(ctxFrame.id, ctxEl.id, target.id);
+                      }
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 flex items-center justify-center gap-1"
+                  >
+                    <Link2 className="w-3 h-3" />
+                    <span>Link</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteElement(ctxFrame.id, ctxEl.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-semibold text-center"
+                >
+                  Delete Selected Layer
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+      {/* UNIVERSAL FRAME / INDEX / CANVAS RIGHT-CLICK QUICK EDITOR */}
+      {contextMenu &&
+        contextMenu.kind === 'frame' &&
+        (() => {
+          const ctxFrame = page.frames.find((f) => f.id === contextMenu.frameId) || page.frames[0];
+          if (!ctxFrame) return null;
+
+          const frameBgSwatches = [
+            { label: 'Obsidian', type: 'solid' as const, value: '#0A0E1C' },
+            {
+              label: 'Aurora',
+              type: 'gradient' as const,
+              value: 'linear-gradient(155deg, #0D1226 0%, #1F164A 52%, #07222E 100%)',
+            },
+            {
+              label: 'Emerald',
+              type: 'gradient' as const,
+              value: 'linear-gradient(155deg, #071712 0%, #123629 52%, #081C18 100%)',
+            },
+            {
+              label: 'Crimson',
+              type: 'gradient' as const,
+              value: 'linear-gradient(155deg, #1B0910 0%, #3E1224 55%, #120918 100%)',
+            },
+            {
+              label: 'Snow',
+              type: 'solid' as const,
+              value: '#F8FAFC',
+            },
+          ];
+
+          const frameHistCounts = getFrameHistoryCounts
+            ? getFrameHistoryCounts(ctxFrame.id)
+            : { past: 0, future: 0 };
+
+          return (
+            <div
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onMouseDown={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+              className="fixed z-50 w-[312px] rounded-2xl bg-[#0D1326]/98 border border-cyan-500/35 shadow-[0_24px_70px_rgba(0,0,0,0.88)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
+            >
+              {/* Header */}
+              <div className="px-3 py-2 border-b border-white/10 bg-[#121B36] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span className="font-bold text-[11px] text-white truncate">
+                    Index / Frame Editor · {ctxFrame.name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setContextMenu(null)}
+                  className="p-0.5 rounded text-slate-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="p-3 space-y-2.5 max-h-[80vh] overflow-y-auto">
+                {/* Frame-Only Undo / Redo */}
+                {onFrameUndo && onFrameRedo && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={frameHistCounts.past === 0}
+                      onClick={() => onFrameUndo(ctxFrame.id)}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-white/6 hover:bg-cyan-500/20 disabled:opacity-35 border border-white/10 text-[11px] font-semibold text-white flex items-center justify-center gap-1"
+                    >
+                      <Undo2 className="w-3 h-3 text-cyan-300" />
+                      <span>Frame Undo ({frameHistCounts.past})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={frameHistCounts.future === 0}
+                      onClick={() => onFrameRedo(ctxFrame.id)}
+                      className="flex-1 py-1.5 px-2 rounded-lg bg-white/6 hover:bg-violet-500/25 disabled:opacity-35 border border-white/10 text-[11px] font-semibold text-white flex items-center justify-center gap-1"
+                    >
+                      <Redo2 className="w-3 h-3 text-violet-300" />
+                      <span>Redo ({frameHistCounts.future})</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Ask Jarvis Anything for This Index / Frame */}
+                {onScopedFrameAIEdit && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                      Ask Jarvis (Edit Index / Frame Anything)
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        autoFocus
+                        value={ctxAiPrompt}
+                        onChange={(e) => setCtxAiPrompt(e.target.value)}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter' && ctxAiPrompt.trim() && !ctxBusy) {
+                            setCtxBusy(true);
+                            try {
+                              await onScopedFrameAIEdit(ctxFrame.id, ctxAiPrompt.trim());
+                              setCtxAiPrompt('');
+                            } finally {
+                              setCtxBusy(false);
+                            }
+                          }
+                        }}
+                        placeholder="e.g. Add hero section, set space BG, convert to desktop..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C18] border border-cyan-400/35 text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={ctxBusy || !ctxAiPrompt.trim()}
+                        onClick={async () => {
+                          if (!ctxAiPrompt.trim() || ctxBusy) return;
+                          setCtxBusy(true);
+                          try {
+                            await onScopedFrameAIEdit(ctxFrame.id, ctxAiPrompt.trim());
+                            setCtxAiPrompt('');
+                          } finally {
+                            setCtxBusy(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-[11px] font-semibold disabled:opacity-50"
+                      >
+                        {ctxBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Ask'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* AI Generate Index / Frame Background Image */}
+                {onGenerateFrameBgImage && (
+                  <div className="space-y-1 pt-1.5 border-t border-white/10">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                      Index / Frame AI Background Image
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        value={ctxBgPrompt}
+                        onChange={(e) => setCtxBgPrompt(e.target.value)}
+                        onKeyDown={async (e) => {
+                          if (e.key === 'Enter' && ctxBgPrompt.trim() && !ctxBusy) {
+                            setCtxBusy(true);
+                            try {
+                              await onGenerateFrameBgImage(ctxFrame.id, ctxBgPrompt.trim());
+                              setCtxBgPrompt('');
+                            } finally {
+                              setCtxBusy(false);
+                            }
+                          }
+                        }}
+                        placeholder="e.g. Neon Tokyo skyline, luxury marble..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-violet-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={ctxBusy || !ctxBgPrompt.trim()}
+                        onClick={async () => {
+                          if (!ctxBgPrompt.trim() || ctxBusy) return;
+                          setCtxBusy(true);
+                          try {
+                            await onGenerateFrameBgImage(ctxFrame.id, ctxBgPrompt.trim());
+                            setCtxBgPrompt('');
+                          } finally {
+                            setCtxBusy(false);
+                          }
+                        }}
+                        className="px-2 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-[10px] font-semibold disabled:opacity-50"
+                      >
+                        {ctxBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Gen BG'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Upload Index Background Image / Video + Swatches + Blur/Dim */}
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => frameBgImgInputRef.current?.click()}
+                      className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-semibold flex items-center justify-center gap-1"
+                    >
+                      <ImageIcon className="w-3 h-3 text-cyan-300" />
+                      <span>BG Image</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => frameBgVidInputRef.current?.click()}
+                      className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-semibold flex items-center justify-center gap-1"
+                    >
+                      <Video className="w-3 h-3 text-fuchsia-300" />
+                      <span>BG Video</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateFrame(
+                          ctxFrame.id,
+                          {
+                            backgroundType: 'solid',
+                            backgroundColor: '#0A0E1C',
+                            backgroundImage: undefined,
+                            backgroundVideo: undefined,
+                            backgroundBlur: 0,
+                            overlayOpacity: 0,
+                          },
+                          true
+                        )
+                      }
+                      className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 text-[10px] font-semibold text-slate-300"
+                    >
+                      Clear BG
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {frameBgSwatches.map((sw) => (
+                        <button
+                          key={sw.label}
+                          type="button"
+                          title={sw.label}
+                          onClick={() =>
+                            onUpdateFrame(
+                              ctxFrame.id,
+                              sw.type === 'gradient'
+                                ? { backgroundType: 'gradient', gradient: sw.value }
+                                : { backgroundType: 'solid', backgroundColor: sw.value },
+                              true
+                            )
+                          }
+                          style={{ background: sw.value }}
+                          className="w-6 h-6 rounded-md border border-white/25 hover:scale-110 transition-transform"
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={
+                          ctxFrame.backgroundColor.startsWith('#')
+                            ? ctxFrame.backgroundColor.slice(0, 7)
+                            : '#0A0E1C'
+                        }
+                        onChange={(e) =>
+                          onUpdateFrame(
+                            ctxFrame.id,
+                            { backgroundType: 'solid', backgroundColor: e.target.value },
+                            true
+                          )
+                        }
+                        title="Custom Index Background Color"
+                        className="w-6 h-6 rounded bg-transparent cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-400">
+                    <label className="flex items-center justify-between gap-1.5">
+                      <span>Blur</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={20}
+                        value={ctxFrame.backgroundBlur}
+                        onChange={(e) =>
+                          onUpdateFrame(
+                            ctxFrame.id,
+                            { backgroundBlur: Number(e.target.value) },
+                            true
+                          )
+                        }
+                        className="w-20 accent-cyan-400"
+                      />
+                    </label>
+                    <label className="flex items-center justify-between gap-1.5">
+                      <span>Dim</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={85}
+                        value={Math.round(ctxFrame.overlayOpacity * 100)}
+                        onChange={(e) =>
+                          onUpdateFrame(
+                            ctxFrame.id,
+                            { overlayOpacity: Number(e.target.value) / 100 },
+                            true
+                          )
+                        }
+                        className="w-20 accent-violet-500"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Instant Responsive Device Converter (Desktop / Mobile / Tablet / Laptop) */}
+                <div className="space-y-1.5 pt-2 border-t border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                      Convert Total Design To
+                    </span>
+                    <span className="text-[9px] font-mono text-slate-400">Ctrl+Alt</span>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        { id: 'mobile', label: 'Mobile', Icon: Smartphone },
+                        { id: 'tablet', label: 'Tablet', Icon: Tablet },
+                        { id: 'laptop', label: 'Laptop', Icon: Laptop },
+                        { id: 'desktop', label: 'Desktop', Icon: Monitor },
+                      ] as { id: DeviceType; label: string; Icon: React.ComponentType<{ className?: string }> }[]
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          onReflowDevice(id, 'project');
+                          setContextMenu(null);
+                        }}
+                        className={`py-1.5 px-1 rounded-lg border text-[10px] font-semibold flex flex-col items-center gap-0.5 transition-colors ${
+                          ctxFrame.device === id
+                            ? 'bg-violet-600/30 border-violet-400 text-white'
+                            : 'bg-white/5 hover:bg-cyan-500/20 border-white/10 text-slate-200'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 text-cyan-300" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClonePairedDevice(ctxFrame.id);
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 px-2 rounded-lg bg-cyan-500/12 hover:bg-cyan-500/25 border border-cyan-400/25 text-[10px] font-semibold text-cyan-200 flex items-center justify-center gap-1"
+                    >
+                      <Columns2 className="w-3 h-3" />
+                      <span>Paired {ctxFrame.device === 'mobile' ? 'Desktop' : 'Mobile'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onAutoPolishFrame(ctxFrame.id);
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 px-2 rounded-lg bg-violet-500/15 hover:bg-violet-500/30 border border-violet-400/25 text-[10px] font-semibold text-violet-200 flex items-center justify-center gap-1"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      <span>Auto-Polish</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Insert Element directly onto this Frame / Index */}
+                <div className="space-y-1.5 pt-2 border-t border-white/10">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Quick Add Layer
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {(
+                      [
+                        { type: 'text', label: 'Text', Icon: TypeIcon },
+                        { type: 'button', label: 'Btn', Icon: Square },
+                        { type: 'card', label: 'Card', Icon: LayoutList },
+                        { type: 'image', label: 'Img', Icon: ImageIcon },
+                        { type: 'navbar', label: 'Nav', Icon: PanelTop },
+                      ] as { type: ElementType; label: string; Icon: React.ComponentType<{ className?: string }> }[]
+                    ).map(({ type, label, Icon }) => (
+                      <button
+                        key={type}
+                        type="button"
+                        onClick={() => {
+                          onDropNewElement(
+                            ctxFrame.id,
+                            type,
+                            Math.max(20, Math.round(ctxFrame.width / 2 - 90)),
+                            Math.min(ctxFrame.height - 90, 96 + (ctxFrame.elements.length % 5) * 32)
+                          );
+                          setContextMenu(null);
+                        }}
+                        className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[9px] font-semibold flex flex-col items-center gap-0.5 text-slate-200"
+                      >
+                        <Icon className="w-3 h-3 text-violet-300" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Paste & Export Footer */}
+                <div className="pt-1.5 border-t border-white/10 grid grid-cols-3 gap-1 text-[10px]">
+                  {onPasteElement && hasClipboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onPasteElement();
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 font-semibold text-center"
+                    >
+                      Paste Layer
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      exportFrameRaster(ctxFrame, 'png', 3);
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-200 font-semibold flex items-center justify-center gap-1"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>PNG 3x</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadFrameSVG(ctxFrame);
+                      setContextMenu(null);
+                    }}
+                    className="py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/30 text-violet-200 font-semibold flex items-center justify-center gap-1"
+                  >
+                    <FileCode2 className="w-3 h-3" />
+                    <span>SVG</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+    </div>
+  );
+};

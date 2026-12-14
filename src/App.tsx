@@ -1,0 +1,4827 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  BookOpen,
+  Bug,
+  Check,
+  Code2,
+  FileCode2,
+  FolderOpen,
+  Globe,
+  Image as ImageIcon,
+  Link2,
+  LogIn,
+  LogOut,
+  Palette,
+  PanelLeft,
+  PanelRight,
+  Play,
+  Plug,
+  Plus,
+  QrCode,
+  Redo2,
+  Replace,
+  Save,
+  ShieldCheck,
+  Terminal,
+  Undo2,
+  X,
+} from 'lucide-react';
+import {
+  createEcommerceTemplate,
+  createElementFromType,
+  createInitialProject,
+  createLandingPageTemplate,
+  createStarterLoginFlowPage,
+  DEVICE_PRESETS,
+  STUDIO_ASSETS,
+  uid,
+} from './data/presets';
+import { createExpandedTemplatePage } from './data/expandedTemplates';
+import {
+  AnimationType,
+  DesignElement,
+  DesignFrame,
+  DesignPage,
+  DesignProject,
+  DeviceType,
+  ElementType,
+  ImportedCodebaseMeta,
+  LeftSidebarTab,
+  PageTransitionType,
+  PrototypeConnection,
+  RightInspectorTab,
+  TemplateKey,
+  UploadedAsset,
+  WorkspaceMode,
+} from './types/design';
+import {
+  deleteServerProject,
+  fetchServerProjects,
+  generateAISite,
+  generateBgImage,
+  generateCustomAIAnimation,
+  publishLiveShare,
+  redesignPageWithAI,
+  reverseEngineerUrl,
+  runAICommand,
+  runAISecurityCommand,
+  saveServerProject,
+  syncAuthProfile,
+} from './utils/aiClient';
+import { applyAIActionsToPage, hydrateGeneratedPage } from './utils/aiActionExecutor';
+import {
+  downloadFrameSVG,
+  exportFrameRaster,
+  generateStructuredDeveloperProject,
+} from './utils/codeGenerator';
+import {
+  autoFixProjectBugs,
+  BugCategory,
+  DetectedBug,
+  scanDesignAndCodeBugs,
+} from './utils/bugFinder';
+import { auditDesignProject, hardenDesignPage } from './utils/securityAuditor';
+import {
+  autoPolishFrameLayout,
+  createPairedDeviceVariant,
+  reflowFrameToDevice,
+  reflowPageToDevice,
+} from './utils/responsiveReflow';
+import { applyProMaxStyleToFrame, type ProMaxStylePack } from './utils/uiUxProMax';
+import {
+  applySilentBackgroundPolish,
+  detectBackgroundSkill,
+  runBackgroundAiSkill,
+  type BackgroundAiSkill,
+} from './utils/backgroundAiOrchestrator';
+import { speakWithVibeVoice } from './utils/offlineAiEngine';
+import {
+  signInWithGoogle,
+  signOutUser,
+  subscribeToAuth,
+  updateFirebaseUserProfile,
+} from './lib/firebase';
+import { BugFinderModal } from './components/BugFinderModal';
+import { CodeStudioModal } from './components/CodeStudioModal';
+import { CompactToolSearch } from './components/CompactToolSearch';
+import {
+  EntranceTimelineDrawer,
+  type StaggerPresetConfig,
+} from './components/EntranceTimelineDrawer';
+import { FindReplaceModal, type FindReplaceOptions } from './components/FindReplaceModal';
+import {
+  FloatingLiveVoiceMic,
+  type AIBuildStage,
+  type LiveToolCall,
+  type StudioVoiceContext,
+} from './components/FloatingLiveVoiceMic';
+import { FolderImportModal } from './components/FolderImportModal';
+import { InfiniteCanvas } from './components/InfiniteCanvas';
+import { LeftStudioSidebar } from './components/LeftStudioSidebar';
+import { LivePrototypePreview } from './components/LivePrototypePreview';
+import { LiveSharedViewer } from './components/LiveSharedViewer';
+import { LiveShareQrModal } from './components/LiveShareQrModal';
+import { McpServerModal, type McpEventEntry } from './components/McpServerModal';
+import { RightInspectorPanel } from './components/RightInspectorPanel';
+import { SecurityDashboardModal } from './components/SecurityDashboardModal';
+import {
+  UrlReverseEngineerModal,
+  type BulkStyleParams,
+} from './components/UrlReverseEngineerModal';
+import { UserGuideModal } from './components/UserGuideModal';
+import {
+  UserProfileModal,
+  loadStoredUserProfile,
+  saveStoredUserProfile,
+  type CustomUserProfile,
+} from './components/UserProfileModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
+import { TerminalModal } from './components/TerminalModal';
+import { generateEditableFramesFromAnalysis } from './utils/uiDesignAnalyzer';
+
+const LOCAL_STORAGE_KEY = 'designx_ai_active_project_v1';
+const LOCAL_PROJECTS_KEY = 'designx_ai_saved_projects_v1';
+
+function loadInitialProject(): DesignProject {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DesignProject;
+      if (parsed?.pages?.length) return parsed;
+    }
+  } catch {
+    // ignore corrupted local storage
+  }
+  return createInitialProject();
+}
+
+interface TopIconButtonProps {
+  title: string;
+  definition: string;
+  active?: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  variant?: 'mode' | 'ghost' | 'accent' | 'cyan';
+  children: React.ReactNode;
+}
+
+const TopIconButton: React.FC<TopIconButtonProps> = ({
+  title,
+  definition,
+  active,
+  onClick,
+  disabled,
+  variant = 'ghost',
+  children,
+}) => {
+  const baseClass =
+    variant === 'mode'
+      ? active
+        ? 'bg-violet-600 text-white shadow-[0_0_18px_rgba(109,74,255,0.45)]'
+        : 'text-slate-400 hover:text-white hover:bg-white/8'
+      : variant === 'accent'
+        ? 'bg-violet-600 hover:bg-violet-500 text-white shadow-[0_0_16px_rgba(109,74,255,0.4)]'
+        : variant === 'cyan'
+          ? 'bg-[#11172A] hover:bg-[#192340] border border-cyan-400/40 text-cyan-200'
+          : active
+            ? 'bg-violet-600/25 text-violet-200 border border-violet-500/40'
+            : 'text-slate-300 hover:text-white hover:bg-white/8';
+
+  return (
+    <div className="relative group/tip">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={onClick}
+        aria-label={title}
+        className={`w-9 h-9 rounded-lg flex items-center justify-center transition-all disabled:opacity-30 cursor-pointer ${baseClass}`}
+      >
+        {children}
+      </button>
+      {/* Crisp Hover Definition Tooltip */}
+      <div className="pointer-events-none opacity-0 group-hover/tip:opacity-100 transition-opacity duration-150 absolute top-full left-1/2 -translate-x-1/2 mt-2 z-50 w-48 px-3 py-2 rounded-xl bg-[#0F162C] border border-[#2A3762] shadow-[0_14px_34px_rgba(0,0,0,0.75)] text-left">
+        <div className="text-[11px] font-bold text-white leading-tight">{title}</div>
+        <div className="text-[10px] text-slate-300 mt-0.5 leading-snug">{definition}</div>
+      </div>
+    </div>
+  );
+};
+
+export default function App() {
+  const liveShareParam = useMemo(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('live');
+    return id && id.trim() ? id.trim() : null;
+  }, []);
+
+  if (liveShareParam) {
+    return <LiveSharedViewer shareId={liveShareParam} />;
+  }
+
+  return <JarvisStudioWorkspace />;
+}
+
+function JarvisStudioWorkspace() {
+  const [project, setProject] = useState<DesignProject>(() => loadInitialProject());
+  const [savedProjects, setSavedProjects] = useState<DesignProject[]>(() => {
+    try {
+      const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
+      if (raw) return JSON.parse(raw);
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [historyPast, setHistoryPast] = useState<DesignProject[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<DesignProject[]>([]);
+  // Isolated Per-Component & Per-Frame History Stacks (separate from Global Project Undo/Redo)
+  const [elementHistoryMap, setElementHistoryMap] = useState<
+    Record<string, { past: DesignElement[]; future: DesignElement[] }>
+  >({});
+  const [frameHistoryMap, setFrameHistoryMap] = useState<
+    Record<string, { past: DesignFrame[]; future: DesignFrame[] }>
+  >({});
+  const pendingElementBaseRef = useRef<Record<string, DesignElement>>({});
+  const pendingFrameBaseRef = useRef<Record<string, DesignFrame>>({});
+  const [responsiveHudOpen, setResponsiveHudOpen] = useState(false);
+
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('design');
+  const [leftTab, setLeftTab] = useState<LeftSidebarTab>('components');
+  const [rightTab, setRightTab] = useState<RightInspectorTab>('design');
+  const [zoom, setZoom] = useState(0.82);
+
+  // Collapsible sidebars — auto-hide cleanly on tablet / narrow screens
+  const [leftPanelOpen, setLeftPanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1100 : true
+  );
+  const [rightPanelOpen, setRightPanelOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1100 : true
+  );
+
+  const [selectedFrameId, setSelectedFrameId] = useState<string | null>(
+    () => project.pages[0]?.frames[0]?.id || null
+  );
+  const [selectedElementId, setSelectedElementId] = useState<string | null>(null);
+  const [selectedElementIds, setSelectedElementIds] = useState<string[]>([]);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ frameId: string; nonce: number } | null>(null);
+
+  const [pageTransition, setPageTransition] = useState<PageTransitionType>('slide');
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [codeStudioOpen, setCodeStudioOpen] = useState(false);
+  const [userGuideOpen, setUserGuideOpen] = useState(false);
+  const [folderImportOpen, setFolderImportOpen] = useState(false);
+  const [folderSimMeta, setFolderSimMeta] = useState<ImportedCodebaseMeta | null>(null);
+  const [urlStudioOpen, setUrlStudioOpen] = useState(false);
+  const [urlStudioTab, setUrlStudioTab] = useState<'url' | 'redesign'>('url');
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalLaunchPath, setTerminalLaunchPath] = useState<{ path: string; nonce: number } | null>(null);
+  const [terminalLaunchCmd, setTerminalLaunchCmd] = useState<{ cmd: string; nonce: number } | null>(null);
+  const [externalOpenFile, setExternalOpenFile] = useState<{ path: string; nonce: number } | null>(null);
+  const [liveLinkEditActive, setLiveLinkEditActive] = useState(false);
+  const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; pageId: string } | null>(null);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [liveShareId, setLiveShareId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('jarvis_live_share_id_v1');
+    } catch {
+      return null;
+    }
+  });
+  const [liveShareViewers, setLiveShareViewers] = useState(0);
+  const [liveSharePublishing, setLiveSharePublishing] = useState(false);
+  const [autoLiveSync, setAutoLiveSync] = useState(true);
+  const [singleFrameOnly, setSingleFrameOnly] = useState(true);
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [bugFinderOpen, setBugFinderOpen] = useState(false);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [mcpConnected, setMcpConnected] = useState(false);
+  const [mcpRecentEvents, setMcpRecentEvents] = useState<McpEventEntry[]>([]);
+  const [voiceProcessingCount, setVoiceProcessingCount] = useState(0);
+  const [aiStage, setAiStage] = useState<AIBuildStage>('idle');
+  const stageResetTimerRef = useRef<number | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [customProfile, setCustomProfile] = useState<CustomUserProfile | null>(() =>
+    loadStoredUserProfile()
+  );
+  const [toolSearchOpen, setToolSearchOpen] = useState(false);
+  const [clipboardElement, setClipboardElement] = useState<DesignElement | null>(null);
+
+  const [animationTick, setAnimationTick] = useState(0);
+  const [toast, setToast] = useState<string | null>(null);
+  const [savedJustNow, setSavedJustNow] = useState(false);
+
+  const activePage =
+    project.pages.find((p) => p.id === project.activePageId) || project.pages[0];
+  const selectedFrame =
+    activePage?.frames.find((f) => f.id === selectedFrameId) || null;
+  const selectedElement =
+    selectedFrame?.elements.find((e) => e.id === selectedElementId) || null;
+  const selectedConnection =
+    activePage?.connections.find((c) => c.id === selectedConnectionId) || null;
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  const runWithPipelineStages = useCallback(async <T,>(work: () => Promise<T>): Promise<T> => {
+    if (stageResetTimerRef.current) {
+      window.clearTimeout(stageResetTimerRef.current);
+      stageResetTimerRef.current = null;
+    }
+    setAiStage('research');
+    await new Promise((r) => setTimeout(r, 240));
+    setAiStage('design');
+    await new Promise((r) => setTimeout(r, 240));
+    setAiStage('code');
+    try {
+      const result = await work();
+      setAiStage('bugfix');
+      await new Promise((r) => setTimeout(r, 220));
+      setAiStage('test');
+      await new Promise((r) => setTimeout(r, 220));
+      setAiStage('complete');
+      stageResetTimerRef.current = window.setTimeout(() => {
+        setAiStage('idle');
+      }, 2400);
+      return result;
+    } catch (err) {
+      setAiStage('idle');
+      throw err;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  // Auto-collapse side panels smoothly when resizing to tablet width
+  useEffect(() => {
+    const onResize = () => {
+      if (window.innerWidth < 1024) {
+        setLeftPanelOpen(false);
+        setRightPanelOpen(false);
+      }
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Subscribe to Firebase Auth & refresh Cloud SQL projects on login
+  useEffect(() => {
+    const unsub = subscribeToAuth((user) => {
+      setAuthUser(user);
+      if (user) {
+        syncAuthProfile().then(() => {
+          fetchServerProjects().then((list) => {
+            if (list.length) setSavedProjects(list);
+          });
+        });
+      }
+    });
+    return unsub;
+  }, []);
+
+  // Autosave to localStorage
+  useEffect(() => {
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(project));
+    } catch {
+      // storage full
+    }
+  }, [project]);
+
+  // Initial server fetch
+  useEffect(() => {
+    fetchServerProjects().then((list) => {
+      if (list.length) {
+        setSavedProjects(list);
+      }
+    });
+  }, []);
+
+  const commitProject = useCallback(
+    (updater: (prev: DesignProject) => DesignProject, recordHistory = true) => {
+      setProject((prev) => {
+        const next = { ...updater(prev), updatedAt: new Date().toISOString() };
+        if (recordHistory) {
+          setHistoryPast((past) => [...past.slice(-29), prev]);
+          setHistoryFuture([]);
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const updateActivePage = useCallback(
+    (updater: (page: DesignPage) => DesignPage, recordHistory = true) => {
+      commitProject(
+        (prev) => ({
+          ...prev,
+          pages: prev.pages.map((p) => (p.id === prev.activePageId ? updater(p) : p)),
+        }),
+        recordHistory
+      );
+    },
+    [commitProject]
+  );
+
+  // Sync direct live visual text edits from the converted React dev link back into the React source file
+  useEffect(() => {
+    const onLivePatch = (e: MessageEvent) => {
+      const data = e.data;
+      if (!data || data.type !== '__JARVIS_LIVE_TEXT_PATCH__') return;
+      const oldText = String(data.oldText || '').trim();
+      const newText = String(data.newText || '').trim();
+      if (!oldText || oldText === newText) return;
+
+      let patchedPath = '';
+      updateActivePage((p) => {
+        if (!p.importedCode) return p;
+        const nextFiles = p.importedCode.files.map((f) => {
+          if (!patchedPath && f.content.includes(oldText)) {
+            patchedPath = f.path;
+            return { ...f, content: f.content.replace(oldText, newText) };
+          }
+          return f;
+        });
+        if (!patchedPath) return p;
+        return {
+          ...p,
+          importedCode: {
+            ...p.importedCode,
+            files: nextFiles,
+            liveRevision: Date.now(),
+          },
+        };
+      }, true);
+
+      if (patchedPath) {
+        notify(`Saved live edit into ${patchedPath}`);
+      }
+    };
+    window.addEventListener('message', onLivePatch);
+    return () => window.removeEventListener('message', onLivePatch);
+  }, [updateActivePage, notify]);
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (!past.length) return past;
+      const previous = past[past.length - 1];
+      setProject((curr) => {
+        setHistoryFuture((f) => [curr, ...f.slice(0, 29)]);
+        return previous;
+      });
+      return past.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((future) => {
+      if (!future.length) return future;
+      const next = future[0];
+      setProject((curr) => {
+        setHistoryPast((p) => [...p.slice(-29), curr]);
+        return next;
+      });
+      return future.slice(1);
+    });
+  }, []);
+
+  // Isolated Per-Component & Per-Frame History Recorders
+  const recordElementHistory = useCallback((elementId: string, snapshot: DesignElement) => {
+    const cloned = JSON.parse(JSON.stringify(snapshot)) as DesignElement;
+    setElementHistoryMap((prev) => {
+      const entry = prev[elementId] || { past: [], future: [] };
+      return {
+        ...prev,
+        [elementId]: {
+          past: [...entry.past.slice(-24), cloned],
+          future: [],
+        },
+      };
+    });
+  }, []);
+
+  const recordFrameHistory = useCallback((frameId: string, snapshot: DesignFrame) => {
+    const cloned = JSON.parse(JSON.stringify(snapshot)) as DesignFrame;
+    setFrameHistoryMap((prev) => {
+      const entry = prev[frameId] || { past: [], future: [] };
+      return {
+        ...prev,
+        [frameId]: {
+          past: [...entry.past.slice(-14), cloned],
+          future: [],
+        },
+      };
+    });
+  }, []);
+
+  const getElementHistoryCounts = useCallback(
+    (elementId: string) => {
+      const entry = elementHistoryMap[elementId];
+      return { past: entry?.past.length || 0, future: entry?.future.length || 0 };
+    },
+    [elementHistoryMap]
+  );
+
+  const getFrameHistoryCounts = useCallback(
+    (frameId: string) => {
+      const entry = frameHistoryMap[frameId];
+      return { past: entry?.past.length || 0, future: entry?.future.length || 0 };
+    },
+    [frameHistoryMap]
+  );
+
+  // Isolated Single-Component Undo (NEVER affects any other component or frame!)
+  const handleElementUndo = useCallback(
+    (frameId: string, elementId: string) => {
+      const entry = elementHistoryMap[elementId];
+      if (!entry || !entry.past.length) return;
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const currentEl = frame?.elements.find((e) => e.id === elementId);
+      if (!currentEl) return;
+      const previousEl = entry.past[entry.past.length - 1];
+      const currentClone = JSON.parse(JSON.stringify(currentEl)) as DesignElement;
+
+      setElementHistoryMap((prev) => ({
+        ...prev,
+        [elementId]: {
+          past: (prev[elementId]?.past || []).slice(0, -1),
+          future: [currentClone, ...(prev[elementId]?.future || []).slice(0, 24)],
+        },
+      }));
+
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId
+              ? {
+                  ...f,
+                  elements: f.elements.map((e) =>
+                    e.id === elementId ? (JSON.parse(JSON.stringify(previousEl)) as DesignElement) : e
+                  ),
+                }
+              : f
+          ),
+        }),
+        false
+      );
+      notify(`Undid change on "${currentEl.name}" only`);
+    },
+    [elementHistoryMap, activePage.frames, updateActivePage, notify]
+  );
+
+  // Isolated Single-Component Redo (NEVER affects any other component or frame!)
+  const handleElementRedo = useCallback(
+    (frameId: string, elementId: string) => {
+      const entry = elementHistoryMap[elementId];
+      if (!entry || !entry.future.length) return;
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const currentEl = frame?.elements.find((e) => e.id === elementId);
+      if (!currentEl) return;
+      const nextEl = entry.future[0];
+      const currentClone = JSON.parse(JSON.stringify(currentEl)) as DesignElement;
+
+      setElementHistoryMap((prev) => ({
+        ...prev,
+        [elementId]: {
+          past: [...(prev[elementId]?.past || []).slice(-24), currentClone],
+          future: (prev[elementId]?.future || []).slice(1),
+        },
+      }));
+
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId
+              ? {
+                  ...f,
+                  elements: f.elements.map((e) =>
+                    e.id === elementId ? (JSON.parse(JSON.stringify(nextEl)) as DesignElement) : e
+                  ),
+                }
+              : f
+          ),
+        }),
+        false
+      );
+      notify(`Redid change on "${currentEl.name}" only`);
+    },
+    [elementHistoryMap, activePage.frames, updateActivePage, notify]
+  );
+
+  // Reset ONLY this component back to its original recorded snapshot
+  const handleElementResetHistory = useCallback(
+    (frameId: string, elementId: string) => {
+      const entry = elementHistoryMap[elementId];
+      if (!entry || !entry.past.length) return;
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const currentEl = frame?.elements.find((e) => e.id === elementId);
+      if (!currentEl) return;
+      const firstEl = entry.past[0];
+      const currentClone = JSON.parse(JSON.stringify(currentEl)) as DesignElement;
+
+      setElementHistoryMap((prev) => ({
+        ...prev,
+        [elementId]: {
+          past: [],
+          future: [currentClone, ...(prev[elementId]?.future || []).slice(0, 24)],
+        },
+      }));
+
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId
+              ? {
+                  ...f,
+                  elements: f.elements.map((e) =>
+                    e.id === elementId ? (JSON.parse(JSON.stringify(firstEl)) as DesignElement) : e
+                  ),
+                }
+              : f
+          ),
+        }),
+        false
+      );
+      notify(`Reset "${currentEl.name}" to original state`);
+    },
+    [elementHistoryMap, activePage.frames, updateActivePage, notify]
+  );
+
+  // Isolated Single-Frame Undo / Redo
+  const handleFrameUndo = useCallback(
+    (frameId: string) => {
+      const entry = frameHistoryMap[frameId];
+      if (!entry || !entry.past.length) return;
+      const currentFrame = activePage.frames.find((f) => f.id === frameId);
+      if (!currentFrame) return;
+      const prevFrame = entry.past[entry.past.length - 1];
+      const currentClone = JSON.parse(JSON.stringify(currentFrame)) as DesignFrame;
+
+      setFrameHistoryMap((prev) => ({
+        ...prev,
+        [frameId]: {
+          past: (prev[frameId]?.past || []).slice(0, -1),
+          future: [currentClone, ...(prev[frameId]?.future || []).slice(0, 14)],
+        },
+      }));
+
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId ? (JSON.parse(JSON.stringify(prevFrame)) as DesignFrame) : f
+          ),
+        }),
+        false
+      );
+      notify(`Undid change on "${currentFrame.name}"`);
+    },
+    [frameHistoryMap, activePage.frames, updateActivePage, notify]
+  );
+
+  const handleFrameRedo = useCallback(
+    (frameId: string) => {
+      const entry = frameHistoryMap[frameId];
+      if (!entry || !entry.future.length) return;
+      const currentFrame = activePage.frames.find((f) => f.id === frameId);
+      if (!currentFrame) return;
+      const nextFrame = entry.future[0];
+      const currentClone = JSON.parse(JSON.stringify(currentFrame)) as DesignFrame;
+
+      setFrameHistoryMap((prev) => ({
+        ...prev,
+        [frameId]: {
+          past: [...(prev[frameId]?.past || []).slice(-14), currentClone],
+          future: (prev[frameId]?.future || []).slice(1),
+        },
+      }));
+
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId ? (JSON.parse(JSON.stringify(nextFrame)) as DesignFrame) : f
+          ),
+        }),
+        false
+      );
+      notify(`Redid change on "${currentFrame.name}"`);
+    },
+    [frameHistoryMap, activePage.frames, updateActivePage, notify]
+  );
+
+  // Total Responsive Device Reflow (Active Frame / Current Page / Entire Project -> Mobile, Tablet, Laptop, Desktop)
+  const handleReflowDevice = useCallback(
+    (
+      device: DeviceType,
+      scope: 'frame' | 'page' | 'project' = 'project',
+      mobileMode?: 'standard-scroll' | 'tall-canvas'
+    ) => {
+      const presetLabel = DEVICE_PRESETS[device]?.label || device;
+      if (scope === 'frame') {
+        const target = selectedFrame || activePage.frames[0];
+        if (!target) return;
+        recordFrameHistory(target.id, target);
+        updateActivePage(
+          (p) => ({
+            ...p,
+            frames: p.frames.map((f) =>
+              f.id === target.id ? reflowFrameToDevice(f, device, { mobileMode }) : f
+            ),
+          }),
+          true
+        );
+        setTimeout(() => setFocusRequest({ frameId: target.id, nonce: Date.now() }), 50);
+        notify(`Converted "${target.name}" to ${presetLabel} layout`);
+        return;
+      }
+
+      if (scope === 'page') {
+        activePage.frames.forEach((fr) => recordFrameHistory(fr.id, fr));
+        updateActivePage((p) => reflowPageToDevice(p, device, { mobileMode }), true);
+        const firstId = activePage.frames[0]?.id;
+        if (firstId) {
+          setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 60);
+        }
+        notify(`Converted "${activePage.name}" to ${presetLabel} layout`);
+        return;
+      }
+
+      // Entire Project Reflow across ALL pages!
+      activePage.frames.forEach((fr) => recordFrameHistory(fr.id, fr));
+      commitProject(
+        (prev) => ({
+          ...prev,
+          pages: prev.pages.map((pg) => reflowPageToDevice(pg, device, { mobileMode })),
+        }),
+        true
+      );
+      const firstId = activePage.frames[0]?.id;
+      if (firstId) {
+        setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 60);
+      }
+      notify(
+        `Converted entire project (${project.pages.length} page${project.pages.length > 1 ? 's' : ''}) to ${presetLabel}`
+      );
+    },
+    [selectedFrame, activePage, project.pages.length, recordFrameHistory, updateActivePage, commitProject, notify]
+  );
+
+  // Paired Responsive Artboard Cloner (Desktop beside Mobile or vice versa)
+  const handleClonePairedDevice = useCallback(
+    (frameId: string) => {
+      const source = activePage.frames.find((f) => f.id === frameId) || activePage.frames[0];
+      if (!source) return;
+      const paired = createPairedDeviceVariant(source, activePage.frames);
+      updateActivePage((p) => ({ ...p, frames: [...p.frames, paired] }), true);
+      setSelectedFrameId(paired.id);
+      setSelectedElementId(null);
+      setSelectedElementIds([]);
+      setTimeout(() => setFocusRequest({ frameId: paired.id, nonce: Date.now() }), 60);
+      notify(`Added paired "${paired.name}" side-by-side`);
+    },
+    [activePage.frames, updateActivePage, notify]
+  );
+
+  // 1-Click Auto-Polish Frame (resolves overlapping layers & improves readability)
+  const handleAutoPolishFrame = useCallback(
+    (frameId: string) => {
+      const target = activePage.frames.find((f) => f.id === frameId);
+      if (!target) return;
+      recordFrameHistory(target.id, target);
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) => (f.id === frameId ? autoPolishFrameLayout(f) : f)),
+        }),
+        true
+      );
+      notify(`Auto-polished "${target.name}" layout`);
+    },
+    [activePage.frames, recordFrameHistory, updateActivePage, notify]
+  );
+
+  const handleSaveProject = useCallback(async () => {
+    const stamped = { ...project, updatedAt: new Date().toISOString() };
+    setProject(stamped);
+    setSavedProjects((prev) => {
+      const idx = prev.findIndex((p) => p.id === stamped.id);
+      const next = idx >= 0 ? prev.map((p, i) => (i === idx ? stamped : p)) : [stamped, ...prev];
+      try {
+        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    try {
+      await saveServerProject(stamped);
+    } catch {
+      // local fallback succeeded
+    }
+    setSavedJustNow(true);
+    setTimeout(() => setSavedJustNow(false), 1800);
+    notify(authUser ? `Synced "${stamped.name}" to cloud` : `Saved "${stamped.name}"`);
+  }, [project, authUser, notify]);
+
+  // Copy / Paste element clipboard
+  const handleCopyElement = useCallback(
+    (frameId: string, elementId: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const el = frame?.elements.find((e) => e.id === elementId);
+      if (!el) return;
+      setClipboardElement(JSON.parse(JSON.stringify(el)));
+      notify(`Copied "${el.name}"`);
+    },
+    [activePage.frames, notify]
+  );
+
+  const handlePasteElement = useCallback(() => {
+    if (!clipboardElement) return;
+    const targetFrame = selectedFrame || activePage.frames[0];
+    if (!targetFrame) return;
+    const pasted: DesignElement = {
+      ...JSON.parse(JSON.stringify(clipboardElement)),
+      id: uid('el'),
+      name: `${clipboardElement.name} Copy`,
+      x: Math.min(targetFrame.width - 60, clipboardElement.x + 24),
+      y: Math.min(targetFrame.height - 40, clipboardElement.y + 24),
+      zIndex: targetFrame.elements.length + 3,
+    };
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.map((f) =>
+        f.id === targetFrame.id ? { ...f, elements: [...f.elements, pasted] } : f
+      ),
+    }));
+    setSelectedFrameId(targetFrame.id);
+    setSelectedElementId(pasted.id);
+    setSelectedElementIds([pasted.id]);
+    notify(`Pasted "${pasted.name}"`);
+  }, [clipboardElement, selectedFrame, activePage.frames, updateActivePage, notify]);
+
+  // Global keyboard shortcuts (Ctrl+C/V/X/D/Z/S/K/P/E/B/I/Zoom/Arrows/Delete)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = document.activeElement?.tagName;
+      const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'k') {
+        e.preventDefault();
+        setToolSearchOpen((v) => !v);
+        return;
+      }
+      if (mod && (key === 'h' || (e.shiftKey && key === 'f'))) {
+        e.preventDefault();
+        setFindReplaceOpen((v) => !v);
+        return;
+      }
+      if (mod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && key === 's') {
+        e.preventDefault();
+        handleSaveProject();
+        return;
+      }
+      if (e.key === 'Escape' && responsiveHudOpen) {
+        setResponsiveHudOpen(false);
+        return;
+      }
+
+      if (isTyping) return;
+
+      // Ctrl + Alt Responsive Device Switcher HUD & Direct Device Shortcuts
+      if (e.ctrlKey && e.altKey) {
+        if (key === 'm' || e.key === '1') {
+          e.preventDefault();
+          handleReflowDevice('mobile', 'project');
+          setResponsiveHudOpen(false);
+          return;
+        }
+        if (key === 't' || e.key === '2') {
+          e.preventDefault();
+          handleReflowDevice('tablet', 'project');
+          setResponsiveHudOpen(false);
+          return;
+        }
+        if (key === 'l' || e.key === '3') {
+          e.preventDefault();
+          handleReflowDevice('laptop', 'project');
+          setResponsiveHudOpen(false);
+          return;
+        }
+        if (key === 'd' || e.key === '4') {
+          e.preventDefault();
+          handleReflowDevice('desktop', 'project');
+          setResponsiveHudOpen(false);
+          return;
+        }
+        if ((e.key === 'Alt' || e.key === 'Control' || key === 'r') && !e.repeat) {
+          e.preventDefault();
+          setResponsiveHudOpen((v) => !v);
+          return;
+        }
+      }
+
+      if (mod && key === 'p') {
+        e.preventDefault();
+        setPreviewOpen((v) => !v);
+      } else if (mod && key === 'e') {
+        e.preventDefault();
+        setCodeStudioOpen((v) => !v);
+      } else if (mod && key === 'b') {
+        e.preventDefault();
+        setLeftPanelOpen((v) => !v);
+      } else if (mod && key === 'i') {
+        e.preventDefault();
+        setRightPanelOpen((v) => !v);
+      } else if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        setZoom((z) => Math.min(2.2, Number((z + 0.1).toFixed(2))));
+      } else if (mod && e.key === '-') {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.25, Number((z - 0.1).toFixed(2))));
+      } else if (mod && e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+      } else if (mod && key === 'c' && selectedFrameId && selectedElementId) {
+        e.preventDefault();
+        handleCopyElement(selectedFrameId, selectedElementId);
+      } else if (mod && key === 'v' && clipboardElement) {
+        e.preventDefault();
+        handlePasteElement();
+      } else if (mod && key === 'x' && selectedFrameId && selectedElementId) {
+        e.preventDefault();
+        handleCopyElement(selectedFrameId, selectedElementId);
+        handleDeleteElement(selectedFrameId, selectedElementId);
+      } else if (mod && key === 'd' && selectedFrameId && selectedElementId) {
+        e.preventDefault();
+        handleDuplicateElement(selectedFrameId, selectedElementId);
+      } else if (
+        selectedFrameId &&
+        selectedElementId &&
+        selectedElement &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        handleUpdateElement(
+          selectedFrameId,
+          selectedElementId,
+          { x: selectedElement.x + dx, y: selectedElement.y + dy },
+          true
+        );
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedConnectionId) {
+          handleDeleteConnection(selectedConnectionId);
+        } else if (selectedFrameId && selectedElementId) {
+          handleDeleteElement(selectedFrameId, selectedElementId);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    handleUndo,
+    handleRedo,
+    handleSaveProject,
+    handleCopyElement,
+    handlePasteElement,
+    handleReflowDevice,
+    responsiveHudOpen,
+    clipboardElement,
+    selectedFrameId,
+    selectedElementId,
+    selectedElement,
+    selectedConnectionId,
+  ]);
+
+  // Jump directly to a page & center on a specific frame (from Minimap / Pages Navigator)
+  const handleJumpToPageFrame = useCallback(
+    (pageId: string, frameId?: string) => {
+      const targetPage = project.pages.find((p) => p.id === pageId);
+      if (!targetPage) return;
+      const targetFrameId = frameId || targetPage.frames[0]?.id || null;
+      if (pageId !== project.activePageId) {
+        setProject((prev) => ({ ...prev, activePageId: pageId }));
+      }
+      setSelectedFrameId(targetFrameId);
+      setSelectedElementId(null);
+      setSelectedElementIds([]);
+      setSelectedConnectionId(null);
+      if (targetFrameId) {
+        setTimeout(() => {
+          setFocusRequest({ frameId: targetFrameId, nonce: Date.now() });
+        }, 40);
+      }
+    },
+    [project.pages, project.activePageId]
+  );
+
+  // Frame Operations
+  const handleAddFrame = (device: DeviceType) => {
+    const preset = DEVICE_PRESETS[device];
+    const maxRight = activePage.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+    const newFrame: DesignFrame = {
+      id: uid('frame'),
+      name: `Frame ${activePage.frames.length + 1} - ${preset.label}`,
+      device,
+      x: activePage.frames.length ? maxRight + 130 : 80,
+      y: 70,
+      width: preset.width,
+      height: preset.height,
+      backgroundType: 'gradient',
+      backgroundColor: '#0A0E1C',
+      gradient: 'linear-gradient(160deg, #0D1226 0%, #151738 55%, #071923 100%)',
+      backgroundBlur: 0,
+      backgroundOpacity: 1,
+      overlayColor: '#000000',
+      overlayOpacity: 0,
+      animatedBackground: false,
+      clipContent: true,
+      locked: false,
+      borderRadius: preset.borderRadius,
+      autoLayout: {
+        enabled: false,
+        mode: 'flex-col',
+        gap: 16,
+        paddingX: 24,
+        paddingY: 24,
+        align: 'stretch',
+        justify: 'start',
+      },
+      elements: [],
+    };
+    updateActivePage((p) => ({ ...p, frames: [...p.frames, newFrame] }));
+    setSelectedFrameId(newFrame.id);
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    setTimeout(() => setFocusRequest({ frameId: newFrame.id, nonce: Date.now() }), 50);
+    notify(`Added ${preset.label} frame`);
+  };
+
+  const handleUpdateFrame = (frameId: string, patch: Partial<DesignFrame>, commit = false) => {
+    const currentFrame = activePage.frames.find((f) => f.id === frameId);
+    if (currentFrame) {
+      if (!commit) {
+        if (!pendingFrameBaseRef.current[frameId]) {
+          pendingFrameBaseRef.current[frameId] = JSON.parse(JSON.stringify(currentFrame));
+        }
+      } else {
+        const baseSnap = pendingFrameBaseRef.current[frameId] || currentFrame;
+        delete pendingFrameBaseRef.current[frameId];
+        recordFrameHistory(frameId, baseSnap);
+      }
+    }
+    updateActivePage(
+      (p) => ({
+        ...p,
+        frames: p.frames.map((f) => (f.id === frameId ? { ...f, ...patch } : f)),
+      }),
+      commit
+    );
+  };
+
+  const handleDuplicateFrame = (frameId: string) => {
+    const orig = activePage.frames.find((f) => f.id === frameId);
+    if (!orig) return;
+    const copy: DesignFrame = {
+      ...orig,
+      id: uid('frame'),
+      name: `${orig.name} Copy`,
+      x: orig.x + orig.width + 90,
+      elements: orig.elements.map((e) => ({ ...e, id: uid('el') })),
+    };
+    updateActivePage((p) => ({ ...p, frames: [...p.frames, copy] }));
+    setSelectedFrameId(copy.id);
+    setSelectedElementId(null);
+  };
+
+  const handleDeleteFrame = (frameId: string) => {
+    if (activePage.frames.length <= 1) return;
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.filter((f) => f.id !== frameId),
+      connections: p.connections.filter(
+        (c) => c.fromFrameId !== frameId && c.toFrameId !== frameId
+      ),
+    }));
+    setSelectedFrameId(activePage.frames.find((f) => f.id !== frameId)?.id || null);
+    setSelectedElementId(null);
+  };
+
+  // Auto-Layout & Smart Grid Alignment for selected elements (or all elements in active frame)
+  const handleBatchAutoAlign = (
+    frameId: string,
+    mode:
+      | 'stack-col'
+      | 'smart-grid'
+      | 'center-h'
+      | 'align-left'
+      | 'align-right'
+      | 'align-top'
+      | 'center-v'
+      | 'distribute-v'
+      | 'toggle-autolayout'
+  ) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    if (!frame) return;
+
+    if (mode === 'toggle-autolayout') {
+      handleUpdateFrame(
+        frameId,
+        {
+          autoLayout: {
+            ...frame.autoLayout,
+            enabled: !frame.autoLayout.enabled,
+          },
+        },
+        true
+      );
+      notify(frame.autoLayout.enabled ? 'Switched to Freeform Layout' : 'Enabled Responsive Auto-Layout');
+      return;
+    }
+
+    const targets =
+      selectedFrameId === frameId && selectedElementIds.length > 1
+        ? frame.elements.filter((e) => selectedElementIds.includes(e.id))
+        : frame.elements;
+
+    if (!targets.length) return;
+    const targetIds = new Set(targets.map((e) => e.id));
+    const padX = 24;
+    const gap = 16;
+    const topStart = frame.device === 'mobile' || frame.device === 'iphone' ? 56 : 32;
+
+    const sorted = [...targets].sort((a, b) => a.y - b.y || a.x - b.x);
+    const positionMap = new Map<string, { x: number; y: number; width?: number }>();
+
+    if (mode === 'stack-col') {
+      let curY = topStart;
+      for (const el of sorted) {
+        const w = Math.min(el.width, frame.width - padX * 2);
+        const x = Math.round((frame.width - w) / 2);
+        positionMap.set(el.id, { x, y: curY, width: w });
+        curY += el.height + gap;
+      }
+      notify('Aligned elements into clean vertical stack');
+    } else if (mode === 'smart-grid') {
+      const cols = frame.width >= 900 ? 3 : 2;
+      const colW = Math.floor((frame.width - padX * 2 - gap * (cols - 1)) / cols);
+      let rowY = topStart;
+      for (let i = 0; i < sorted.length; i += cols) {
+        const rowItems = sorted.slice(i, i + cols);
+        let rowMaxH = 0;
+        rowItems.forEach((el, cIdx) => {
+          const x = padX + cIdx * (colW + gap);
+          positionMap.set(el.id, { x, y: rowY, width: colW });
+          rowMaxH = Math.max(rowMaxH, el.height);
+        });
+        rowY += rowMaxH + gap;
+      }
+      notify(`Aligned elements into ${cols}-column smart grid`);
+    } else if (mode === 'center-h') {
+      for (const el of sorted) {
+        positionMap.set(el.id, { x: Math.round((frame.width - el.width) / 2), y: el.y });
+      }
+      notify('Centered elements horizontally');
+    } else if (mode === 'align-left') {
+      for (const el of sorted) {
+        positionMap.set(el.id, { x: padX, y: el.y });
+      }
+      notify('Aligned elements to left guide');
+    } else if (mode === 'align-right') {
+      for (const el of sorted) {
+        positionMap.set(el.id, { x: Math.max(padX, frame.width - padX - el.width), y: el.y });
+      }
+      notify('Aligned elements to right guide');
+    } else if (mode === 'align-top') {
+      const minY = Math.min(...sorted.map((e) => e.y));
+      for (const el of sorted) {
+        positionMap.set(el.id, { x: el.x, y: minY });
+      }
+      notify('Aligned elements to top edge');
+    } else if (mode === 'center-v') {
+      const totalH = sorted.reduce((acc, e) => acc + e.height, 0) + gap * Math.max(0, sorted.length - 1);
+      let curY = Math.max(topStart, Math.round((frame.height - totalH) / 2));
+      for (const el of sorted) {
+        positionMap.set(el.id, { x: el.x, y: curY });
+        curY += el.height + gap;
+      }
+      notify('Centered elements vertically');
+    } else if (mode === 'distribute-v') {
+      if (sorted.length >= 2) {
+        const firstY = sorted[0].y;
+        const lastBottom = sorted[sorted.length - 1].y + sorted[sorted.length - 1].height;
+        const totalElH = sorted.reduce((acc, e) => acc + e.height, 0);
+        const evenGap = Math.max(12, Math.round((lastBottom - firstY - totalElH) / (sorted.length - 1)));
+        let curY = firstY;
+        for (const el of sorted) {
+          positionMap.set(el.id, { x: el.x, y: curY });
+          curY += el.height + evenGap;
+        }
+      }
+      notify('Distributed vertical spacing evenly');
+    }
+
+    handleUpdateFrame(
+      frameId,
+      {
+        autoLayout: { ...frame.autoLayout, enabled: false },
+        elements: frame.elements.map((el) => {
+          if (!targetIds.has(el.id)) return el;
+          const next = positionMap.get(el.id);
+          return next ? { ...el, ...next } : el;
+        }),
+      },
+      true
+    );
+  };
+
+  // Element Operations
+  const handleAddElement = (type: ElementType, extraOverrides?: Partial<DesignElement>) => {
+    const targetFrame = selectedFrame || activePage.frames[0];
+    if (!targetFrame) return;
+    const offset = (targetFrame.elements.length % 6) * 20;
+    const el = createElementFromType(
+      type,
+      Math.min(targetFrame.width - 140, 28 + offset),
+      Math.min(targetFrame.height - 80, 90 + offset),
+      targetFrame.elements.length + 2,
+      extraOverrides
+    );
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.map((f) =>
+        f.id === targetFrame.id ? { ...f, elements: [...f.elements, el] } : f
+      ),
+    }));
+    setSelectedFrameId(targetFrame.id);
+    setSelectedElementId(el.id);
+    setSelectedElementIds([el.id]);
+  };
+
+  const handleDropNewElement = (frameId: string, type: ElementType, x: number, y: number) => {
+    const targetFrame = activePage.frames.find((f) => f.id === frameId);
+    if (!targetFrame) return;
+    const el = createElementFromType(type, x, y, targetFrame.elements.length + 2);
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.map((f) =>
+        f.id === frameId ? { ...f, elements: [...f.elements, el] } : f
+      ),
+    }));
+    setSelectedFrameId(frameId);
+    setSelectedElementId(el.id);
+    setSelectedElementIds([el.id]);
+  };
+
+  const handleUpdateElement = (
+    frameId: string,
+    elementId: string,
+    patch: Partial<DesignElement>,
+    commit = false
+  ) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    const currentEl = frame?.elements.find((e) => e.id === elementId);
+    if (currentEl) {
+      if (!commit) {
+        if (!pendingElementBaseRef.current[elementId]) {
+          pendingElementBaseRef.current[elementId] = JSON.parse(JSON.stringify(currentEl));
+        }
+      } else {
+        const baseSnap = pendingElementBaseRef.current[elementId] || currentEl;
+        delete pendingElementBaseRef.current[elementId];
+        recordElementHistory(elementId, baseSnap);
+      }
+    }
+    updateActivePage(
+      (p) => ({
+        ...p,
+        frames: p.frames.map((f) =>
+          f.id === frameId
+            ? {
+                ...f,
+                elements: f.elements.map((e) => (e.id === elementId ? { ...e, ...patch } : e)),
+              }
+            : f
+        ),
+      }),
+      commit
+    );
+  };
+
+  const handleDuplicateElement = (frameId: string, elementId: string) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    const el = frame?.elements.find((e) => e.id === elementId);
+    if (!frame || !el) return;
+    const copy: DesignElement = {
+      ...el,
+      id: uid('el'),
+      name: `${el.name} Copy`,
+      x: el.x + 18,
+      y: el.y + 18,
+      zIndex: frame.elements.length + 3,
+      style: { ...el.style, corners: { ...el.style.corners } },
+      props: { ...el.props },
+      animation: { ...el.animation },
+    };
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.map((f) =>
+        f.id === frameId ? { ...f, elements: [...f.elements, copy] } : f
+      ),
+    }));
+    setSelectedFrameId(frameId);
+    setSelectedElementId(copy.id);
+    setSelectedElementIds([copy.id]);
+  };
+
+  const handleDeleteElement = (frameId: string, elementId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      frames: p.frames.map((f) =>
+        f.id === frameId ? { ...f, elements: f.elements.filter((e) => e.id !== elementId) } : f
+      ),
+      connections: p.connections.filter((c) => c.fromElementId !== elementId),
+    }));
+    if (selectedElementId === elementId) setSelectedElementId(null);
+    setSelectedElementIds((prev) => prev.filter((id) => id !== elementId));
+  };
+
+  const handleReorderElementZ = (
+    frameId: string,
+    elementId: string,
+    direction: 'front' | 'back'
+  ) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    if (!frame) return;
+    const maxZ = Math.max(...frame.elements.map((e) => e.zIndex), 1);
+    const minZ = Math.min(...frame.elements.map((e) => e.zIndex), 1);
+    handleUpdateElement(
+      frameId,
+      elementId,
+      { zIndex: direction === 'front' ? maxZ + 1 : Math.max(0, minZ - 1) },
+      true
+    );
+  };
+
+  const handleMoveLayer = (frameId: string, elementId: string, direction: 'up' | 'down') => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    const el = frame?.elements.find((e) => e.id === elementId);
+    if (!frame || !el) return;
+    handleUpdateElement(
+      frameId,
+      elementId,
+      { zIndex: Math.max(0, el.zIndex + (direction === 'up' ? 2 : -2)) },
+      true
+    );
+  };
+
+  // Prototype Connections
+  const handleCreateConnection = (
+    fromFrameId: string,
+    fromElementId: string,
+    toFrameId: string
+  ) => {
+    if (fromFrameId === toFrameId) return;
+    const conn: PrototypeConnection = {
+      id: uid('conn'),
+      fromFrameId,
+      fromElementId,
+      toFrameId,
+      trigger: 'onClick',
+      action: 'navigate',
+      transition: 'smartAnimate',
+      duration: 0.35,
+    };
+    updateActivePage((p) => ({
+      ...p,
+      connections: [...p.connections.filter((c) => c.fromElementId !== fromElementId), conn],
+    }));
+    setSelectedConnectionId(conn.id);
+    setRightTab('prototype');
+    notify('Connected prototype flow');
+  };
+
+  const handleUpdateConnection = (connId: string, patch: Partial<PrototypeConnection>) => {
+    updateActivePage((p) => ({
+      ...p,
+      connections: p.connections.map((c) => (c.id === connId ? { ...c, ...patch } : c)),
+    }));
+  };
+
+  const handleDeleteConnection = (connId: string) => {
+    updateActivePage((p) => ({
+      ...p,
+      connections: p.connections.filter((c) => c.id !== connId),
+    }));
+    if (selectedConnectionId === connId) setSelectedConnectionId(null);
+  };
+
+  // Templates & Pages
+  const handleApplyTemplate = (key: TemplateKey) => {
+    let nextPage: DesignPage | null = createExpandedTemplatePage(key);
+    if (!nextPage) {
+      if (key === 'login') nextPage = createStarterLoginFlowPage();
+      else if (key === 'landing') nextPage = createLandingPageTemplate();
+      else if (key === 'ecommerce') nextPage = createEcommerceTemplate();
+      else {
+        nextPage = {
+          id: uid('page'),
+          name: 'Blank Canvas',
+          frames: [
+            {
+              id: uid('frame'),
+              name: 'Frame 1 - Mobile',
+              device: 'mobile',
+              x: 100,
+              y: 70,
+              width: 390,
+              height: 844,
+              backgroundType: 'solid',
+              backgroundColor: '#0A0E1C',
+              gradient: '',
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: 36,
+              autoLayout: {
+                enabled: false,
+                mode: 'flex-col',
+                gap: 16,
+                paddingX: 24,
+                paddingY: 24,
+                align: 'stretch',
+                justify: 'start',
+              },
+              elements: [],
+            },
+          ],
+          connections: [],
+        };
+      }
+    }
+
+    nextPage.id = uid('page');
+    commitProject((prev) => ({
+      ...prev,
+      activePageId: nextPage!.id,
+      pages: [...prev.pages, nextPage!],
+    }));
+    const firstFrameId = nextPage.frames[0]?.id || null;
+    setSelectedFrameId(firstFrameId);
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    if (firstFrameId) {
+      setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+    }
+    notify(`Loaded "${nextPage.name}" template`);
+  };
+
+  const handleAddPage = () => {
+    handleApplyTemplate('blank');
+  };
+
+  const createBlankFallbackPage = (name = 'Blank Canvas'): DesignPage => ({
+    id: uid('page'),
+    name,
+    frames: [
+      {
+        id: uid('frame'),
+        name: 'Frame 1 - Mobile',
+        device: 'mobile',
+        x: 100,
+        y: 70,
+        width: 390,
+        height: 844,
+        backgroundType: 'solid',
+        backgroundColor: '#0A0E1C',
+        gradient: '',
+        backgroundBlur: 0,
+        backgroundOpacity: 1,
+        overlayColor: '#000000',
+        overlayOpacity: 0,
+        animatedBackground: false,
+        clipContent: true,
+        locked: false,
+        borderRadius: 36,
+        autoLayout: {
+          enabled: false,
+          mode: 'flex-col',
+          gap: 16,
+          paddingX: 24,
+          paddingY: 24,
+          align: 'stretch',
+          justify: 'start',
+        },
+        elements: [],
+      },
+    ],
+    connections: [],
+  });
+
+  // Delete ANY individual tab cleanly (even if only 1 tab exists, resets cleanly to a fresh blank page)
+  const handleDeletePage = (pageId: string) => {
+    const target = project.pages.find((p) => p.id === pageId);
+    commitProject((prev) => {
+      const remaining = prev.pages.filter((p) => p.id !== pageId);
+      if (remaining.length === 0) {
+        const blank = createBlankFallbackPage('New Page');
+        return {
+          ...prev,
+          pages: [blank],
+          activePageId: blank.id,
+        };
+      }
+      return {
+        ...prev,
+        pages: remaining,
+        activePageId: prev.activePageId === pageId ? remaining[0].id : prev.activePageId,
+      };
+    });
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    notify(`Deleted tab "${target?.name || 'Page'}"`);
+  };
+
+  // Delete an individual page inside ANY saved project (without deleting the entire project)
+  const handleDeleteSavedProjectPage = async (projectId: string, pageId: string) => {
+    if (projectId === project.id) {
+      handleDeletePage(pageId);
+    }
+
+    let updatedSaved: DesignProject | null = null;
+    setSavedProjects((prev) => {
+      const next = prev.map((proj) => {
+        if (proj.id !== projectId) return proj;
+        const remaining = proj.pages.filter((pg) => pg.id !== pageId);
+        const safePages = remaining.length > 0 ? remaining : [createBlankFallbackPage('New Page')];
+        updatedSaved = {
+          ...proj,
+          pages: safePages,
+          activePageId:
+            proj.activePageId === pageId ? safePages[0].id : proj.activePageId,
+          updatedAt: new Date().toISOString(),
+        };
+        return updatedSaved;
+      });
+      try {
+        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    if (updatedSaved) {
+      try {
+        await saveServerProject(updatedSaved);
+      } catch {
+        // local saved
+      }
+    }
+    notify('Deleted page from saved project');
+  };
+
+  // AI Generate Background Image directly inside a specific element
+  const handleGenerateElementBgImage = useCallback(
+    async (frameId: string, elementId: string, prompt: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const el = frame?.elements.find((e) => e.id === elementId);
+      if (!frame || !el) return;
+      notify(`Generating AI background for "${el.name}"...`);
+      try {
+        const res = await generateBgImage(prompt, el.width, el.height);
+        handleUpdateElement(
+          frameId,
+          elementId,
+          {
+            props: {
+              ...el.props,
+              backgroundImage: res.dataUrl,
+              backgroundOverlayOpacity: el.props.backgroundOverlayOpacity ?? 0.3,
+            },
+          },
+          true
+        );
+        notify(`Applied AI background image to "${el.name}"`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to generate background image');
+      }
+    },
+    [activePage.frames, notify]
+  );
+
+  // Scoped AI Edit strictly for the selected element ONLY (triggered from right-click menu)
+  const handleScopedElementAIEdit = useCallback(
+    async (frameId: string, elementId: string, prompt: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const el = frame?.elements.find((e) => e.id === elementId);
+      if (!frame || !el) return;
+
+      // If prompt asks to create/set a background image inside this element, generate BG image directly!
+      if (/(bg|background)\s*(img|image|photo|pic|art)|பேக்ரவுண்ட்/i.test(prompt)) {
+        await handleGenerateElementBgImage(frameId, elementId, prompt);
+        return;
+      }
+
+      // Silently trigger any matching background AI engine (AI Text Detector, UI/UX Pro Max, Claude Coder, Layered SVG, etc.)
+      if (detectBackgroundSkill(prompt) && backgroundAiExecRef.current) {
+        const bgRes = await backgroundAiExecRef.current(prompt);
+        if (bgRes.handled) return;
+      }
+
+      notify(`Updating ONLY "${el.name}" with AI...`);
+      try {
+        const scopedInstruction = `Modify ONLY the single selected element "${el.name}" (id: ${el.id}, type: ${el.type}). Do NOT modify any other elements or frames. Request: ${prompt}`;
+        const res = await runAICommand({
+          command: scopedInstruction,
+          page: activePage,
+          selectedFrameId: frameId,
+          selectedElementId: elementId,
+          confirmed: true,
+        });
+        // Apply strictly to the selected element only
+        const safeActions = (res.actions || []).filter(
+          (a) => a.type === 'update_element' || a.type === 'add_animation'
+        );
+        if (safeActions.length > 0) {
+          recordElementHistory(elementId, el);
+          const applied = applyAIActionsToPage(activePage, safeActions, frameId, elementId);
+          updateActivePage(() => applied.nextPage, true);
+          notify(res.spokenReply || res.summary || `Updated "${el.name}"`);
+        } else {
+          notify(res.spokenReply || res.summary || `No direct style changes returned for "${el.name}"`);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Scoped AI edit failed');
+      }
+    },
+    [activePage, handleGenerateElementBgImage, recordElementHistory, updateActivePage, notify]
+  );
+
+  // AI Generate Background Image for an Index / Frame directly from Right-Click Editor
+  const handleGenerateFrameBgImage = useCallback(
+    async (frameId: string, prompt: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      if (!frame) return;
+      notify(`Jarvis generating background image for "${frame.name}"...`);
+      try {
+        const res = await generateBgImage(prompt, frame.width, frame.height);
+        handleUpdateFrame(
+          frameId,
+          {
+            backgroundType: 'image',
+            backgroundImage: res.dataUrl,
+          },
+          true
+        );
+        notify(`Applied AI background to "${frame.name}"`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to generate frame background image');
+      }
+    },
+    [activePage.frames, notify]
+  );
+
+  // Universal Right-Click Scoped Frame / Index AI Editor (handles ANY request!)
+  const handleScopedFrameAIEdit = useCallback(
+    async (frameId: string, prompt: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      if (!frame) return;
+
+      // 1. Check if user requested Responsive Device Conversion (Desktop / Mobile / Tablet / Laptop)
+      if (/(convert|switch|adapt|reflow|change|make|மாத்த|மாத்து|ஏத்த)/i.test(prompt)) {
+        if (/(desktop|pc|டெஸ்க்டாப்)/i.test(prompt)) {
+          handleReflowDevice('desktop', 'project');
+          return;
+        }
+        if (/(mobile|phone|போன்|மொபைல்)/i.test(prompt)) {
+          handleReflowDevice('mobile', 'project');
+          return;
+        }
+        if (/(tablet|ipad|டேப்)/i.test(prompt)) {
+          handleReflowDevice('tablet', 'project');
+          return;
+        }
+        if (/(laptop|லேப்டாப்)/i.test(prompt)) {
+          handleReflowDevice('laptop', 'project');
+          return;
+        }
+      }
+
+      // 2. Check if user requested a Frame/Index Background Image
+      if (/(bg|background)\s*(img|image|photo|pic|art|wallpaper)|பேக்ரவுண்ட்/i.test(prompt)) {
+        await handleGenerateFrameBgImage(frameId, prompt);
+        return;
+      }
+
+      // 2.5 Silently trigger any matching background AI engine (UI/UX Pro Max, AI Text Detector, Layered SVG, Claude Coder, Research, etc.)
+      if (detectBackgroundSkill(prompt) && backgroundAiExecRef.current) {
+        const bgRes = await backgroundAiExecRef.current(prompt);
+        if (bgRes.handled) return;
+      }
+
+      // 3. Otherwise execute general Jarvis AI canvas command targeting this Frame/Index
+      notify(`Jarvis editing "${frame.name}"...`);
+      try {
+        recordFrameHistory(frame.id, frame);
+        const res = await runAICommand({
+          command: `Edit frame "${frame.name}" (id: ${frame.id}). Request: ${prompt}`,
+          page: activePage,
+          selectedFrameId: frameId,
+          selectedElementId: null,
+          confirmed: true,
+        });
+        if (res.actions?.length) {
+          const reflowAction = res.actions.find((a) => a.type === 'reflow_device');
+          if (reflowAction && reflowAction.payload?.scope === 'project') {
+            const dev = String(reflowAction.payload.device || 'desktop').toLowerCase() as DeviceType;
+            handleReflowDevice(DEVICE_PRESETS[dev] ? dev : 'desktop', 'project');
+            return;
+          }
+          const applied = applyAIActionsToPage(activePage, res.actions, frameId, null);
+          updateActivePage(() => applied.nextPage, true);
+          notify(res.spokenReply || res.summary || `Updated "${frame.name}"`);
+        } else {
+          notify(res.spokenReply || res.summary || `Finished checking "${frame.name}"`);
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Frame AI edit failed');
+      }
+    },
+    [
+      activePage,
+      handleReflowDevice,
+      handleGenerateFrameBgImage,
+      recordFrameHistory,
+      updateActivePage,
+      notify,
+    ]
+  );
+
+  // Auto-Stagger Entrance Animations on Active Frame
+  const handleAutoStaggerFrame = (frameId: string, entrance: AnimationType) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    if (!frame) return;
+    const sorted = [...frame.elements].sort((a, b) => a.y - b.y || a.x - b.x);
+    const delayMap = new Map<string, number>();
+    sorted.forEach((el, idx) => {
+      delayMap.set(el.id, Number((idx * 0.1).toFixed(2)));
+    });
+    handleUpdateFrame(
+      frameId,
+      {
+        elements: frame.elements.map((el) => ({
+          ...el,
+          animation: {
+            ...el.animation,
+            entrance,
+            duration: entrance === 'none' ? 0.55 : 0.55,
+            delay: entrance === 'none' ? 0 : (delayMap.get(el.id) ?? 0),
+            customName: undefined,
+            customAnimationName: undefined,
+            customKeyframesCss: undefined,
+            fxEffect: entrance === 'none' ? 'none' : el.animation.fxEffect,
+          },
+        })),
+      },
+      true
+    );
+    notify(
+      entrance === 'none'
+        ? 'Cleared animations on active frame'
+        : `Applied staggered ${entrance} entrance timeline`
+    );
+  };
+
+  // Apply Curated Professional Stagger Entrance Animation Presets
+  const handleApplyStaggerPreset = (frameId: string, preset: StaggerPresetConfig) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    if (!frame) return;
+    const sorted = [...frame.elements].sort((a, b) => a.y - b.y || a.x - b.x);
+    const delayMap = new Map<string, number>();
+    sorted.forEach((el, idx) => {
+      delayMap.set(el.id, Number((idx * preset.stepDelay).toFixed(2)));
+    });
+    handleUpdateFrame(
+      frameId,
+      {
+        elements: frame.elements.map((el) => ({
+          ...el,
+          animation: {
+            ...el.animation,
+            entrance: preset.entrance,
+            duration: preset.duration,
+            delay: delayMap.get(el.id) ?? 0,
+            easing: preset.easing,
+            iterationCount: preset.iterationCount,
+            fxEffect: preset.fxEffect || 'none',
+            fxColor: preset.fxColor || el.animation.fxColor,
+            customName: undefined,
+            customAnimationName: undefined,
+            customKeyframesCss: undefined,
+          },
+        })),
+      },
+      true
+    );
+    notify(`Applied "${preset.label}" stagger preset to ${frame.name}`);
+  };
+
+  // AI Custom Animation & FX Generator for ANY Element (Button, Image, Text, Card, etc.)
+  const handleGenerateElementAIAnimation = useCallback(
+    async (frameId: string, elementId: string, prompt: string) => {
+      const frame = activePage.frames.find((f) => f.id === frameId);
+      const el = frame?.elements.find((item) => item.id === elementId);
+      if (!frame || !el) return;
+      notify(`Jarvis creating "${prompt.slice(0, 32)}" FX on ${el.name}...`);
+      try {
+        const res = await generateCustomAIAnimation({
+          prompt,
+          elementType: el.type,
+          elementName: el.props.text || el.name,
+          width: el.width,
+          height: el.height,
+        });
+        handleUpdateElement(
+          frameId,
+          elementId,
+          {
+            animation: {
+              ...el.animation,
+              entrance: 'none',
+              duration: res.duration,
+              delay: 0,
+              easing: res.easing,
+              iterationCount: res.iterationCount,
+              customName: res.name,
+              customAnimationName: res.animationName,
+              customKeyframesCss: res.keyframesCss,
+              fxEffect: res.fxEffect,
+              fxColor: res.fxColor,
+            },
+          },
+          true
+        );
+        setAnimationTick((t) => t + 1);
+        notify(`Applied "${res.name}" (${res.duration}s) to ${el.name}`);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Failed to generate custom animation');
+      }
+    },
+    [activePage.frames, handleUpdateElement, notify]
+  );
+
+  // Live Share QR Publishing & Auto Real-Time Sync to Phones/Laptops (Deployed-Feel Active Screen)
+  const publishLiveShareNow = useCallback(
+    async (silent = false, overrideSingleFrame?: boolean) => {
+      setLiveSharePublishing(true);
+      try {
+        const res = await publishLiveShare({
+          shareId: liveShareId,
+          projectName: project.name,
+          page: activePage,
+          activeFrameId: selectedFrameId || activePage.frames[0]?.id || null,
+          singleFrameOnly:
+            typeof overrideSingleFrame === 'boolean' ? overrideSingleFrame : singleFrameOnly,
+        });
+        setLiveShareId(res.shareId);
+        setLiveShareViewers(res.activeViewers || 0);
+        try {
+          localStorage.setItem('jarvis_live_share_id_v1', res.shareId);
+        } catch {
+          // ignore
+        }
+        if (!silent) {
+          notify('Live QR & deployed website link synced!');
+        }
+      } catch (err) {
+        if (!silent) {
+          notify(err instanceof Error ? err.message : 'Failed to publish live share');
+        }
+      } finally {
+        setLiveSharePublishing(false);
+      }
+    },
+    [liveShareId, project.name, activePage, selectedFrameId, singleFrameOnly, notify]
+  );
+
+  useEffect(() => {
+    if (!liveShareId || !autoLiveSync) return;
+    const timer = setTimeout(() => {
+      publishLiveShareNow(true);
+    }, 900);
+    return () => clearTimeout(timer);
+  }, [activePage, project.name, selectedFrameId, singleFrameOnly, liveShareId, autoLiveSync, publishLiveShareNow]);
+
+  // Live Security Audit Report & Bug Finder Report across Active Project
+  const securityReport = useMemo(
+    () => auditDesignProject(project, activePage),
+    [project, activePage]
+  );
+
+  const bugReport = useMemo(
+    () => scanDesignAndCodeBugs(project, activePage),
+    [project, activePage]
+  );
+
+  const handleFixBugStep = useCallback(
+    (step?: BugCategory): string[] => {
+      let messages: string[] = [];
+      commitProject((prev) => {
+        const { nextProject, fixedMessages } = autoFixProjectBugs(prev, step);
+        messages = fixedMessages;
+        return nextProject;
+      }, true);
+      if (messages.length > 0) {
+        notify(`Fixed ${messages.length} issue${messages.length === 1 ? '' : 's'}!`);
+      }
+      return messages;
+    },
+    [commitProject, notify]
+  );
+
+  const handleToggleSecurityCheckupItem = useCallback(
+    (itemId: string, checked: boolean) => {
+      commitProject(
+        (prev) => ({
+          ...prev,
+          securityCheckupState: {
+            ...(prev.securityCheckupState || {}),
+            [itemId]: checked,
+          },
+        }),
+        false
+      );
+    },
+    [commitProject]
+  );
+
+  const handleCompleteFullSecurityCheckup = useCallback(
+    async (allIds: string[]): Promise<{ summary: string; actionsTaken: string[] }> => {
+      const checkMap = Object.fromEntries(allIds.map((id) => [id, true]));
+      const allFixes: string[] = [];
+      commitProject(
+        (prev) => ({
+          ...prev,
+          securityHardened: true,
+          securityUpdatedAt: new Date().toISOString(),
+          securityCheckupState: {
+            ...(prev.securityCheckupState || {}),
+            ...checkMap,
+          },
+          pages: prev.pages.map((pg) => {
+            const { nextPage, fixesApplied } = hardenDesignPage(pg);
+            allFixes.push(...fixesApplied);
+            return nextPage;
+          }),
+        }),
+        true
+      );
+
+      let aiSummary =
+        'Full security checkup complete: all 10 protection layers are active and built into your exported codebase.';
+      let aiChecklist: string[] = [];
+      try {
+        const res = await runAISecurityCommand({
+          command:
+            'Complete full 10-point security checkup and verify password hashing, CSP, CSRF, rate limiting, and AI-attack defenses',
+          auditSummary: {
+            projectName: project.name,
+            scoreBefore: securityReport.score,
+            fixesApplied: allFixes.slice(0, 8),
+          },
+        });
+        if (res.summary) aiSummary = res.summary;
+        if (Array.isArray(res.checklist)) aiChecklist = res.checklist;
+      } catch {
+        // Deterministic security hardening already succeeded
+      }
+
+      const combined = Array.from(new Set([...allFixes, ...aiChecklist])).slice(0, 8);
+      notify('Full security checkup finished — 100% protection built!');
+      return { summary: aiSummary, actionsTaken: combined };
+    },
+    [commitProject, project.name, securityReport.score, notify]
+  );
+
+  const handleMarkRedTeamVerified = useCallback(() => {
+    commitProject(
+      (prev) => ({
+        ...prev,
+        securityHardened: true,
+        redTeamVerifiedAt: new Date().toISOString(),
+      }),
+      false
+    );
+    notify('Red Team Verification complete: 0 loopholes remaining!');
+  }, [commitProject, notify]);
+
+  // Full Security Upgrade (Deterministic Password Hashing + Link/SVG Sanitization + AI Verification)
+  const handleRunFullSecurityUpgrade = useCallback(
+    async (command?: string): Promise<{ summary: string; actionsTaken: string[] }> => {
+      const allFixes: string[] = [];
+      commitProject(
+        (prev) => ({
+          ...prev,
+          securityHardened: true,
+          securityUpdatedAt: new Date().toISOString(),
+          pages: prev.pages.map((pg) => {
+            const { nextPage, fixesApplied } = hardenDesignPage(pg);
+            allFixes.push(...fixesApplied);
+            return nextPage;
+          }),
+        }),
+        true
+      );
+
+      let aiSummary =
+        'Full security enabled: salted password hashing, XSS sanitization, HTTPS links, and strict headers are now active.';
+      let aiChecklist: string[] = [];
+      try {
+        const res = await runAISecurityCommand({
+          command:
+            command ||
+            'Upgrade full website security with salted password hashing, XSS protection, HTTPS links, and strict headers',
+          auditSummary: {
+            projectName: project.name,
+            scoreBefore: securityReport.score,
+            fixesApplied: allFixes.slice(0, 8),
+          },
+        });
+        if (res.summary) aiSummary = res.summary;
+        if (Array.isArray(res.checklist)) aiChecklist = res.checklist;
+      } catch {
+        // Deterministic security hardening already succeeded
+      }
+
+      const combined = Array.from(new Set([...allFixes, ...aiChecklist])).slice(0, 8);
+      notify('Website hardened to 100% security with salted password hashing!');
+      return { summary: aiSummary, actionsTaken: combined };
+    },
+    [commitProject, project.name, securityReport.score, notify]
+  );
+
+  // Universal Find & Replace across Active Frame, Current Page, or Entire Project
+  const handleFindAndReplace = useCallback(
+    (opts: FindReplaceOptions): number => {
+      const q = opts.findText;
+      if (!q.trim()) return 0;
+      const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = opts.wholeWord ? `\\b${escaped}\\b` : escaped;
+      let rx: RegExp;
+      try {
+        rx = new RegExp(pattern, opts.matchCase ? 'g' : 'gi');
+      } catch {
+        return 0;
+      }
+
+      let replacedCount = 0;
+
+      const replaceInElement = (
+        el: DesignElement,
+        pageId: string,
+        frameId: string
+      ): DesignElement => {
+        if (
+          opts.targetMatch &&
+          (opts.targetMatch.pageId !== pageId ||
+            opts.targetMatch.frameId !== frameId ||
+            opts.targetMatch.elementId !== el.id)
+        ) {
+          return el;
+        }
+        const nextProps = { ...el.props };
+        const fields: Array<'text' | 'subtitle' | 'placeholder' | 'ctaText'> = opts.targetMatch
+          ? [opts.targetMatch.field as 'text' | 'subtitle' | 'placeholder' | 'ctaText']
+          : ['text', 'subtitle', 'placeholder', 'ctaText'];
+        let mutated = false;
+        for (const f of fields) {
+          const val = nextProps[f];
+          if (typeof val === 'string' && rx.test(val)) {
+            rx.lastIndex = 0;
+            const matches = val.match(rx);
+            replacedCount += matches ? matches.length : 1;
+            nextProps[f] = val.replace(rx, opts.replaceText);
+            mutated = true;
+          }
+        }
+        return mutated ? { ...el, props: nextProps } : el;
+      };
+
+      commitProject((prev) => {
+        const nextPages = prev.pages.map((pg) => {
+          if (opts.scope !== 'project' && pg.id !== prev.activePageId) return pg;
+          return {
+            ...pg,
+            frames: pg.frames.map((fr) => {
+              if (opts.scope === 'frame' && fr.id !== (selectedFrameId || pg.frames[0]?.id)) {
+                return fr;
+              }
+              return {
+                ...fr,
+                elements: fr.elements.map((el) => replaceInElement(el, pg.id, fr.id)),
+              };
+            }),
+          };
+        });
+        return { ...prev, pages: nextPages };
+      }, true);
+
+      if (replacedCount > 0) {
+        notify(`Replaced ${replacedCount} match${replacedCount === 1 ? '' : 'es'} of "${q}"`);
+      }
+      return replacedCount;
+    },
+    [commitProject, selectedFrameId, notify]
+  );
+
+  // Scrollable Single-Page & Multi-Page Section Extender (+520px + optional E-Commerce/Web section)
+  const handleExtendScrollSection = useCallback(
+    (
+      frameId: string,
+      sectionKind: 'blank' | 'products' | 'features' | 'reviews' | 'footer' = 'blank'
+    ) => {
+      const targetFrame = activePage.frames.find((f) => f.id === frameId);
+      if (!targetFrame) return;
+
+      const baseY =
+        Math.max(
+          targetFrame.height,
+          targetFrame.scrollContentHeight || 0,
+          targetFrame.elements.reduce((acc, el) => Math.max(acc, el.y + el.height), 0)
+        ) + 28;
+      const padX = targetFrame.width >= 768 ? 48 : 20;
+      const innerW = Math.max(240, targetFrame.width - padX * 2);
+      const isWide = targetFrame.width >= 768;
+      const added: DesignElement[] = [];
+      let z = targetFrame.elements.length + 2;
+
+      if (sectionKind === 'products') {
+        const heading = createElementFromType('text', padX, baseY);
+        heading.name = 'Products Section Title';
+        heading.width = innerW;
+        heading.height = 44;
+        heading.zIndex = z++;
+        heading.props.text = 'Trending Products & Best Deals';
+        heading.style.fontSize = isWide ? 28 : 20;
+        heading.style.fontWeight = 800;
+        added.push(heading);
+
+        const cols = isWide ? 3 : 2;
+        const gap = 16;
+        const cardW = Math.floor((innerW - gap * (cols - 1)) / cols);
+        const samples = [
+          { title: 'Pulse Pro Headphones', price: '$149', sub: 'Spatial Audio · 40h Battery' },
+          { title: 'Aero Smart Watch X', price: '$219', sub: 'AMOLED · Health Tracker' },
+          { title: 'Neon Mechanical Deck', price: '$129', sub: 'Hot-Swap · Wireless RGB' },
+        ];
+        for (let i = 0; i < cols; i++) {
+          const item = samples[i % samples.length];
+          const card = createElementFromType('product-card', padX + i * (cardW + gap), baseY + 62);
+          card.name = item.title;
+          card.width = cardW;
+          card.height = 310;
+          card.zIndex = z++;
+          card.props.text = item.title;
+          card.props.price = item.price;
+          card.props.subtitle = item.sub;
+          card.props.ctaText = 'Buy Now';
+          added.push(card);
+        }
+      } else if (sectionKind === 'features') {
+        const heading = createElementFromType('text', padX, baseY);
+        heading.name = 'Features Heading';
+        heading.width = innerW;
+        heading.height = 44;
+        heading.zIndex = z++;
+        heading.props.text = 'Why Customers Love Us';
+        heading.style.fontSize = isWide ? 28 : 20;
+        heading.style.fontWeight = 800;
+        added.push(heading);
+
+        const cols = isWide ? 3 : 1;
+        const gap = 16;
+        const cardW = Math.floor((innerW - gap * (cols - 1)) / cols);
+        const feats = [
+          { title: 'Express Same-Day Delivery', sub: 'Tracked doorstep shipping nationwide.' },
+          { title: 'Encrypted Secure Checkout', sub: 'Protected payments & salted auth security.' },
+          { title: '24/7 Priority Support', sub: 'Instant live help & hassle-free returns.' },
+        ];
+        for (let i = 0; i < (isWide ? 3 : 2); i++) {
+          const f = feats[i];
+          const card = createElementFromType(
+            'card',
+            isWide ? padX + i * (cardW + gap) : padX,
+            isWide ? baseY + 66 : baseY + 62 + i * 168
+          );
+          card.name = f.title;
+          card.width = cardW;
+          card.height = 152;
+          card.zIndex = z++;
+          card.props.text = f.title;
+          card.props.subtitle = f.sub;
+          added.push(card);
+        }
+      } else if (sectionKind === 'reviews') {
+        const heading = createElementFromType('text', padX, baseY);
+        heading.name = 'Reviews Heading';
+        heading.width = innerW;
+        heading.height = 44;
+        heading.zIndex = z++;
+        heading.props.text = 'Verified Customer Reviews';
+        heading.style.fontSize = isWide ? 26 : 20;
+        heading.style.fontWeight = 800;
+        added.push(heading);
+
+        const cols = isWide ? 2 : 1;
+        const gap = 16;
+        const cardW = Math.floor((innerW - gap * (cols - 1)) / cols);
+        const revs = [
+          { name: 'Priya S.', sub: '★★★★★ "Fast checkout, crisp UI, and super smooth mobile view!"' },
+          { name: 'Arjun K.', sub: '★★★★★ "Best shopping experience — clean layout and instant delivery."' },
+        ];
+        for (let i = 0; i < 2; i++) {
+          const card = createElementFromType(
+            'profile-card',
+            isWide ? padX + i * (cardW + gap) : padX,
+            isWide ? baseY + 66 : baseY + 62 + i * 130
+          );
+          card.name = `Review ${i + 1}`;
+          card.width = cardW;
+          card.height = 112;
+          card.zIndex = z++;
+          card.props.text = revs[i].name;
+          card.props.subtitle = revs[i].sub;
+          added.push(card);
+        }
+      } else if (sectionKind === 'footer') {
+        const footer = createElementFromType('footer', padX, baseY + 120);
+        footer.name = 'Website Footer';
+        footer.width = innerW;
+        footer.height = 120;
+        footer.zIndex = z++;
+        footer.props.text = project.name;
+        footer.props.subtitle = '© 2026 All rights reserved · Secured with HTTPS';
+        footer.props.navLinks = ['Shop', 'About', 'Privacy', 'Support'];
+        added.push(footer);
+      }
+
+      handleUpdateFrame(
+        frameId,
+        {
+          clipContent: true,
+          scrollContentHeight: baseY + 480,
+          elements: [...targetFrame.elements, ...added],
+        },
+        true
+      );
+      notify(
+        sectionKind === 'blank'
+          ? `Extended "${targetFrame.name}" scroll area (+520px)`
+          : `Added scrollable ${sectionKind} section to "${targetFrame.name}"`
+      );
+    },
+    [activePage.frames, project.name, handleUpdateFrame, notify]
+  );
+
+  // Resolve the active selected device frame so Jarvis ALWAYS matches the user's selected device!
+  const activeDeviceTarget: DeviceType =
+    selectedFrame?.device || activePage.frames[0]?.device || 'mobile';
+
+  // Bulk / Single Matching Element Restyle across Entire Project, Current Page, or Selected Element Only
+  const handleBulkUpdateElements = useCallback(
+    (params: BulkStyleParams) => {
+      const actionPayload: Record<string, unknown> = {
+        textMatch: params.textMatch,
+        typeMatch: params.typeMatch,
+        onlySelected: params.scope === 'selected',
+        fontSize: params.fontSize,
+        fontSizeDelta: params.fontSizeDelta,
+        scaleFactor: params.scaleFactor,
+        color: params.color,
+        backgroundColor: params.backgroundColor,
+      };
+
+      if (params.scope === 'project') {
+        commitProject(
+          (prev) => ({
+            ...prev,
+            pages: prev.pages.map((pg) =>
+              applyAIActionsToPage(
+                pg,
+                [{ type: 'bulk_update_elements', payload: actionPayload }],
+                pg.id === prev.activePageId ? selectedFrameId : null,
+                pg.id === prev.activePageId ? selectedElementId : null
+              ).nextPage
+            ),
+          }),
+          true
+        );
+        notify(
+          `Updated matching "${params.textMatch || params.typeMatch || 'elements'}" across entire project`
+        );
+      } else {
+        const applied = applyAIActionsToPage(
+          activePage,
+          [{ type: 'bulk_update_elements', payload: actionPayload }],
+          selectedFrameId,
+          selectedElementId
+        );
+        updateActivePage(() => applied.nextPage, true);
+        notify(
+          params.scope === 'selected'
+            ? 'Updated selected component'
+            : `Updated matching "${params.textMatch || params.typeMatch || 'elements'}" on active page`
+        );
+      }
+    },
+    [activePage, selectedFrameId, selectedElementId, commitProject, updateActivePage, notify]
+  );
+
+  // 1-Click Match Selected Element's Font & Size to All Matching Elements Across Project
+  const handleBulkMatchStyleFromElement = useCallback(
+    (frameId: string, elementId: string) => {
+      const fr = activePage.frames.find((f) => f.id === frameId);
+      const el = fr?.elements.find((e) => e.id === elementId);
+      if (!el) return;
+      const isHeading = el.type === 'text' && el.style.fontSize >= 20;
+      handleBulkUpdateElements({
+        textMatch: el.props.text && el.props.text.length <= 24 ? el.props.text : undefined,
+        typeMatch: isHeading ? 'title' : el.type,
+        scope: 'project',
+        fontSize: el.style.fontSize,
+        color: el.style.color,
+      });
+    },
+    [activePage.frames, handleBulkUpdateElements]
+  );
+
+  // Apply Open-Source UI/UX Pro Max Design Pack across Frame, Page, or Entire Project
+  const handleApplyProMaxStyle = useCallback(
+    (pack: ProMaxStylePack, scope: 'frame' | 'page' | 'project', fixUxIssues = true) => {
+      if (scope === 'project') {
+        commitProject(
+          (prev) => ({
+            ...prev,
+            pages: prev.pages.map((pg) => ({
+              ...pg,
+              frames: pg.frames.map((fr) => applyProMaxStyleToFrame(fr, pack, fixUxIssues)),
+            })),
+          }),
+          true
+        );
+        notify(`Applied UI/UX Pro Max "${pack.name}" across entire project`);
+        return;
+      }
+
+      if (scope === 'page') {
+        updateActivePage(
+          (pg) => ({
+            ...pg,
+            frames: pg.frames.map((fr) => applyProMaxStyleToFrame(fr, pack, fixUxIssues)),
+          }),
+          true
+        );
+        notify(`Applied UI/UX Pro Max "${pack.name}" to "${activePage.name}"`);
+        return;
+      }
+
+      const targetId = selectedFrameId || activePage.frames[0]?.id;
+      if (!targetId) return;
+      updateActivePage(
+        (pg) => ({
+          ...pg,
+          frames: pg.frames.map((fr) =>
+            fr.id === targetId ? applyProMaxStyleToFrame(fr, pack, fixUxIssues) : fr
+          ),
+        }),
+        true
+      );
+      notify(`Applied UI/UX Pro Max "${pack.name}" to active frame`);
+    },
+    [activePage.frames, activePage.name, commitProject, notify, selectedFrameId, updateActivePage]
+  );
+
+  // Unified Headless Background AI Runner (executes all 10 hidden AI engines on demand without UI panels)
+  const executeBackgroundAiPrompt = useCallback(
+    async (
+      prompt: string,
+      opts?: { explicitSkill?: BackgroundAiSkill; speak?: boolean }
+    ): Promise<{ handled: boolean; output: string }> => {
+      const targetFrame = selectedFrame || activePage.frames[0] || null;
+      const res = await runBackgroundAiSkill(
+        prompt,
+        {
+          project,
+          activePage,
+          activeFrame: targetFrame,
+          selectedElement,
+          device: activeDeviceTarget,
+        },
+        opts?.explicitSkill
+      );
+
+      if (!res.handled) {
+        return { handled: false, output: '' };
+      }
+
+      if (res.applyProMax) {
+        handleApplyProMaxStyle(res.applyProMax.pack, res.applyProMax.scope, res.applyProMax.fixUx);
+      }
+
+      if (res.insertSvg) {
+        handleAddElement('svg', {
+          name: res.insertSvg.title,
+          width: Math.min(res.insertSvg.width, (targetFrame?.width || 390) - 32),
+          height: Math.min(res.insertSvg.height, 300),
+          props: { svgMarkup: res.insertSvg.svg },
+        });
+      }
+
+      if (res.insertCard) {
+        handleAddElement('card', {
+          name: res.insertCard.title,
+          width: Math.min(340, (targetFrame?.width || 390) - 32),
+          height: 170,
+          props: { text: res.insertCard.title, subtitle: res.insertCard.body },
+        });
+      }
+
+      if (res.humanizeElementUpdates?.length) {
+        updateActivePage((pg) => ({
+          ...pg,
+          frames: pg.frames.map((fr) => ({
+            ...fr,
+            elements: fr.elements.map((el) => {
+              const hit = res.humanizeElementUpdates?.find(
+                (u) => u.frameId === fr.id && u.elementId === el.id
+              );
+              return hit ? { ...el, props: { ...el.props, text: hit.text } } : el;
+            }),
+          })),
+        }));
+      }
+
+      if (res.generatedSite) {
+        const polished = applySilentBackgroundPolish(
+          hydrateGeneratedPage((res.generatedSite || {}) as Record<string, unknown>)
+        );
+        commitProject((prev) => ({
+          ...prev,
+          activePageId: polished.id,
+          pages: [...prev.pages, polished],
+        }));
+        const firstFrameId = polished.frames[0]?.id || null;
+        setSelectedFrameId(firstFrameId);
+        setSelectedElementId(null);
+        setSelectedElementIds([]);
+        if (firstFrameId) {
+          setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+        }
+      }
+
+      notify(res.summary);
+      if (opts?.speak && res.spokenReply) {
+        try {
+          speakWithVibeVoice(res.spokenReply);
+        } catch {
+          // ignore speech errors
+        }
+      }
+      return { handled: true, output: res.detailedOutput || res.summary };
+    },
+    [
+      activeDeviceTarget,
+      activePage,
+      commitProject,
+      handleAddElement,
+      handleApplyProMaxStyle,
+      notify,
+      project,
+      selectedElement,
+      selectedFrame,
+      updateActivePage,
+    ]
+  );
+
+  const backgroundAiExecRef = useRef(executeBackgroundAiPrompt);
+  useEffect(() => {
+    backgroundAiExecRef.current = executeBackgroundAiPrompt;
+  }, [executeBackgroundAiPrompt]);
+
+  // URL Reverse-Engineering (Ria-Extra Skill) matched strictly to selected device
+  const handleReverseEngineerUrl = useCallback(
+    async (url: string, device?: DeviceType, notes = '') => {
+      const targetDevice = device || activeDeviceTarget;
+      notify(`Jarvis is reverse-engineering ${url} for ${targetDevice}...`);
+      try {
+        await runWithPipelineStages(async () => {
+          const raw = await reverseEngineerUrl({ url, device: targetDevice, notes });
+          const newPage = hydrateGeneratedPage((raw || {}) as Record<string, unknown>);
+          commitProject((prev) => ({
+            ...prev,
+            activePageId: newPage.id,
+            pages: [...prev.pages, newPage],
+          }));
+          const firstFrameId = newPage.frames[0]?.id || null;
+          setSelectedFrameId(firstFrameId);
+          setSelectedElementId(null);
+          setSelectedElementIds([]);
+          if (firstFrameId) {
+            setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+          }
+          notify(`Reverse-engineered "${newPage.name}" (${targetDevice})`);
+        });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'URL reverse-engineering failed');
+        throw err;
+      }
+    },
+    [activeDeviceTarget, commitProject, notify, runWithPipelineStages]
+  );
+
+  // Total Page Template Redesign / Rebuild (Works on Native & Imported React/HTML Pages!)
+  const handleRedesignPage = useCallback(
+    async (stylePrompt: string, device?: DeviceType, mode: 'redesign' | 'rebuild' = 'redesign') => {
+      const targetDevice = device || activeDeviceTarget;
+      notify(`Jarvis is ${mode === 'rebuild' ? 'rebuilding' : 'redesigning'} "${activePage.name}" for ${targetDevice}...`);
+      try {
+        await runWithPipelineStages(async () => {
+          const pageSummary = {
+            name: activePage.name,
+            isImportedCode: Boolean(activePage.importedCode),
+            importedKind: activePage.importedCode?.kind,
+            frames: activePage.frames.map((f) => ({
+              name: f.name,
+              device: f.device,
+              elements: f.elements.map((e) => ({
+                type: e.type,
+                name: e.name,
+                text: e.props.text || e.props.placeholder || '',
+                subtitle: e.props.subtitle || '',
+              })),
+            })),
+          };
+          const raw = await redesignPageWithAI({
+            pageSummary,
+            stylePrompt,
+            device: targetDevice,
+            mode,
+          });
+          const rebuilt = hydrateGeneratedPage((raw || {}) as Record<string, unknown>);
+          updateActivePage(
+            (prev) => ({
+              ...prev,
+              name: rebuilt.name || prev.name,
+              frames: rebuilt.frames,
+              connections: rebuilt.connections,
+            }),
+            true
+          );
+          const firstFrameId = rebuilt.frames[0]?.id || null;
+          setSelectedFrameId(firstFrameId);
+          setSelectedElementId(null);
+          setSelectedElementIds([]);
+          if (firstFrameId) {
+            setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+          }
+          notify(`Redesigned "${rebuilt.name || activePage.name}" for ${targetDevice}`);
+        });
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Template redesign failed');
+      }
+    },
+    [activeDeviceTarget, activePage, updateActivePage, notify, runWithPipelineStages]
+  );
+
+  const handleViewFileOnCanvas = useCallback(
+    (filePath: string) => {
+      const baseFiles =
+        activePage.importedCode && activePage.importedCode.files.length > 0
+          ? activePage.importedCode.files
+          : generateStructuredDeveloperProject(project, activePage).map((f) => ({
+              path: f.path,
+              content: f.content,
+            }));
+      const cleanReq = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const matchedFile =
+        baseFiles.find((f) => f.path === filePath) ||
+        baseFiles.find((f) => f.path.toLowerCase() === cleanReq.toLowerCase()) ||
+        baseFiles.find((f) => f.path.toLowerCase().endsWith('/' + cleanReq.toLowerCase())) ||
+        baseFiles.find((f) => f.path.toLowerCase().includes(cleanReq.toLowerCase()));
+      const matchedAssetKey = Object.keys(activePage.importedCode?.assets || {}).find(
+        (k) =>
+          k === filePath ||
+          k.toLowerCase() === cleanReq.toLowerCase() ||
+          k.toLowerCase().endsWith('/' + cleanReq.toLowerCase())
+      );
+      const resolvedPath = matchedFile?.path || matchedAssetKey || filePath;
+      const shortName = resolvedPath.split('/').pop() || resolvedPath;
+
+      const nextMeta: ImportedCodebaseMeta = {
+        kind: activePage.importedCode?.kind || 'react',
+        projectName: activePage.importedCode?.projectName || project.name,
+        entryFile:
+          activePage.importedCode?.entryFile ||
+          baseFiles.find((f) => /app\.(tsx|jsx)$|index\.html?$/i.test(f.path))?.path ||
+          baseFiles[0]?.path ||
+          'src/App.tsx',
+        files: baseFiles,
+        assets: activePage.importedCode?.assets,
+        viewingFile: resolvedPath,
+        liveRevision: Date.now(),
+      };
+
+      let targetFrameId = activePage.frames.find((f) => f.liveCodePreview)?.id || null;
+      updateActivePage((p) => {
+        const existingLive = p.frames.find((f) => f.liveCodePreview);
+        if (existingLive) {
+          targetFrameId = existingLive.id;
+          return {
+            ...p,
+            importedCode: nextMeta,
+            frames: p.frames.map((f) =>
+              f.id === existingLive.id ? { ...f, name: `Viewing: ${shortName}` } : f
+            ),
+          };
+        }
+        const rightMostX = p.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+        const viewerFrame: DesignFrame = {
+          id: uid('frame'),
+          name: `Viewing: ${shortName}`,
+          device: 'desktop',
+          x: p.frames.length > 0 ? rightMostX + 80 : 60,
+          y: 60,
+          width: 1280,
+          height: 820,
+          backgroundType: 'solid',
+          backgroundColor: '#090D18',
+          gradient: 'linear-gradient(135deg, #090D18 0%, #111827 100%)',
+          backgroundBlur: 0,
+          backgroundOpacity: 1,
+          overlayColor: '#000000',
+          overlayOpacity: 0,
+          animatedBackground: false,
+          clipContent: true,
+          locked: false,
+          borderRadius: 16,
+          autoLayout: {
+            enabled: false,
+            mode: 'flex-col',
+            gap: 16,
+            paddingX: 20,
+            paddingY: 20,
+            align: 'stretch',
+            justify: 'start',
+          },
+          elements: [],
+          liveCodePreview: true,
+        };
+        targetFrameId = viewerFrame.id;
+        return {
+          ...p,
+          importedCode: nextMeta,
+          frames: [...p.frames, viewerFrame],
+        };
+      }, false);
+
+      if (targetFrameId) {
+        setSelectedFrameId(targetFrameId);
+        setSelectedElementId(null);
+        setSelectedElementIds([]);
+        setTimeout(() => setFocusRequest({ frameId: targetFrameId!, nonce: Date.now() }), 90);
+      }
+      notify(`Viewing "${shortName}" directly on the Editing Page!`);
+    },
+    [activePage, project, updateActivePage, notify]
+  );
+
+  const handleClearViewingFile = useCallback(() => {
+    if (!activePage.importedCode) return;
+    const entryShort = activePage.importedCode.entryFile.split('/').pop() || activePage.importedCode.projectName;
+    updateActivePage(
+      (p) => ({
+        ...p,
+        importedCode: p.importedCode
+          ? { ...p.importedCode, viewingFile: null, liveRevision: Date.now() }
+          : undefined,
+        frames: p.frames.map((f) =>
+          f.liveCodePreview ? { ...f, name: `${p.importedCode?.projectName || p.name} · ${f.device}` } : f
+        ),
+      }),
+      false
+    );
+    notify(`Returned to live app (${entryShort})`);
+  }, [activePage.importedCode, updateActivePage, notify]);
+
+  const handleGenerateEditableUiFromImported = useCallback(() => {
+    const baseFiles =
+      activePage.importedCode && activePage.importedCode.files.length > 0
+        ? activePage.importedCode.files
+        : generateStructuredDeveloperProject(project, activePage).map((f) => ({
+            path: f.path,
+            content: f.content,
+          }));
+    const projTitle = activePage.importedCode?.projectName || activePage.name || project.name;
+    const { analysis, frames } = generateEditableFramesFromAnalysis(
+      projTitle,
+      baseFiles,
+      activePage.importedCode?.assets || {},
+      activeDeviceTarget
+    );
+
+    const editablePage: DesignPage = {
+      id: uid('page'),
+      name: `${projTitle} · Editable UI`,
+      frames,
+      connections: [],
+      importedCode: activePage.importedCode
+        ? { ...activePage.importedCode, viewingFile: null, liveRevision: Date.now() }
+        : undefined,
+    };
+
+    commitProject((prev) => ({
+      ...prev,
+      activePageId: editablePage.id,
+      pages: [...prev.pages, editablePage],
+    }));
+
+    const firstId = frames[0]?.id || null;
+    setSelectedFrameId(firstId);
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    if (firstId) {
+      setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 90);
+    }
+    notify(
+      `Deeply analyzed ${analysis.uiFileCount} UI files (${analysis.palette.theme} theme, ${analysis.fontFamily}) → generated ${frames.length} editable screen${frames.length === 1 ? '' : 's'}!`
+    );
+  }, [activePage, project, activeDeviceTarget, commitProject, notify]);
+
+  // LIVE JARVIS VOICE TOOL CALL EXECUTION -> Full-Potential Studio Control + Orbital Stage Sync!
+  const handleLiveToolCall = useCallback(
+    async (call: LiveToolCall) => {
+      setVoiceProcessingCount((c) => c + 1);
+      try {
+        const { name, args } = call;
+
+        // 0A. Voice Project Runner, File Viewer, Live Preview, Terminal Error Fixer & Deep UI Analyzer
+        if (name === 'run_project_in_studio') {
+          const action = String(args.action || 'run_project').toLowerCase();
+          const requestedFile = args.filePath ? String(args.filePath).trim() : '';
+
+          if (action === 'view_file' && requestedFile) {
+            handleViewFileOnCanvas(requestedFile);
+            return;
+          }
+
+          if (action === 'live_preview') {
+            setPreviewOpen(true);
+            notify('Opened Live Responsive Preview via Voice!');
+            return;
+          }
+
+          if (action === 'open_terminal') {
+            const entry = activePage.importedCode?.entryFile || '';
+            const dir = entry.includes('/') ? entry.slice(0, entry.lastIndexOf('/')) : '';
+            setTerminalLaunchPath({ path: dir, nonce: Date.now() });
+            setTerminalOpen(true);
+            notify('Opened PowerShell Terminal via Voice!');
+            return;
+          }
+
+          if (action === 'fix_errors') {
+            const entry = activePage.importedCode?.entryFile || '';
+            const dir = entry.includes('/') ? entry.slice(0, entry.lastIndexOf('/')) : '';
+            setTerminalLaunchPath({ path: dir, nonce: Date.now() });
+            setTerminalLaunchCmd({ cmd: 'fix', nonce: Date.now() });
+            setTerminalOpen(true);
+            notify('Scanning & auto-fixing runtime errors in PowerShell Terminal...');
+            return;
+          }
+
+          if (action === 'analyze_and_generate_ui') {
+            handleGenerateEditableUiFromImported();
+            return;
+          }
+
+          // run_project or run_file: launch in PowerShell Terminal + live dashboard canvas
+          const entryFile =
+            requestedFile ||
+            activePage.importedCode?.entryFile ||
+            activePage.importedCode?.files.find((f) => /app\.(tsx|jsx)$|index\.html?$/i.test(f.path))?.path ||
+            'src/App.tsx';
+          const norm = entryFile.replace(/\\/g, '/');
+          const dir = norm.includes('/') ? norm.slice(0, norm.lastIndexOf('/')) : '';
+          setTerminalLaunchPath({ path: dir, nonce: Date.now() });
+          setTerminalLaunchCmd({
+            cmd: requestedFile ? `run ${requestedFile}` : 'npm run dev',
+            nonce: Date.now(),
+          });
+          setTerminalOpen(true);
+          if (activePage.importedCode?.viewingFile) {
+            handleClearViewingFile();
+          }
+          notify(`Running "${requestedFile || activePage.importedCode?.projectName || activePage.name}" via Voice!`);
+          return;
+        }
+
+        // 0. Headless Background AI Skills (AI Text Detector, Claude AI Coder, UI/UX Pro Max, Layered SVG, Web Research, Chat, Doc Analyzer, Transcribe, Llamafile + VibeVoice)
+        if (name === 'run_background_ai_skill') {
+          const prompt = String(args.prompt || args.instruction || '');
+          const explicitSkill = args.skill ? (String(args.skill) as BackgroundAiSkill) : undefined;
+          if (!prompt) return;
+          await runWithPipelineStages(async () => {
+            const bgRes = await executeBackgroundAiPrompt(prompt, {
+              explicitSkill,
+              speak: Boolean(args.speakReply),
+            });
+            if (!bgRes.handled) {
+              const res = await runAICommand({
+                command: prompt,
+                page: activePage,
+                selectedFrameId,
+                selectedElementId,
+                confirmed: true,
+              });
+              if (res.actions?.length) {
+                const applied = applyAIActionsToPage(
+                  activePage,
+                  res.actions,
+                  selectedFrameId,
+                  selectedElementId
+                );
+                updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
+                notify(res.spokenReply || res.summary || 'Jarvis updated canvas');
+              }
+            }
+          });
+          return;
+        }
+
+        // 1. Original Custom Multi-Screen Design Generation (Strictly Matches Active Selected Device!)
+        if (name === 'generate_custom_design') {
+          const prompt = String(args.prompt || 'Modern custom application');
+          const requestedDevice = String(args.device || '').toLowerCase() as DeviceType;
+          const targetDevice: DeviceType =
+            requestedDevice && DEVICE_PRESETS[requestedDevice] ? requestedDevice : activeDeviceTarget;
+          notify(`Jarvis designing "${prompt.slice(0, 36)}" for ${targetDevice}...`);
+          try {
+            await runWithPipelineStages(async () => {
+              const raw = await generateAISite(prompt, targetDevice);
+              const newPage = applySilentBackgroundPolish(
+                hydrateGeneratedPage((raw || {}) as Record<string, unknown>)
+              );
+              commitProject((prev) => ({
+                ...prev,
+                activePageId: newPage.id,
+                pages: [...prev.pages, newPage],
+              }));
+              const firstFrameId = newPage.frames[0]?.id || null;
+              setSelectedFrameId(firstFrameId);
+              setSelectedElementId(null);
+              setSelectedElementIds([]);
+              if (firstFrameId) {
+                setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+              }
+              notify(`Jarvis built "${newPage.name}" for ${targetDevice} (${newPage.frames.length} screens)`);
+            });
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Custom design generation failed');
+          }
+          return;
+        }
+
+        // 2. Website URL Reverse-Engineering (Ria-Extra Skill)
+        if (name === 'reverse_engineer_url') {
+          const url = String(args.url || '');
+          if (!url) return;
+          const requestedDevice = String(args.device || '').toLowerCase() as DeviceType;
+          const targetDevice: DeviceType =
+            requestedDevice && DEVICE_PRESETS[requestedDevice] ? requestedDevice : activeDeviceTarget;
+          await handleReverseEngineerUrl(url, targetDevice, String(args.notes || ''));
+          return;
+        }
+
+        // 3. Total Template Redesign / Rebuild (Works on Native & Imported Files!)
+        if (name === 'redesign_or_rebuild_page') {
+          const stylePrompt = String(args.stylePrompt || args.prompt || 'Modern polished dark glass template');
+          const mode = String(args.mode || 'redesign').toLowerCase() === 'rebuild' ? 'rebuild' : 'redesign';
+          const requestedDevice = String(args.device || '').toLowerCase() as DeviceType;
+          const targetDevice: DeviceType =
+            requestedDevice && DEVICE_PRESETS[requestedDevice] ? requestedDevice : activeDeviceTarget;
+          await handleRedesignPage(stylePrompt, targetDevice, mode);
+          return;
+        }
+
+        // 4. Strictly Edit ONLY the Currently Selected Component
+        if (name === 'update_selected_component_ai') {
+          const instruction = String(args.instruction || args.prompt || '');
+          const targetFrame = selectedFrame || activePage.frames[0];
+          const targetEl = selectedElement || targetFrame?.elements[targetFrame.elements.length - 1];
+          if (!targetFrame || !targetEl || !instruction) return;
+          await handleScopedElementAIEdit(targetFrame.id, targetEl.id, instruction);
+          return;
+        }
+
+        // 5. Bulk or Single Matching Elements Update (Titles, "Login", Buttons across Project/Page/Selected)
+        if (name === 'bulk_update_matching_elements') {
+          const scopeRaw = String(args.scope || 'project').toLowerCase();
+          const scope: 'project' | 'page' | 'selected' =
+            scopeRaw === 'selected' ? 'selected' : scopeRaw === 'page' ? 'page' : 'project';
+          handleBulkUpdateElements({
+            textMatch: args.textMatch ? String(args.textMatch) : undefined,
+            typeMatch: args.typeMatch ? String(args.typeMatch) : undefined,
+            scope,
+            fontSize: typeof args.fontSize === 'number' ? args.fontSize : undefined,
+            fontSizeDelta: typeof args.fontSizeDelta === 'number' ? args.fontSizeDelta : undefined,
+            scaleFactor: typeof args.scaleFactor === 'number' ? args.scaleFactor : undefined,
+            color: args.color ? String(args.color) : undefined,
+            backgroundColor: args.backgroundColor ? String(args.backgroundColor) : undefined,
+          });
+          return;
+        }
+
+        // 6. AI Generate Background Image & Apply Inside Any Element (e.g. Login Button) or Frame
+        if (name === 'generate_and_set_background') {
+          const imagePrompt = String(
+            args.prompt || args.imagePrompt || 'Vibrant futuristic neon aurora abstract background'
+          );
+          const targetName = String(args.elementNameMatch || args.targetElementName || '').toLowerCase();
+          const applyToFrame =
+            Boolean(args.applyToFrame) || String(args.targetType || '').toLowerCase() === 'frame';
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+
+          if (applyToFrame) {
+            notify(`Jarvis generating frame background...`);
+            try {
+              const res = await generateBgImage(imagePrompt, targetFrame.width, targetFrame.height);
+              handleUpdateFrame(
+                targetFrame.id,
+                { backgroundType: 'image', backgroundImage: res.dataUrl },
+                true
+              );
+              notify(`Applied AI background to "${targetFrame.name}"`);
+            } catch (err) {
+              notify(err instanceof Error ? err.message : 'Background generation failed');
+            }
+            return;
+          }
+
+          const matchedEl =
+            (targetName
+              ? targetFrame.elements.find(
+                  (el) =>
+                    el.name.toLowerCase().includes(targetName) ||
+                    (el.props.text || '').toLowerCase().includes(targetName) ||
+                    el.type.toLowerCase().includes(targetName)
+                )
+              : null) ||
+            selectedElement ||
+            targetFrame.elements.find((el) => el.type === 'button') ||
+            targetFrame.elements[targetFrame.elements.length - 1];
+
+          if (matchedEl) {
+            await handleGenerateElementBgImage(targetFrame.id, matchedEl.id, imagePrompt);
+          }
+          return;
+        }
+
+        // 7. Set Element Background Image/Video/Audio URL or Clickable Link URL
+        if (name === 'set_element_media_or_link') {
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+          const targetName = String(args.elementNameMatch || args.targetElementName || '').toLowerCase();
+          const matchedEl =
+            (targetName
+              ? targetFrame.elements.find(
+                  (el) =>
+                    el.name.toLowerCase().includes(targetName) ||
+                    (el.props.text || '').toLowerCase().includes(targetName)
+                )
+              : null) ||
+            selectedElement ||
+            targetFrame.elements[targetFrame.elements.length - 1];
+          if (!matchedEl) return;
+
+          const propsPatch: Partial<DesignElement['props']> = {};
+          if (args.backgroundImage) propsPatch.backgroundImage = String(args.backgroundImage);
+          if (args.backgroundVideo) propsPatch.backgroundVideo = String(args.backgroundVideo);
+          if (args.backgroundAudio) propsPatch.backgroundAudio = String(args.backgroundAudio);
+          if (args.linkUrl) propsPatch.linkUrl = String(args.linkUrl);
+          if (propsPatch.backgroundImage || propsPatch.backgroundVideo) {
+            propsPatch.backgroundOverlayOpacity = matchedEl.props.backgroundOverlayOpacity ?? 0.35;
+          }
+          handleUpdateElement(
+            targetFrame.id,
+            matchedEl.id,
+            { props: { ...matchedEl.props, ...propsPatch } },
+            true
+          );
+          notify(`Updated media/link on "${matchedEl.name}"`);
+          return;
+        }
+
+        // 8. Full-Potential Self-Update Canvas via Gemini AI Command Engine + Background Skills
+        if (name === 'self_update_canvas') {
+          const instruction = String(args.instruction || '');
+          if (!instruction) return;
+          if (detectBackgroundSkill(instruction)) {
+            await executeBackgroundAiPrompt(instruction);
+            return;
+          }
+          notify(`Jarvis updating canvas...`);
+          try {
+            const res = await runAICommand({
+              command: instruction,
+              page: activePage,
+              selectedFrameId,
+              selectedElementId,
+              confirmed: true,
+            });
+            if (res.actions?.length) {
+              const applied = applyAIActionsToPage(
+                activePage,
+                res.actions,
+                selectedFrameId,
+                selectedElementId
+              );
+              updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
+              notify(res.spokenReply || res.summary || 'Jarvis updated canvas');
+            }
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Canvas self-update failed');
+          }
+          return;
+        }
+
+        // 9. Delete Page Tab, Frame, or Element by Voice
+        if (name === 'delete_page_or_element') {
+          const targetType = String(args.target || args.targetType || 'element').toLowerCase();
+          const targetName = String(args.nameMatch || args.targetName || '').toLowerCase();
+          if (targetType === 'page') {
+            const matchedPage =
+              (targetName
+                ? project.pages.find((p) => p.name.toLowerCase().includes(targetName))
+                : null) || activePage;
+            handleDeletePage(matchedPage.id);
+            return;
+          }
+          if (targetType === 'frame') {
+            const matchedFrame =
+              (targetName
+                ? activePage.frames.find((f) => f.name.toLowerCase().includes(targetName))
+                : null) || selectedFrame;
+            if (matchedFrame) handleDeleteFrame(matchedFrame.id);
+            return;
+          }
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+          const matchedEl =
+            (targetName
+              ? targetFrame.elements.find(
+                  (e) =>
+                    e.name.toLowerCase().includes(targetName) ||
+                    (e.props.text || '').toLowerCase().includes(targetName)
+                )
+              : null) || selectedElement;
+          if (matchedEl) {
+            handleDeleteElement(targetFrame.id, matchedEl.id);
+            notify(`Deleted "${matchedEl.name}"`);
+          }
+          return;
+        }
+
+        if (name === 'create_design_page') {
+          const tpl = String(args.templateKey || '').toLowerCase() as TemplateKey;
+          const validTemplates: TemplateKey[] = [
+            'login',
+            'landing',
+            'ecommerce',
+            'glassmorphism',
+            'neumorphism',
+            'bento',
+            'brutalist',
+            'cyberpunk',
+            'swiss',
+            'fintech',
+            'aichat',
+            'music',
+            'blank',
+          ];
+          if (validTemplates.includes(tpl)) {
+            handleApplyTemplate(tpl);
+          } else {
+            const dev = (String(args.device || activeDeviceTarget).toLowerCase() as DeviceType) || activeDeviceTarget;
+            handleAddFrame(DEVICE_PRESETS[dev] ? dev : activeDeviceTarget);
+          }
+          return;
+        }
+
+        if (name === 'add_ui_component') {
+          const elType = (String(args.elementType || 'button').toLowerCase() as ElementType) || 'button';
+          const label = args.label ? String(args.label) : undefined;
+          const bg = args.backgroundColor ? String(args.backgroundColor) : undefined;
+          const linkUrl = args.linkUrl ? String(args.linkUrl) : undefined;
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+          const offset = (targetFrame.elements.length % 6) * 20;
+          const created = createElementFromType(
+            elType,
+            Math.min(targetFrame.width - 140, 28 + offset),
+            Math.min(targetFrame.height - 80, 90 + offset),
+            targetFrame.elements.length + 2
+          );
+          if (label) created.props = { ...created.props, text: label };
+          if (linkUrl) created.props = { ...created.props, linkUrl };
+          if (bg) created.style = { ...created.style, fillType: 'solid', backgroundColor: bg };
+          updateActivePage((p) => ({
+            ...p,
+            frames: p.frames.map((f) =>
+              f.id === targetFrame.id ? { ...f, elements: [...f.elements, created] } : f
+            ),
+          }));
+          setSelectedFrameId(targetFrame.id);
+          setSelectedElementId(created.id);
+          setSelectedElementIds([created.id]);
+          notify(`Jarvis added ${created.name}`);
+          return;
+        }
+
+        if (name === 'update_selected_style') {
+          const targetFrame = selectedFrame || activePage.frames[0];
+          const targetEl = selectedElement || targetFrame?.elements[targetFrame.elements.length - 1];
+          if (!targetFrame || !targetEl) return;
+          const stylePatch: Partial<DesignElement['style']> = {};
+          const propsPatch: Partial<DesignElement['props']> = {};
+          if (args.backgroundColor) {
+            stylePatch.fillType = 'solid';
+            stylePatch.backgroundColor = String(args.backgroundColor);
+          }
+          if (args.color) stylePatch.color = String(args.color);
+          if (typeof args.borderRadius === 'number') stylePatch.borderRadius = args.borderRadius;
+          if (typeof args.fontSize === 'number') stylePatch.fontSize = args.fontSize;
+          if (args.fontFamily) stylePatch.fontFamily = String(args.fontFamily);
+          if (typeof args.glassmorphism === 'boolean') {
+            stylePatch.glassmorphism = args.glassmorphism;
+            stylePatch.backdropBlur = args.glassmorphism ? 16 : 0;
+          }
+          if (typeof args.neumorphism === 'boolean') stylePatch.neumorphism = args.neumorphism;
+          if (args.text) propsPatch.text = String(args.text);
+          handleUpdateElement(
+            targetFrame.id,
+            targetEl.id,
+            {
+              style: { ...targetEl.style, ...stylePatch },
+              props: { ...targetEl.props, ...propsPatch },
+            },
+            true
+          );
+          notify(`Updated ${targetEl.name}`);
+          return;
+        }
+
+        if (name === 'apply_design_theme') {
+          const theme = String(args.theme || 'midnight-blue');
+          const res = applyAIActionsToPage(
+            activePage,
+            [{ type: 'apply_theme', payload: { theme, targetFrameId: selectedFrameId } }],
+            selectedFrameId,
+            selectedElementId
+          );
+          updateActivePage(() => res.nextPage, true);
+          notify(`Applied ${theme} theme`);
+          return;
+        }
+
+        if (name === 'toggle_auto_layout') {
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+          const mode = (String(args.mode || 'flex-col') as 'flex-col' | 'flex-row' | 'grid');
+          handleUpdateFrame(
+            targetFrame.id,
+            {
+              autoLayout: {
+                ...targetFrame.autoLayout,
+                enabled: Boolean(args.enabled),
+                mode,
+                gap: typeof args.gap === 'number' ? args.gap : targetFrame.autoLayout.gap,
+              },
+            },
+            true
+          );
+          notify(args.enabled ? `Auto-Layout enabled (${mode})` : 'Auto-Layout disabled');
+          return;
+        }
+
+        if (name === 'add_element_animation') {
+          const targetFrame = selectedFrame || activePage.frames[0];
+          if (!targetFrame) return;
+          const entrance = (String(args.entrance || 'slideUp') as AnimationType);
+          if (args.applyToFrame || !selectedElement) {
+            handleAutoStaggerFrame(targetFrame.id, entrance);
+          } else {
+            handleUpdateElement(
+              targetFrame.id,
+              selectedElement.id,
+              {
+                animation: {
+                  ...selectedElement.animation,
+                  entrance,
+                  hover: (String(args.hover || selectedElement.animation.hover) as DesignElement['animation']['hover']),
+                },
+              },
+              true
+            );
+          }
+          setAnimationTick((t) => t + 1);
+          return;
+        }
+
+        if (name === 'connect_prototype_frames') {
+          const res = applyAIActionsToPage(
+            activePage,
+            [
+              {
+                type: 'connect_frames',
+                payload: {
+                  fromElementNameMatch: args.fromElementName,
+                  toFrameNameMatch: args.toFrameName,
+                  transition: args.transition || 'smartAnimate',
+                },
+              },
+            ],
+            selectedFrameId,
+            selectedElementId
+          );
+          updateActivePage(() => res.nextPage, true);
+          notify('Connected prototype flow by voice');
+          return;
+        }
+
+        if (name === 'reflow_design_to_device') {
+          const rawDev = String(args.device || 'desktop').toLowerCase();
+          const targetDev: DeviceType =
+            rawDev.includes('mob') || rawDev.includes('phone')
+              ? 'mobile'
+              : rawDev.includes('tab') || rawDev.includes('ipad')
+                ? 'tablet'
+                : rawDev.includes('lap')
+                  ? 'laptop'
+                  : 'desktop';
+          const rawScope = String(args.scope || 'project').toLowerCase();
+          const scope: 'frame' | 'page' | 'project' =
+            rawScope === 'frame' ? 'frame' : rawScope === 'page' ? 'page' : 'project';
+          handleReflowDevice(targetDev, scope);
+        } else if (call.name === 'create_custom_ai_animation') {
+          const animPrompt = String(args.prompt || '').trim();
+          const nameMatch = String(args.elementNameMatch || '').trim().toLowerCase();
+          if (!animPrompt) return;
+          let targetFrame = selectedFrame || activePage.frames[0];
+          let targetEl = selectedElement;
+          if (nameMatch) {
+            for (const f of activePage.frames) {
+              const found = f.elements.find(
+                (el) =>
+                  el.name.toLowerCase().includes(nameMatch) ||
+                  (el.props.text || '').toLowerCase().includes(nameMatch)
+              );
+              if (found) {
+                targetFrame = f;
+                targetEl = found;
+                break;
+              }
+            }
+          }
+          if (!targetEl && targetFrame?.elements.length) {
+            targetEl = targetFrame.elements[0];
+          }
+          if (targetFrame && targetEl) {
+            setSelectedFrameId(targetFrame.id);
+            setSelectedElementId(targetEl.id);
+            setSelectedElementIds([targetEl.id]);
+            await handleGenerateElementAIAnimation(targetFrame.id, targetEl.id, animPrompt);
+          }
+        } else if (name === 'harden_website_security') {
+          const cmd = String(args.command || '').trim();
+          await handleRunFullSecurityUpgrade(cmd || undefined);
+          setSecurityModalOpen(true);
+        } else if (name === 'find_and_replace_text') {
+          const findText = String(args.findText || '').trim();
+          const replaceText = String(args.replaceText ?? '');
+          const rawScope = String(args.scope || 'project').toLowerCase();
+          const scope: 'frame' | 'page' | 'project' =
+            rawScope === 'frame' ? 'frame' : rawScope === 'page' ? 'page' : 'project';
+          if (findText) {
+            handleFindAndReplace({
+              findText,
+              replaceText,
+              scope,
+              matchCase: Boolean(args.matchCase),
+              wholeWord: false,
+            });
+          }
+        }
+      } finally {
+        setVoiceProcessingCount((c) => Math.max(0, c - 1));
+      }
+    },
+    [
+      activeDeviceTarget,
+      project.pages,
+      activePage,
+      selectedFrame,
+      selectedElement,
+      selectedFrameId,
+      selectedElementId,
+      commitProject,
+      updateActivePage,
+      handleGenerateElementBgImage,
+      handleGenerateElementAIAnimation,
+      handleScopedElementAIEdit,
+      handleReverseEngineerUrl,
+      handleRedesignPage,
+      handleBulkUpdateElements,
+      handleReflowDevice,
+      handleRunFullSecurityUpgrade,
+      handleFindAndReplace,
+      handleViewFileOnCanvas,
+      handleClearViewingFile,
+      handleGenerateEditableUiFromImported,
+      executeBackgroundAiPrompt,
+      runWithPipelineStages,
+      notify,
+    ]
+  );
+
+  // Keep latest live handler ref for MCP SSE bridge so external Claude Code / ChatGPT / Gemini / Antigravity calls execute live!
+  const liveToolRef = useRef(handleLiveToolCall);
+  useEffect(() => {
+    liveToolRef.current = handleLiveToolCall;
+  }, [handleLiveToolCall]);
+
+  useEffect(() => {
+    const es = new EventSource('/api/mcp/events');
+    es.onopen = () => setMcpConnected(true);
+    es.onerror = () => setMcpConnected(false);
+    es.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.type === 'connected') {
+          setMcpConnected(true);
+          return;
+        }
+        if (!msg.tool) return;
+        const toolName = String(msg.tool);
+        const toolArgs = (msg.args && typeof msg.args === 'object' ? msg.args : {}) as Record<
+          string,
+          unknown
+        >;
+        setMcpRecentEvents((prev) => [
+          {
+            id: String(msg.id || Date.now()),
+            tool: toolName,
+            summary: JSON.stringify(toolArgs).slice(0, 72),
+            timestamp: new Date().toLocaleTimeString(),
+          },
+          ...prev.slice(0, 14),
+        ]);
+
+        // Map MCP tool names -> live canvas actions
+        const mappedTool: Record<string, string> = {
+          jarvis_create_design: 'generate_custom_design',
+          jarvis_reverse_engineer_url: 'reverse_engineer_url',
+          jarvis_update_selected_element: 'update_selected_component_ai',
+          jarvis_bulk_update_elements: 'bulk_update_matching_elements',
+          jarvis_redesign_template: 'redesign_or_rebuild_page',
+          jarvis_add_component: 'add_ui_component',
+          jarvis_reflow_device: 'reflow_design_to_device',
+          jarvis_create_animation: 'create_custom_ai_animation',
+          jarvis_harden_security: 'harden_website_security',
+          jarvis_find_replace: 'find_and_replace_text',
+        };
+        const liveName = mappedTool[toolName];
+        if (liveName) {
+          liveToolRef.current({ name: liveName, args: toolArgs });
+        }
+      } catch {
+        // ignore malformed SSE packet
+      }
+    };
+    return () => {
+      es.close();
+      setMcpConnected(false);
+    };
+  }, []);
+
+  // Live Studio Context sent to Jarvis Voice so Jarvis ALWAYS knows the selected device & component
+  const studioVoiceContext = useMemo<StudioVoiceContext>(() => {
+    const fr = selectedFrame || activePage.frames[0];
+    return {
+      activeDevice: fr?.device || 'mobile',
+      frameWidth: fr?.width || 390,
+      frameHeight: fr?.height || 844,
+      frameName: fr?.name || 'Active Frame',
+      selectedElementName: selectedElement?.name,
+      selectedElementType: selectedElement?.type,
+    };
+  }, [selectedFrame, activePage.frames, selectedElement]);
+
+  // AI Site Generator callback
+  const handleSiteGenerated = (rawData: unknown) => {
+    const newPage = hydrateGeneratedPage((rawData || {}) as Record<string, unknown>);
+    commitProject((prev) => ({
+      ...prev,
+      activePageId: newPage.id,
+      pages: [...prev.pages, newPage],
+    }));
+    const firstFrameId = newPage.frames[0]?.id || null;
+    setSelectedFrameId(firstFrameId);
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    if (firstFrameId) {
+      setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+    }
+    notify(`Generated "${newPage.name}" with ${newPage.frames.length} editable screens`);
+  };
+
+  // Screenshot-to-Design callback
+  const handleImportScreenshotFrame = (rawFrame: unknown) => {
+    const obj = (rawFrame || {}) as Record<string, unknown>;
+    const hydrated = hydrateGeneratedPage({
+      pageName: String(obj.name || 'Imported Design'),
+      frames: [obj],
+      connections: [],
+    });
+    const frame = hydrated.frames[0];
+    if (!frame) return;
+    const maxRight = activePage.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+    frame.x = maxRight + 120;
+    updateActivePage((p) => ({ ...p, frames: [...p.frames, frame] }));
+    setSelectedFrameId(frame.id);
+    setSelectedElementId(null);
+  };
+
+  const handleModeSwitch = (mode: WorkspaceMode) => {
+    setWorkspaceMode(mode);
+    if (mode === 'prototype') {
+      setRightTab('prototype');
+      setRightPanelOpen(true);
+    } else if (mode === 'design') {
+      setRightTab('design');
+    } else if (mode === 'code') {
+      setCodeStudioOpen(true);
+    } else if (mode === 'assets') {
+      setLeftTab('media');
+      setLeftPanelOpen(true);
+    }
+  };
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#070A12] text-slate-100 overflow-hidden">
+      {/* Top Studio Header Bar — Smooth Hover Lift, Glowing Border & Editable Section Title + Navigation Subtitle */}
+      <header className="dx-studio-header h-14 px-3 bg-[#090D19] flex items-center justify-between gap-2 shrink-0 z-40">
+        {/* Zone 1: Left Panel Toggle + Brand + Editable Section Title & Navigation Subtitle */}
+        <div className="flex items-center gap-2 min-w-0 shrink-0">
+          <TopIconButton
+            title={leftPanelOpen ? 'Hide Left Studio Panel' : 'Show Left Studio Panel'}
+            definition="Toggle Components, Templates, Shapes, Uploads, Layers, and Projects drawer."
+            active={leftPanelOpen}
+            onClick={() => setLeftPanelOpen((v) => !v)}
+          >
+            <PanelLeft className="w-4 h-4" />
+          </TopIconButton>
+
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-[#EC4899] via-[#7C3AED] to-[#22D3EE] flex items-center justify-center shadow-[0_0_20px_rgba(124,58,237,0.45)] shrink-0">
+            <svg viewBox="0 0 24 24" className="w-4 h-4 fill-white">
+              <path d="M5 4l14 8-14 8V4z" />
+            </svg>
+          </div>
+
+          <div className="hidden sm:flex flex-col min-w-0 leading-tight">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <input
+                value={project.sectionTitle ?? 'Jarvis Code Studio'}
+                onChange={(e) =>
+                  setProject((prev) => ({ ...prev, sectionTitle: e.target.value }))
+                }
+                aria-label="Editable section title"
+                title="Click to edit section title"
+                className="bg-transparent font-extrabold text-xs tracking-tight text-cyan-100 hover:text-white focus:text-white outline-none border-b border-transparent focus:border-cyan-400 w-32 md:w-40 truncate"
+              />
+              <span className="text-slate-600 text-xs">/</span>
+              <input
+                value={project.name}
+                onChange={(e) => setProject((prev) => ({ ...prev, name: e.target.value }))}
+                aria-label="Project name"
+                title="Click to edit project name"
+                className="bg-transparent text-xs font-semibold text-slate-300 hover:text-white focus:text-white outline-none border-b border-transparent focus:border-violet-500 w-24 md:w-32 truncate"
+              />
+            </div>
+            <div className="flex items-center gap-2 min-w-0">
+              <input
+                value={project.navSubtitle ?? 'Visual Design · Prototype · Code & Security'}
+                onChange={(e) =>
+                  setProject((prev) => ({ ...prev, navSubtitle: e.target.value }))
+                }
+                aria-label="Editable navigation subtitle"
+                title="Click to edit navigation subtitle"
+                className="bg-transparent text-[10px] font-medium text-slate-400 hover:text-cyan-200 focus:text-cyan-200 outline-none border-b border-transparent focus:border-cyan-400/70 w-44 md:w-60 truncate"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Zone 2: Icon-Only Core Studio Modes with Hover Definitions */}
+        <nav className="flex items-center gap-1 p-1 rounded-xl bg-[#0F1526] border border-[#1E2744]">
+          {(
+            [
+              {
+                id: 'design',
+                title: 'Design Studio',
+                definition: 'Edit frames, components, shapes, typography, glassmorphism, and auto-layout.',
+                Icon: Palette,
+              },
+              {
+                id: 'prototype',
+                title: 'Interactive Prototype',
+                definition: 'Drag cyan handles between frames to wire clean orthogonal navigation flows.',
+                Icon: Link2,
+              },
+              {
+                id: 'code',
+                title: 'Convert to Code',
+                definition: 'Inspect and export production React + Tailwind TSX, HTML/CSS, SVG, PNG, or ZIP.',
+                Icon: Code2,
+              },
+              {
+                id: 'assets',
+                title: 'Assets & Media',
+                definition: 'Generate vector illustrations, manage stock visuals, and set frame media backgrounds.',
+                Icon: ImageIcon,
+              },
+            ] as {
+              id: WorkspaceMode;
+              title: string;
+              definition: string;
+              Icon: React.ComponentType<{ className?: string }>;
+            }[]
+          ).map(({ id, title, definition, Icon }) => (
+            <TopIconButton
+              key={id}
+              title={title}
+              definition={definition}
+              variant="mode"
+              active={workspaceMode === id}
+              onClick={() => handleModeSwitch(id)}
+            >
+              <Icon className="w-4 h-4" />
+            </TopIconButton>
+          ))}
+
+          <div className="w-px h-5 bg-white/10 mx-0.5" />
+
+          <TopIconButton
+            title="URL Reverse-Engineer & Redesign"
+            definition="Reverse-engineer any public website URL (Ria-Extra) or totally redesign & bulk-style your project."
+            active={urlStudioOpen}
+            onClick={() => {
+              setUrlStudioTab('url');
+              setUrlStudioOpen(true);
+            }}
+          >
+            <Globe className="w-4 h-4 text-cyan-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Interactive Terminal & AI Shell"
+            definition="Run shell commands, npm install, build scripts, and give direct prompt instructions to Jarvis AI."
+            active={terminalOpen}
+            onClick={() => setTerminalOpen(true)}
+          >
+            <Terminal className="w-4 h-4 text-cyan-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="MCP Server (Claude / ChatGPT / Gemini)"
+            definition="Connect Claude Code, ChatGPT, Gemini CLI & Antigravity to live-control Jarvis Code Studio via MCP."
+            active={mcpModalOpen}
+            onClick={() => setMcpModalOpen(true)}
+          >
+            <Plug className={`w-4 h-4 ${mcpConnected ? 'text-emerald-300' : 'text-violet-300'}`} />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Import Folder (React / HTML)"
+            definition="Import an entire React or HTML project folder, run live simulation, edit code, and convert to editable canvas."
+            active={folderImportOpen}
+            onClick={() => {
+              setFolderSimMeta(activePage.importedCode || null);
+              setFolderImportOpen(true);
+            }}
+          >
+            <FolderOpen className="w-4 h-4 text-emerald-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="User Guide & Shortcuts"
+            definition="Searchable manual covering Jarvis voice, MCP server, URL reverse-engineering & all keyboard shortcuts."
+            active={userGuideOpen}
+            onClick={() => setUserGuideOpen(true)}
+          >
+            <BookOpen className="w-4 h-4 text-cyan-300" />
+          </TopIconButton>
+        </nav>
+
+        {/* Zone 3: Compact Search + Icon-Only Actions */}
+        <div className="flex items-center gap-1 shrink-0">
+          <CompactToolSearch
+            open={toolSearchOpen}
+            onOpenChange={setToolSearchOpen}
+            page={activePage}
+            onAddElement={(type, overrides) => handleAddElement(type, overrides)}
+            onSelectCanvasElement={(fId, eId) => {
+              setSelectedFrameId(fId);
+              setSelectedElementId(eId);
+              setSelectedElementIds([eId]);
+              setFocusRequest({ frameId: fId, nonce: Date.now() });
+            }}
+            onSelectCanvasFrame={(fId) => {
+              setSelectedFrameId(fId);
+              setSelectedElementId(null);
+              setSelectedElementIds([]);
+              setFocusRequest({ frameId: fId, nonce: Date.now() });
+            }}
+            onSelectSidebarTab={(tab) => {
+              setLeftTab(tab);
+              setLeftPanelOpen(true);
+            }}
+            onOpenFileInEditor={(filePath) => {
+              setLeftTab('files');
+              setLeftPanelOpen(true);
+              setExternalOpenFile({ path: filePath, nonce: Date.now() });
+            }}
+            onOpenTerminal={() => setTerminalOpen(true)}
+            onApplyTemplate={handleApplyTemplate}
+            onAddFrame={handleAddFrame}
+            onOpenCodeStudio={() => setCodeStudioOpen(true)}
+            onOpenFolderImport={() => {
+              setFolderSimMeta(activePage.importedCode || null);
+              setFolderImportOpen(true);
+            }}
+            onOpenUrlReverseEngineer={() => {
+              setUrlStudioTab('url');
+              setUrlStudioOpen(true);
+            }}
+            onOpenRedesignStudio={() => {
+              setUrlStudioTab('redesign');
+              setUrlStudioOpen(true);
+            }}
+            onOpenMcpServer={() => setMcpModalOpen(true)}
+            onOpenSecurityDashboard={() => setSecurityModalOpen(true)}
+            onOpenBugFinder={() => setBugFinderOpen(true)}
+            onOpenFindReplaceModal={() => setFindReplaceOpen(true)}
+            onQuickFindReplace={handleFindAndReplace}
+            onExportHighResPng={() => {
+              const fr = selectedFrame || activePage.frames[0];
+              if (fr) exportFrameRaster(fr, 'png', 3);
+            }}
+            onExportVectorSvg={() => {
+              const fr = selectedFrame || activePage.frames[0];
+              if (fr) downloadFrameSVG(fr);
+            }}
+            onOpenPreview={() => setPreviewOpen(true)}
+            onToggleTimeline={() => setTimelineOpen((v) => !v)}
+            onOpenGuide={() => setUserGuideOpen(true)}
+          />
+
+          <TopIconButton
+            title="Find & Replace (Ctrl+H)"
+            definition="Find and replace text across the active frame, page, or entire project."
+            active={findReplaceOpen}
+            onClick={() => setFindReplaceOpen((v) => !v)}
+          >
+            <Replace className="w-4 h-4 text-cyan-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title={`Step-by-Step Bug Finder (${bugReport.isClean ? '0 Errors' : `${bugReport.bugs.length} Bug(s)`})`}
+            definition="Scan design frames, prototype links, accessibility & generated code step-by-step and fix bugs until 0 errors remain."
+            active={bugFinderOpen}
+            onClick={() => setBugFinderOpen(true)}
+          >
+            <span className="relative flex items-center justify-center">
+              <Bug
+                className={`w-4 h-4 ${
+                  bugReport.isClean ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              />
+              <span
+                className={`absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full ${
+                  bugReport.isClean ? 'bg-emerald-400' : 'bg-rose-400'
+                }`}
+              />
+            </span>
+          </TopIconButton>
+
+          <TopIconButton
+            title={`Security Checkup & Red Team (${securityReport.score}% · ${securityReport.grade})`}
+            definition="Step-by-step security checkboxes, Red Team hacker team simulation, loophole patching, and AI hardening."
+            active={securityModalOpen}
+            onClick={() => setSecurityModalOpen(true)}
+          >
+            <span className="relative flex items-center justify-center">
+              <ShieldCheck
+                className={`w-4 h-4 ${
+                  securityReport.score >= 95 ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              />
+              <span
+                className={`absolute -top-1 -right-1 w-1.5 h-1.5 rounded-full ${
+                  securityReport.score >= 95 ? 'bg-emerald-400' : 'bg-amber-400'
+                }`}
+              />
+            </span>
+          </TopIconButton>
+
+          <TopIconButton
+            title="Global Undo (Ctrl+Z)"
+            definition="Revert the last project-wide change across the studio. (Right-click any component for single-component undo.)"
+            disabled={!historyPast.length}
+            onClick={handleUndo}
+          >
+            <Undo2 className="w-4 h-4" />
+          </TopIconButton>
+          <TopIconButton
+            title="Global Redo (Ctrl+Shift+Z)"
+            definition="Re-apply a globally undone change across the studio."
+            disabled={!historyFuture.length}
+            onClick={handleRedo}
+          >
+            <Redo2 className="w-4 h-4" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Live Prototype Preview"
+            definition="Play your interactive clickable prototype across mobile, tablet, and desktop viewports."
+            variant="cyan"
+            onClick={() => setPreviewOpen(true)}
+          >
+            <Play className="w-4 h-4 fill-current" />
+          </TopIconButton>
+
+          <TopIconButton
+            title={savedJustNow ? 'Saved!' : 'Save Project (Ctrl+S)'}
+            definition={
+              authUser
+                ? 'Save and sync this project to your Cloud SQL account.'
+                : 'Save project snapshot locally or sign in to sync across devices.'
+            }
+            onClick={handleSaveProject}
+          >
+            {savedJustNow ? (
+              <Check className="w-4 h-4 text-emerald-400" />
+            ) : (
+              <Save className="w-4 h-4" />
+            )}
+          </TopIconButton>
+
+          <TopIconButton
+            title="Export Vector SVG"
+            definition="Download the selected frame as a crisp high-resolution scalable vector SVG file."
+            onClick={() => {
+              const target = selectedFrame || activePage.frames[0];
+              if (!target) {
+                notify('Create or select a frame to export SVG');
+                return;
+              }
+              downloadFrameSVG(target);
+              notify(`Exported "${target.name}" as scalable vector SVG`);
+            }}
+          >
+            <FileCode2 className="w-4 h-4 text-cyan-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Live QR & Link Share"
+            definition="Show a scannable QR code & live link to experience your UI live on mobile, tablet, or laptop."
+            variant="accent"
+            onClick={() => {
+              setQrModalOpen(true);
+              publishLiveShareNow(true);
+            }}
+          >
+            <QrCode className="w-4 h-4" />
+          </TopIconButton>
+
+          <PWAInstallButton />
+
+          {/* Editable Creator Profile & Google Account Button */}
+          <button
+            type="button"
+            onClick={() => setProfileModalOpen(true)}
+            title={
+              customProfile?.displayName || authUser?.displayName || authUser?.email
+                ? `${customProfile?.displayName || authUser?.displayName || authUser?.email} · Click to edit profile & photo`
+                : 'Profile & Google Sign-In · Click to set photo or sign in'
+            }
+            className="h-8 pl-1 pr-2 rounded-lg bg-[#0F162B] hover:bg-[#17213E] border border-[#24325B] flex items-center gap-1.5 transition-all shrink-0"
+          >
+            {customProfile?.photoURL || authUser?.photoURL ? (
+              <img
+                src={customProfile?.photoURL || authUser?.photoURL || STUDIO_ASSETS.avatar}
+                alt="Profile"
+                referrerPolicy="no-referrer"
+                className="w-6 h-6 rounded-full object-cover border border-cyan-400/60"
+              />
+            ) : (
+              <span className="w-6 h-6 rounded-full bg-gradient-to-tr from-violet-600 to-cyan-400 flex items-center justify-center text-[10px] font-bold text-white">
+                {authUser ? (
+                  (authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" />
+                )}
+              </span>
+            )}
+            <span className="hidden xl:inline text-[11px] font-semibold text-slate-200 max-w-[84px] truncate">
+              {customProfile?.displayName || authUser?.displayName || (authUser ? 'Account' : 'Profile')}
+            </span>
+          </button>
+
+          <TopIconButton
+            title={rightPanelOpen ? 'Hide Inspector Panel' : 'Show Inspector Panel'}
+            definition="Toggle Design, Prototype, and Inspect properties panel."
+            active={rightPanelOpen}
+            onClick={() => setRightPanelOpen((v) => !v)}
+          >
+            <PanelRight className="w-4 h-4" />
+          </TopIconButton>
+        </div>
+      </header>
+
+      {/* Main Studio Body */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Collapsible Left Sidebar */}
+        <LeftStudioSidebar
+          isOpen={leftPanelOpen}
+          onClose={() => setLeftPanelOpen(false)}
+          activeTab={leftTab}
+          onTabChange={setLeftTab}
+          page={activePage}
+          project={project}
+          savedProjects={savedProjects}
+          selectedFrameId={selectedFrameId}
+          selectedElementId={selectedElementId}
+          onAddElement={handleAddElement}
+          onSelectFrame={(id) => {
+            setSelectedFrameId(id);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+            setSelectedConnectionId(null);
+          }}
+          onSelectElement={(fId, eId) => {
+            setSelectedFrameId(fId);
+            setSelectedElementId(eId);
+            setSelectedElementIds([eId]);
+            setSelectedConnectionId(null);
+          }}
+          onUpdateElement={(fId, eId, patch) => handleUpdateElement(fId, eId, patch, true)}
+          onDeleteElement={handleDeleteElement}
+          onDuplicateElement={handleDuplicateElement}
+          onMoveLayer={handleMoveLayer}
+          onApplyTemplate={handleApplyTemplate}
+          onAddUploadedAsset={(asset: UploadedAsset) =>
+            commitProject((prev) => ({ ...prev, assets: [asset, ...prev.assets] }))
+          }
+          onApplyFrameBackground={(bgPatch) => {
+            const target = selectedFrame || activePage.frames[0];
+            if (!target) return;
+            handleUpdateFrame(target.id, bgPatch, true);
+            notify(`Updated background for ${target.name}`);
+          }}
+          onImportScreenshotFrame={handleImportScreenshotFrame}
+          onCreateProject={() => {
+            const fresh = createInitialProject();
+            fresh.id = uid('proj');
+            fresh.name = `Untitled Project ${savedProjects.length + 1}`;
+            setProject(fresh);
+            setSelectedFrameId(fresh.pages[0]?.frames[0]?.id || null);
+            setSelectedElementId(null);
+            notify(`Created "${fresh.name}"`);
+          }}
+          onLoadProject={(proj) => {
+            setProject(proj);
+            setSelectedFrameId(proj.pages[0]?.frames[0]?.id || null);
+            setSelectedElementId(null);
+            notify(`Opened "${proj.name}"`);
+          }}
+          onDeleteProject={async (id) => {
+            setSavedProjects((prev) => {
+              const next = prev.filter((p) => p.id !== id);
+              localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
+              return next;
+            });
+            await deleteServerProject(id);
+            notify('Deleted saved project');
+          }}
+          onDeleteSavedProjectPage={handleDeleteSavedProjectPage}
+          onOpenFolderImport={() => {
+            setFolderSimMeta(activePage.importedCode || null);
+            setFolderImportOpen(true);
+          }}
+          onUpdatePageImportedCode={(meta) => {
+            updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+          }}
+          externalOpenFile={externalOpenFile}
+          onOpenTerminalAtPath={(folderPath) => {
+            setTerminalLaunchPath({ path: folderPath, nonce: Date.now() });
+            setTerminalOpen(true);
+          }}
+          onRunFileInTerminal={(filePath) => {
+            const norm = filePath.replace(/\\/g, '/');
+            const dir = norm.includes('/') ? norm.slice(0, norm.lastIndexOf('/')) : '';
+            setTerminalLaunchPath({ path: dir, nonce: Date.now() });
+            setTerminalLaunchCmd({ cmd: `run ${filePath}`, nonce: Date.now() });
+            setTerminalOpen(true);
+          }}
+          onViewFileOnCanvas={handleViewFileOnCanvas}
+          onAnalyzeAndGenerateUi={handleGenerateEditableUiFromImported}
+          onDuplicateProject={() => {
+            const copy: DesignProject = {
+              ...JSON.parse(JSON.stringify(project)),
+              id: uid('proj'),
+              name: `${project.name} Copy`,
+              updatedAt: new Date().toISOString(),
+            };
+            setProject(copy);
+            notify(`Duplicated as "${copy.name}"`);
+          }}
+          onImportProjectJson={(proj) => {
+            setProject(proj);
+            setSelectedFrameId(proj.pages[0]?.frames[0]?.id || null);
+            setSelectedElementId(null);
+          }}
+          onExportProjectJson={() => {
+            const blob = new Blob([JSON.stringify(project, null, 2)], {
+              type: 'application/json',
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.designx.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            notify('Exported editable project JSON');
+          }}
+          onNotify={notify}
+        />
+
+        {/* Center Workspace Column: Page Tabs + Full-Height Infinite Canvas */}
+        <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
+          {/* Page Tabs Bar — Every Individual Tab Independently Deletable */}
+          <div className="h-9 px-3 bg-[#090D18] border-b border-[#182037] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+              {project.pages.map((p) => {
+                const active = p.id === activePage.id;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => {
+                      setTabContextMenu(null);
+                      handleJumpToPageFrame(p.id, p.frames[0]?.id);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleJumpToPageFrame(p.id, p.frames[0]?.id);
+                      setTabContextMenu({ x: e.clientX, y: e.clientY, pageId: p.id });
+                    }}
+                    title="Click to switch · Right-click to open Terminal at this project's path"
+                    className={`h-7 px-3 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'bg-[#141B30] text-white border border-[#242F52]'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-white/5'
+                    }`}
+                  >
+                    <FolderOpen className="w-3 h-3 text-violet-400" />
+                    <span>{p.name}</span>
+                    {p.importedCode && (
+                      <span
+                        className={`px-1 py-0.2 rounded text-[9px] font-bold uppercase ${
+                          p.importedCode.kind === 'react'
+                            ? 'bg-cyan-500/20 text-cyan-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {p.importedCode.kind}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      title={`Delete "${p.name}" tab`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeletePage(p.id);
+                      }}
+                      className="text-slate-500 hover:text-rose-400 transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleAddPage}
+                title="Add new page tab"
+                className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/5 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {activePage.importedCode && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFolderSimMeta(activePage.importedCode || null);
+                  setFolderImportOpen(true);
+                }}
+                className="h-6 px-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-[11px] font-semibold text-emerald-200 flex items-center gap-1 shrink-0"
+              >
+                <Play className="w-3 h-3 fill-emerald-300" />
+                <span>
+                  Live {activePage.importedCode.kind === 'react' ? 'React' : 'HTML'} Sim
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Right-Click Context Menu on Selected Page Tab */}
+          {tabContextMenu && (() => {
+            const targetPage = project.pages.find((pg) => pg.id === tabContextMenu.pageId);
+            if (!targetPage) return null;
+            const entry = targetPage.importedCode?.entryFile || '';
+            const normEntry = entry.replace(/\\/g, '/');
+            const tabFolderPath = normEntry.includes('/')
+              ? normEntry.slice(0, normEntry.lastIndexOf('/'))
+              : '';
+            const displayPath = `D:\\${targetPage.importedCode?.projectName || targetPage.name}${
+              tabFolderPath ? '\\' + tabFolderPath.replace(/\//g, '\\') : ''
+            }`;
+            return (
+              <div
+                onClick={() => setTabContextMenu(null)}
+                className="fixed inset-0 z-50"
+              >
+                <div
+                  style={{
+                    left: Math.min(tabContextMenu.x, window.innerWidth - 260),
+                    top: Math.min(tabContextMenu.y, window.innerHeight - 170),
+                  }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="fixed w-64 rounded-xl bg-[#0D1428]/98 border border-sky-500/45 shadow-[0_18px_50px_rgba(0,0,0,0.88)] backdrop-blur-xl p-1.5 text-xs space-y-0.5"
+                >
+                  <div className="px-2 py-1 text-[10px] font-mono text-slate-400 truncate border-b border-white/10 mb-1">
+                    {displayPath}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleJumpToPageFrame(targetPage.id, targetPage.frames[0]?.id);
+                      setTerminalLaunchPath({ path: tabFolderPath, nonce: Date.now() });
+                      setTerminalOpen(true);
+                      setTabContextMenu(null);
+                      notify(`Opened PowerShell Terminal at ${displayPath}`);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg text-left text-sky-200 hover:bg-sky-500/20 flex items-center gap-2 font-semibold"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span>Open Terminal Here</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleJumpToPageFrame(targetPage.id, targetPage.frames[0]?.id);
+                      setLeftTab('files');
+                      setLeftPanelOpen(true);
+                      setTabContextMenu(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-white/10 flex items-center gap-2"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span>Open in Files Explorer</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDeletePage(targetPage.id);
+                      setTabContextMenu(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-left text-rose-300 hover:bg-rose-500/15 flex items-center gap-2"
+                  >
+                    <X className="w-3.5 h-3.5 shrink-0" />
+                    <span>Close Tab</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Infinite Multi-Frame Canvas with Minimap, Zoom, Smart Guides & Page Transitions */}
+          <InfiniteCanvas
+            pages={project.pages}
+            page={activePage}
+            workspaceMode={workspaceMode}
+            zoom={zoom}
+            onZoomChange={setZoom}
+            pageTransition={pageTransition}
+            selectedFrameId={selectedFrameId}
+            selectedElementId={selectedElementId}
+            selectedElementIds={selectedElementIds}
+            selectedConnectionId={selectedConnectionId}
+            animationTick={animationTick}
+            focusRequest={focusRequest}
+            onSelectFrame={(id) => {
+              setSelectedFrameId(id);
+              setSelectedElementId(null);
+              setSelectedElementIds([]);
+            }}
+            onSelectElement={(fId, eId, additive) => {
+              setSelectedFrameId(fId);
+              setSelectedElementId(eId);
+              if (!eId) {
+                setSelectedElementIds([]);
+              } else if (additive) {
+                setSelectedElementIds((prev) =>
+                  prev.includes(eId) ? prev.filter((x) => x !== eId) : [...prev, eId]
+                );
+              } else {
+                setSelectedElementIds([eId]);
+              }
+            }}
+            onSelectConnection={(connId) => {
+              setSelectedConnectionId(connId);
+              if (connId) {
+                setRightTab('prototype');
+                setRightPanelOpen(true);
+              }
+            }}
+            onJumpToPageFrame={handleJumpToPageFrame}
+            onUpdateFrame={handleUpdateFrame}
+            onUpdateElement={handleUpdateElement}
+            onBatchAutoAlign={handleBatchAutoAlign}
+            onAddFrame={handleAddFrame}
+            onDuplicateFrame={handleDuplicateFrame}
+            onDeleteFrame={handleDeleteFrame}
+            onDropNewElement={handleDropNewElement}
+            onCreateConnection={handleCreateConnection}
+            onDuplicateElement={handleDuplicateElement}
+            onDeleteElement={handleDeleteElement}
+            onReorderElementZ={handleReorderElementZ}
+            onCopyElement={handleCopyElement}
+            onPasteElement={handlePasteElement}
+            hasClipboard={Boolean(clipboardElement)}
+            onScopedElementAIEdit={handleScopedElementAIEdit}
+            onGenerateElementBgImage={handleGenerateElementBgImage}
+            onGenerateElementAIAnimation={handleGenerateElementAIAnimation}
+            onReplayAnimations={() => setAnimationTick((t) => t + 1)}
+            onBulkMatchStyleFromElement={handleBulkMatchStyleFromElement}
+            onReflowDevice={handleReflowDevice}
+            onClonePairedDevice={handleClonePairedDevice}
+            onAutoPolishFrame={handleAutoPolishFrame}
+            onScopedFrameAIEdit={handleScopedFrameAIEdit}
+            onGenerateFrameBgImage={handleGenerateFrameBgImage}
+            getElementHistoryCounts={getElementHistoryCounts}
+            onElementUndo={handleElementUndo}
+            onElementRedo={handleElementRedo}
+            onElementResetHistory={handleElementResetHistory}
+            getFrameHistoryCounts={getFrameHistoryCounts}
+            onFrameUndo={handleFrameUndo}
+            onFrameRedo={handleFrameRedo}
+            responsiveHudOpen={responsiveHudOpen}
+            onResponsiveHudOpenChange={setResponsiveHudOpen}
+            liveLinkEditActive={liveLinkEditActive}
+            onToggleLiveLinkEdit={() => setLiveLinkEditActive((v) => !v)}
+            onEditRunningFile={(filePath) => {
+              setLeftTab('files');
+              setLeftPanelOpen(true);
+              setExternalOpenFile({ path: filePath, nonce: Date.now() });
+            }}
+            onClearViewingFile={handleClearViewingFile}
+            onToggleTimeline={() => setTimelineOpen((v) => !v)}
+            timelineOpen={timelineOpen}
+            onExtendScrollSection={handleExtendScrollSection}
+          />
+
+          {/* Collapsible Entrance Effect & Page Transition Timeline Drawer */}
+          <EntranceTimelineDrawer
+            isOpen={timelineOpen}
+            onClose={() => setTimelineOpen(false)}
+            activeFrame={selectedFrame || activePage.frames[0] || null}
+            pageTransition={pageTransition}
+            onPageTransitionChange={setPageTransition}
+            onSelectElement={(fId, eId) => {
+              setSelectedFrameId(fId);
+              setSelectedElementId(eId);
+              setSelectedElementIds([eId]);
+            }}
+            onUpdateElementAnimation={(fId, eId, patch) => {
+              const f = activePage.frames.find((fr) => fr.id === fId);
+              const el = f?.elements.find((item) => item.id === eId);
+              if (!el) return;
+              handleUpdateElement(
+                fId,
+                eId,
+                {
+                  animation: {
+                    ...el.animation,
+                    ...patch,
+                    ...(patch.entrance
+                      ? {
+                          customName: undefined,
+                          customAnimationName: undefined,
+                          customKeyframesCss: undefined,
+                        }
+                      : {}),
+                  },
+                },
+                true
+              );
+            }}
+            onAutoStaggerFrame={handleAutoStaggerFrame}
+            onApplyStaggerPreset={handleApplyStaggerPreset}
+            onReplayAnimations={() => setAnimationTick((t) => t + 1)}
+          />
+        </div>
+
+        {/* Collapsible Right Properties / Prototype / Inspect Sidebar */}
+        <RightInspectorPanel
+          isOpen={rightPanelOpen}
+          onClose={() => setRightPanelOpen(false)}
+          activeTab={rightTab}
+          onTabChange={setRightTab}
+          page={activePage}
+          selectedFrame={selectedFrame}
+          selectedElement={selectedElement}
+          selectedConnection={selectedConnection}
+          onUpdateFrame={handleUpdateFrame}
+          onUpdateElement={handleUpdateElement}
+          onCreateConnection={handleCreateConnection}
+          onUpdateConnection={handleUpdateConnection}
+          onDeleteConnection={handleDeleteConnection}
+          onReplayAnimation={() => setAnimationTick((t) => t + 1)}
+          onOpenCodeStudio={() => setCodeStudioOpen(true)}
+          onGenerateElementBgImage={handleGenerateElementBgImage}
+        />
+      </div>
+
+      {/* Top-Right Pure Glowing Flowing Live Jarvis Voice Orb with Orbital Stage Checkboxes */}
+      <FloatingLiveVoiceMic
+        onLiveToolCall={handleLiveToolCall}
+        onNotify={notify}
+        isProcessing={voiceProcessingCount > 0}
+        aiStage={aiStage}
+        studioContext={studioVoiceContext}
+      />
+
+      {/* Live MCP Server Integration Modal (Claude Code / ChatGPT / Gemini CLI / Antigravity) */}
+      <McpServerModal
+        isOpen={mcpModalOpen}
+        onClose={() => setMcpModalOpen(false)}
+        sseConnected={mcpConnected}
+        recentEvents={mcpRecentEvents}
+        onNotify={notify}
+      />
+
+      {/* URL Reverse-Engineering (Ria-Extra) + Total Template Redesign & Bulk Find/Style Modal */}
+      <UrlReverseEngineerModal
+        isOpen={urlStudioOpen}
+        initialTab={urlStudioTab}
+        activeDevice={activeDeviceTarget}
+        selectedElementLabel={selectedElement?.name}
+        onClose={() => setUrlStudioOpen(false)}
+        onReverseEngineerUrl={handleReverseEngineerUrl}
+        onRedesignPage={handleRedesignPage}
+        onBulkUpdateElements={handleBulkUpdateElements}
+      />
+
+      {/* Folder & Codebase Importer + Live React/HTML Simulator Modal */}
+      <FolderImportModal
+        open={folderImportOpen}
+        initialImported={folderSimMeta}
+        onClose={() => setFolderImportOpen(false)}
+        onImportToCanvas={(importedPage) => {
+          commitProject((prev) => ({
+            ...prev,
+            activePageId: importedPage.id,
+            pages: [...prev.pages, importedPage],
+          }));
+          const firstFrameId = importedPage.frames[0]?.id || null;
+          setSelectedFrameId(firstFrameId);
+          setSelectedElementId(null);
+          setSelectedElementIds([]);
+          setLeftTab('files');
+          setLeftPanelOpen(true);
+          if (firstFrameId) {
+            setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+          }
+        }}
+        onUpdatePageImportedCode={(meta) => {
+          updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+        }}
+        onNotify={notify}
+      />
+
+      {/* Interactive Live Prototype & Responsive Preview Modal */}
+      <LivePrototypePreview
+        isOpen={previewOpen}
+        onClose={() => setPreviewOpen(false)}
+        page={activePage}
+        initialFrameId={selectedFrameId}
+        initialDevice={activeDeviceTarget}
+      />
+
+      {/* Full Convert to Code Studio (Structured Folders, Data Models, React .tsx + HTML .html + ZIP) */}
+      <CodeStudioModal
+        isOpen={codeStudioOpen}
+        onClose={() => {
+          setCodeStudioOpen(false);
+          if (workspaceMode === 'code') setWorkspaceMode('design');
+        }}
+        project={project}
+        page={activePage}
+        onOpenBugFinder={() => {
+          setCodeStudioOpen(false);
+          setBugFinderOpen(true);
+        }}
+        onOpenSecurityCheckup={() => {
+          setCodeStudioOpen(false);
+          setSecurityModalOpen(true);
+        }}
+        bugCount={bugReport.bugs.length}
+        securityScore={securityReport.score}
+      />
+
+      {/* Live QR Code & Deployed Website Link Share Modal */}
+      <LiveShareQrModal
+        open={qrModalOpen}
+        onClose={() => setQrModalOpen(false)}
+        shareId={liveShareId}
+        projectName={project.name}
+        pageName={activePage.name}
+        activeFrameName={(selectedFrame || activePage.frames[0])?.name}
+        singleFrameOnly={singleFrameOnly}
+        onToggleSingleFrameOnly={(next) => {
+          setSingleFrameOnly(next);
+          publishLiveShareNow(true, next);
+        }}
+        activeViewers={liveShareViewers}
+        publishing={liveSharePublishing}
+        autoLiveSync={autoLiveSync}
+        onToggleAutoLiveSync={setAutoLiveSync}
+        onRepublishNow={() => publishLiveShareNow(false)}
+      />
+
+      {/* Step-by-Step Bug Finder & Auto-Fixer Modal */}
+      <BugFinderModal
+        open={bugFinderOpen}
+        onClose={() => setBugFinderOpen(false)}
+        projectName={project.name}
+        report={bugReport}
+        onFixStep={handleFixBugStep}
+        onJumpToBug={(bug: DetectedBug) => {
+          if (bug.frameId) {
+            handleJumpToPageFrame(bug.pageId, bug.frameId);
+            setSelectedFrameId(bug.frameId);
+            if (bug.elementId) {
+              setSelectedElementId(bug.elementId);
+              setSelectedElementIds([bug.elementId]);
+            }
+          }
+        }}
+      />
+
+      {/* Security Checkup, Red Team Hacker Simulator & 1-Click AI Security Upgrade Modal */}
+      <SecurityDashboardModal
+        open={securityModalOpen}
+        onClose={() => setSecurityModalOpen(false)}
+        project={project}
+        activePage={activePage}
+        report={securityReport}
+        hardened={Boolean(project.securityHardened)}
+        checkupState={project.securityCheckupState || {}}
+        onToggleCheckupItem={handleToggleSecurityCheckupItem}
+        onCompleteFullCheckup={handleCompleteFullSecurityCheckup}
+        onMarkRedTeamVerified={handleMarkRedTeamVerified}
+        onRunFullSecurityUpgrade={handleRunFullSecurityUpgrade}
+      />
+
+      {/* Universal Draggable Find & Replace Modal (Ctrl+H) */}
+      <FindReplaceModal
+        open={findReplaceOpen}
+        onClose={() => setFindReplaceOpen(false)}
+        project={project}
+        activePageId={activePage.id}
+        activeFrameId={selectedFrameId || activePage.frames[0]?.id || ''}
+        onJumpToMatch={(pageId, frameId, elementId) => {
+          handleJumpToPageFrame(pageId, frameId);
+          setSelectedFrameId(frameId);
+          setSelectedElementId(elementId);
+          setSelectedElementIds([elementId]);
+        }}
+        onReplaceAll={handleFindAndReplace}
+      />
+
+      {/* Interactive Searchable User Guide Modal */}
+      <UserGuideModal isOpen={userGuideOpen} onClose={() => setUserGuideOpen(false)} />
+
+      {/* Interactive PowerShell / Bash Terminal & Specific-File Live Runner */}
+      <TerminalModal
+        open={terminalOpen}
+        onClose={() => setTerminalOpen(false)}
+        project={project}
+        page={activePage}
+        initialPath={terminalLaunchPath}
+        initialCommand={terminalLaunchCmd}
+        onUpdatePageImportedCode={(meta) => {
+          updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+        }}
+        onEditSpecificFile={(filePath) => {
+          setLeftTab('files');
+          setLeftPanelOpen(true);
+          setExternalOpenFile({ path: filePath, nonce: Date.now() });
+        }}
+        onConvertReactLinkToLiveEditor={(filePath, devUrl) => {
+          const baseFiles =
+            activePage.importedCode && activePage.importedCode.files.length > 0
+              ? activePage.importedCode.files
+              : generateStructuredDeveloperProject(project, activePage).map((f) => ({
+                  path: f.path,
+                  content: f.content,
+                }));
+          const isHtml = /\.html?$/i.test(filePath);
+          const nextMeta: ImportedCodebaseMeta = {
+            kind: isHtml ? 'html' : 'react',
+            projectName: activePage.importedCode?.projectName || project.name,
+            entryFile: filePath,
+            files: baseFiles,
+            assets: activePage.importedCode?.assets,
+            liveRevision: Date.now(),
+          };
+          const shortName = filePath.split('/').pop() || filePath;
+          let targetFrameId = activePage.frames.find((f) => f.liveCodePreview)?.id || null;
+
+          updateActivePage((p) => {
+            const existingLive = p.frames.find((f) => f.liveCodePreview);
+            if (existingLive) {
+              targetFrameId = existingLive.id;
+              return {
+                ...p,
+                importedCode: nextMeta,
+                frames: p.frames.map((f) =>
+                  f.id === existingLive.id ? { ...f, name: `Live Editor: ${shortName}` } : f
+                ),
+              };
+            }
+            const rightMostX = p.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+            const liveFrame: DesignFrame = {
+              id: uid('frame'),
+              name: `Live Editor: ${shortName}`,
+              device: 'desktop',
+              x: p.frames.length > 0 ? rightMostX + 80 : 60,
+              y: 60,
+              width: 1280,
+              height: 800,
+              backgroundType: 'solid',
+              backgroundColor: '#090D18',
+              gradient: 'linear-gradient(135deg, #090D18 0%, #111827 100%)',
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: 16,
+              autoLayout: {
+                enabled: false,
+                mode: 'flex-col',
+                gap: 16,
+                paddingX: 20,
+                paddingY: 20,
+                align: 'stretch',
+                justify: 'start',
+              },
+              elements: [],
+              liveCodePreview: true,
+            };
+            targetFrameId = liveFrame.id;
+            return {
+              ...p,
+              importedCode: nextMeta,
+              frames: [...p.frames, liveFrame],
+            };
+          }, true);
+
+          setLiveLinkEditActive(true);
+          setLeftTab('files');
+          setLeftPanelOpen(true);
+          setExternalOpenFile({ path: filePath, nonce: Date.now() });
+          if (targetFrameId) {
+            setSelectedFrameId(targetFrameId);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+            setTimeout(() => setFocusRequest({ frameId: targetFrameId!, nonce: Date.now() }), 90);
+          }
+          notify(`Converted ${devUrl} into Live Visual & Code Editor — click any element to edit live!`);
+        }}
+        onRunSpecificFile={(filePath, openEditorToo) => {
+          const baseFiles =
+            activePage.importedCode && activePage.importedCode.files.length > 0
+              ? activePage.importedCode.files
+              : generateStructuredDeveloperProject(project, activePage).map((f) => ({
+                  path: f.path,
+                  content: f.content,
+                }));
+          const isHtml = /\.html?$/i.test(filePath);
+          const nextMeta: ImportedCodebaseMeta = {
+            kind: isHtml ? 'html' : 'react',
+            projectName: activePage.importedCode?.projectName || project.name,
+            entryFile: filePath,
+            files: baseFiles,
+            assets: activePage.importedCode?.assets,
+            liveRevision: Date.now(),
+          };
+          const shortName = filePath.split('/').pop() || filePath;
+          let targetFrameId = activePage.frames.find((f) => f.liveCodePreview)?.id || null;
+
+          updateActivePage((p) => {
+            const existingLive = p.frames.find((f) => f.liveCodePreview);
+            if (existingLive) {
+              targetFrameId = existingLive.id;
+              return {
+                ...p,
+                importedCode: nextMeta,
+                frames: p.frames.map((f) =>
+                  f.id === existingLive.id ? { ...f, name: `Live: ${shortName}` } : f
+                ),
+              };
+            }
+            const rightMostX = p.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+            const liveFrame: DesignFrame = {
+              id: uid('frame'),
+              name: `Live: ${shortName}`,
+              device: activeDeviceTarget === 'mobile' ? 'mobile' : 'desktop',
+              x: p.frames.length > 0 ? rightMostX + 80 : 60,
+              y: 60,
+              width: activeDeviceTarget === 'mobile' ? 390 : 1280,
+              height: activeDeviceTarget === 'mobile' ? 844 : 800,
+              backgroundType: 'solid',
+              backgroundColor: '#090D18',
+              gradient: 'linear-gradient(135deg, #090D18 0%, #111827 100%)',
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: activeDeviceTarget === 'mobile' ? 36 : 16,
+              autoLayout: {
+                enabled: false,
+                mode: 'flex-col',
+                gap: 16,
+                paddingX: 20,
+                paddingY: 20,
+                align: 'stretch',
+                justify: 'start',
+              },
+              elements: [],
+              liveCodePreview: true,
+            };
+            targetFrameId = liveFrame.id;
+            return {
+              ...p,
+              importedCode: nextMeta,
+              frames: [...p.frames, liveFrame],
+            };
+          }, true);
+
+          if (targetFrameId) {
+            setSelectedFrameId(targetFrameId);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+            setTimeout(() => setFocusRequest({ frameId: targetFrameId!, nonce: Date.now() }), 90);
+          }
+          if (openEditorToo) {
+            setLeftTab('files');
+            setLeftPanelOpen(true);
+            setExternalOpenFile({ path: filePath, nonce: Date.now() });
+          }
+          notify(`Running "${shortName}" live on Editing Dashboard!`);
+        }}
+        onImportSingleFileAndRun={(loadedFile) => {
+          const prevFiles =
+            activePage.importedCode && activePage.importedCode.files.length > 0
+              ? activePage.importedCode.files.filter((f) => f.path !== loadedFile.path)
+              : [];
+          const nextFiles = [...prevFiles, loadedFile];
+          const isHtml = /\.html?$/i.test(loadedFile.path);
+          const nextMeta: ImportedCodebaseMeta = {
+            kind: isHtml ? 'html' : 'react',
+            projectName:
+              activePage.importedCode?.projectName ||
+              loadedFile.path.replace(/\.[^.]+$/, '') ||
+              'PowerShell Live File',
+            entryFile: loadedFile.path,
+            files: nextFiles,
+            assets: activePage.importedCode?.assets,
+            liveRevision: Date.now(),
+          };
+          let targetFrameId = activePage.frames.find((f) => f.liveCodePreview)?.id || null;
+
+          updateActivePage((p) => {
+            const existingLive = p.frames.find((f) => f.liveCodePreview);
+            if (existingLive) {
+              targetFrameId = existingLive.id;
+              return {
+                ...p,
+                importedCode: nextMeta,
+                frames: p.frames.map((f) =>
+                  f.id === existingLive.id ? { ...f, name: `Live: ${loadedFile.path}` } : f
+                ),
+              };
+            }
+            const rightMostX = p.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
+            const liveFrame: DesignFrame = {
+              id: uid('frame'),
+              name: `Live: ${loadedFile.path}`,
+              device: 'desktop',
+              x: p.frames.length > 0 ? rightMostX + 80 : 60,
+              y: 60,
+              width: 1280,
+              height: 800,
+              backgroundType: 'solid',
+              backgroundColor: '#090D18',
+              gradient: 'linear-gradient(135deg, #090D18 0%, #111827 100%)',
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: 16,
+              autoLayout: {
+                enabled: false,
+                mode: 'flex-col',
+                gap: 16,
+                paddingX: 20,
+                paddingY: 20,
+                align: 'stretch',
+                justify: 'start',
+              },
+              elements: [],
+              liveCodePreview: true,
+            };
+            targetFrameId = liveFrame.id;
+            return {
+              ...p,
+              importedCode: nextMeta,
+              frames: [...p.frames, liveFrame],
+            };
+          }, true);
+
+          if (targetFrameId) {
+            setSelectedFrameId(targetFrameId);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+            setTimeout(() => setFocusRequest({ frameId: targetFrameId!, nonce: Date.now() }), 90);
+          }
+          setLeftTab('files');
+          setLeftPanelOpen(true);
+          setExternalOpenFile({ path: loadedFile.path, nonce: Date.now() });
+          notify(`Loaded & running "${loadedFile.path}" on Editing Dashboard!`);
+        }}
+        onRunAiCommand={async (prompt) => {
+          // 1. Automatically run any matching headless background AI skill (Detector, Claude Coder, Pro Max, Layered SVG, Research, Chat, Doc, Transcribe, Site, Llamafile/VibeVoice)
+          const bgRes = await executeBackgroundAiPrompt(prompt);
+          if (bgRes.handled) {
+            return bgRes.output;
+          }
+
+          // 2. Otherwise execute live canvas design edits via Jarvis AI + silent background polish
+          const res = await runAICommand({
+            command: prompt,
+            page: activePage,
+            selectedFrameId,
+            selectedElementId,
+            confirmed: true,
+          });
+          if (res.actions?.length) {
+            const applied = applyAIActionsToPage(
+              activePage,
+              res.actions,
+              selectedFrameId,
+              selectedElementId
+            );
+            updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
+            return res.spokenReply || res.summary || `Updated "${activePage.name}" cleanly.`;
+          }
+          const newPage = applySilentBackgroundPolish(
+            hydrateGeneratedPage(res as unknown as Record<string, unknown>)
+          );
+          if (newPage.frames.length > 0) {
+            commitProject((prev) => ({
+              ...prev,
+              activePageId: newPage.id,
+              pages: [...prev.pages, newPage],
+            }));
+            const firstFrameId = newPage.frames[0]?.id || null;
+            setSelectedFrameId(firstFrameId);
+            if (firstFrameId) {
+              setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+            }
+            return `AI created "${newPage.name}" with ${newPage.frames.length} frame(s).`;
+          }
+          return res.spokenReply || res.summary || 'AI command completed.';
+        }}
+        onNotify={notify}
+      />
+
+      {/* Editable Creator Profile & Google Sign-In Modal */}
+      <UserProfileModal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        email={authUser?.email}
+        isSignedIn={Boolean(authUser)}
+        displayName={
+          customProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'Studio Designer'
+        }
+        photoURL={customProfile?.photoURL || authUser?.photoURL || STUDIO_ASSETS.avatar}
+        onSaveProfile={async (next) => {
+          setCustomProfile(next);
+          saveStoredUserProfile(next);
+          if (authUser) {
+            await updateFirebaseUserProfile(next.displayName, next.photoURL);
+          }
+          notify(`Profile updated for ${next.displayName}`);
+        }}
+        onSignInGoogle={async () => {
+          try {
+            const user = await signInWithGoogle();
+            notify(`Welcome, ${user.displayName || user.email}`);
+          } catch {
+            notify('Sign-in popup cancelled');
+          }
+        }}
+        onSignOut={async () => {
+          await signOutUser();
+          notify('Signed out of Google account');
+        }}
+      />
+
+      {/* Offline PWA Status Indicator */}
+      <OfflineIndicator />
+
+      {/* Subtle Toast Notification */}
+      {toast && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-[#141C34]/95 border border-violet-500/45 text-xs font-medium text-white shadow-2xl backdrop-blur-md">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

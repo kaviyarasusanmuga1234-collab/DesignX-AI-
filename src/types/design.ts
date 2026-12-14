@@ -1,0 +1,369 @@
+export type WorkspaceMode = 'design' | 'prototype' | 'code' | 'assets' | 'ai';
+
+export type LeftSidebarTab =
+  | 'components'
+  | 'templates'
+  | 'elements'
+  | 'uploads'
+  | 'media'
+  | 'layers'
+  | 'files'
+  | 'projects';
+
+export type RightInspectorTab = 'design' | 'prototype' | 'inspect';
+
+export type DeviceType =
+  | 'mobile'
+  | 'iphone'
+  | 'android'
+  | 'tablet'
+  | 'laptop'
+  | 'desktop'
+  | 'custom';
+
+export type ElementCategory =
+  | 'basic'
+  | 'form'
+  | 'navigation'
+  | 'cards'
+  | 'media'
+  | 'charts'
+  | 'layout';
+
+export type TemplateKey =
+  | 'login'
+  | 'landing'
+  | 'ecommerce'
+  | 'glassmorphism'
+  | 'neumorphism'
+  | 'bento'
+  | 'brutalist'
+  | 'cyberpunk'
+  | 'swiss'
+  | 'fintech'
+  | 'aichat'
+  | 'music'
+  | 'blank';
+
+export type PageTransitionType = 'fade' | 'slide' | 'scale' | 'blur';
+
+export type ElementType =
+  | 'rectangle'
+  | 'rounded-rect'
+  | 'pill'
+  | 'circle'
+  | 'oval'
+  | 'triangle'
+  | 'diamond'
+  | 'pentagon'
+  | 'polygon'
+  | 'octagon'
+  | 'star'
+  | 'starburst'
+  | 'heart'
+  | 'shield'
+  | 'lightning'
+  | 'arch'
+  | 'blob'
+  | 'cross'
+  | 'half-circle'
+  | 'wave'
+  | 'line'
+  | 'arrow'
+  | 'arrow-left'
+  | 'arrow-double'
+  | 'speech-bubble'
+  | 'ribbon'
+  | 'text'
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'icon'
+  | 'svg'
+  | 'button'
+  | 'input'
+  | 'password'
+  | 'checkbox'
+  | 'radio'
+  | 'toggle'
+  | 'dropdown'
+  | 'searchbar'
+  | 'navbar'
+  | 'sidebar'
+  | 'footer'
+  | 'header'
+  | 'card'
+  | 'pricing-card'
+  | 'product-card'
+  | 'profile-card'
+  | 'modal'
+  | 'tabs'
+  | 'table'
+  | 'form'
+  | 'chart'
+  | 'slider'
+  | 'gallery'
+  | 'lottie'
+  | 'container';
+
+export type AnimationType =
+  | 'none'
+  | 'fadeIn'
+  | 'fadeOut'
+  | 'slideUp'
+  | 'slideLeft'
+  | 'bounce'
+  | 'rotate'
+  | 'scale'
+  | 'float'
+  | 'dotMorph'
+  | 'orbitalSpin'
+  | 'neonPulse';
+
+export type HoverAnimationType = 'none' | 'lift' | 'scale' | 'glow';
+
+export type FxEffectType = 'none' | 'neon-glow' | 'shimmer' | 'hologram' | 'pulse-ring' | 'glitch';
+
+export interface CornerRadii {
+  tl: number;
+  tr: number;
+  bl: number;
+  br: number;
+}
+
+export interface ElementStyle {
+  fillType: 'solid' | 'linear-gradient' | 'radial-gradient' | 'none';
+  backgroundColor: string;
+  gradient: string;
+  borderColor: string;
+  borderWidth: number;
+  borderStyle: 'solid' | 'dashed' | 'dotted';
+  borderRadius: number;
+  useIndividualRadius: boolean;
+  corners: CornerRadii;
+  shadow: string;
+  innerShadow: string;
+  blur: number;
+  backdropBlur: number;
+  glassmorphism: boolean;
+  neumorphism: boolean;
+  blendMode: 'normal' | 'multiply' | 'screen' | 'overlay';
+  padding: number;
+  // Typography
+  fontFamily: string;
+  fontSize: number;
+  fontWeight: number;
+  textAlign: 'left' | 'center' | 'right';
+  lineHeight: number;
+  letterSpacing: number;
+  color: string;
+  textDecoration: 'none' | 'underline' | 'line-through';
+  textShadow?: string;
+  textShadowColor?: string;
+  textShadowBlur?: number;
+  textShadowX?: number;
+  textShadowY?: number;
+}
+
+export interface ElementAnimation {
+  entrance: AnimationType;
+  hover: HoverAnimationType;
+  duration: number; // seconds
+  delay: number; // seconds
+  easing: 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'cubic-bezier(0.16, 1, 0.3, 1)';
+  iterationCount: '1' | 'infinite';
+  scrollTrigger?: boolean;
+  customName?: string;
+  customAnimationName?: string;
+  customKeyframesCss?: string;
+  fxEffect?: FxEffectType;
+  fxColor?: string;
+}
+
+export interface ElementProps {
+  text?: string;
+  subtitle?: string;
+  placeholder?: string;
+  iconName?: string;
+  imageSrc?: string;
+  videoSrc?: string;
+  audioSrc?: string;
+  svgMarkup?: string;
+  checked?: boolean;
+  options?: string[];
+  navLinks?: string[];
+  ctaText?: string;
+  price?: string;
+  period?: string;
+  features?: string[];
+  chartType?: 'area' | 'bar' | 'donut' | 'line';
+  chartData?: number[];
+  chartLabels?: string[];
+  metricValue?: string;
+  metricDelta?: string;
+  sliderValue?: number;
+  tableHeaders?: string[];
+  tableRows?: string[][];
+  tabs?: string[];
+  activeTab?: number;
+  galleryImages?: string[];
+  avatarSrc?: string;
+  // Element-level background media & interactive link
+  backgroundImage?: string;
+  backgroundVideo?: string;
+  backgroundAudio?: string;
+  backgroundOverlayOpacity?: number;
+  linkUrl?: string;
+  linkTarget?: '_blank' | '_self';
+  // Security hardening flags
+  passwordHashed?: boolean;
+  securityValidated?: boolean;
+}
+
+export interface DesignElement {
+  id: string;
+  type: ElementType;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  opacity: number;
+  visible: boolean;
+  locked: boolean;
+  groupId?: string;
+  zIndex: number;
+  style: ElementStyle;
+  props: ElementProps;
+  animation: ElementAnimation;
+}
+
+export interface FrameAutoLayout {
+  enabled: boolean;
+  mode: 'flex-col' | 'flex-row' | 'grid';
+  gap: number;
+  paddingX: number;
+  paddingY: number;
+  align: 'start' | 'center' | 'end' | 'stretch';
+  justify: 'start' | 'center' | 'between' | 'end';
+  gridColumns?: number;
+}
+
+export interface DesignFrame {
+  id: string;
+  name: string;
+  device: DeviceType;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  backgroundType: 'solid' | 'gradient' | 'image' | 'video';
+  backgroundColor: string;
+  gradient: string;
+  backgroundImage?: string;
+  backgroundVideo?: string;
+  backgroundBlur: number;
+  backgroundOpacity: number;
+  overlayColor: string;
+  overlayOpacity: number;
+  animatedBackground: boolean;
+  clipContent: boolean;
+  locked: boolean;
+  borderRadius: number;
+  autoLayout: FrameAutoLayout;
+  elements: DesignElement[];
+  siteMode?: 'single-page' | 'multi-page';
+  mobileScrollMode?: 'standard-scroll' | 'tall-canvas';
+  scrollContentHeight?: number;
+  liveCodePreview?: boolean;
+}
+
+export type PrototypeTrigger = 'onClick' | 'onHover' | 'whilePressing' | 'onDrag';
+export type PrototypeAction = 'navigate' | 'openOverlay' | 'closeOverlay' | 'back' | 'scrollTo';
+export type PrototypeTransition =
+  | 'instant'
+  | 'dissolve'
+  | 'moveIn'
+  | 'moveOut'
+  | 'slide'
+  | 'push'
+  | 'smartAnimate';
+
+export interface PrototypeConnection {
+  id: string;
+  fromFrameId: string;
+  fromElementId: string;
+  toFrameId: string;
+  trigger: PrototypeTrigger;
+  action: PrototypeAction;
+  transition: PrototypeTransition;
+  duration: number;
+}
+
+export interface ImportedCodebaseMeta {
+  kind: 'react' | 'html';
+  projectName: string;
+  entryFile: string;
+  viewingFile?: string | null;
+  files: { path: string; content: string }[];
+  assets?: Record<string, string>;
+  liveRevision?: number;
+}
+
+export interface DesignPage {
+  id: string;
+  name: string;
+  frames: DesignFrame[];
+  connections: PrototypeConnection[];
+  importedCode?: ImportedCodebaseMeta;
+}
+
+export interface UploadedAsset {
+  id: string;
+  name: string;
+  type: 'image' | 'video' | 'audio' | 'svg';
+  url: string;
+  createdAt: string;
+}
+
+export interface DesignProject {
+  id: string;
+  name: string;
+  sectionTitle?: string;
+  navSubtitle?: string;
+  updatedAt: string;
+  activePageId: string;
+  pages: DesignPage[];
+  assets: UploadedAsset[];
+  securityHardened?: boolean;
+  securityUpdatedAt?: string;
+  securityCheckupState?: Record<string, boolean>;
+  redTeamVerifiedAt?: string;
+}
+
+export interface AIAction {
+  type:
+    | 'create_frame'
+    | 'update_frame'
+    | 'delete_frame'
+    | 'add_element'
+    | 'update_element'
+    | 'delete_element'
+    | 'connect_frames'
+    | 'apply_theme'
+    | 'make_responsive'
+    | 'reflow_device'
+    | 'add_animation'
+    | 'bulk_update_elements'
+    | 'generate_template_page';
+  payload: Record<string, unknown>;
+}
+
+export interface AICommandResponse {
+  summary: string;
+  spokenReply: string;
+  requiresConfirmation?: boolean;
+  confirmationPrompt?: string;
+  actions: AIAction[];
+}
