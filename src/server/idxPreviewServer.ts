@@ -8,6 +8,7 @@ export interface IdxWorkspacePayload {
   projectName?: string;
   entryFile?: string;
   files: Record<string, string>;
+  assets?: Record<string, string>;
 }
 
 export interface IdxCompiledBundle {
@@ -192,47 +193,68 @@ function resolveVirtualFile(
 const VIRTUAL_SHIMS: Record<string, string> = {
   'react-router-dom': `
     import React, { createContext, useContext, useState, useEffect } from 'react';
-    const RouterCtx = createContext({ path: '/', navigate: () => {} });
-    function RouterImpl({ children }) {
-      const [path, setPath] = useState(() => window.location.hash.replace(/^#/, '') || '/');
+    const RouterCtx = createContext({ path: '/', outlet: null, params: {}, navigate: () => {} });
+    function RouterImpl({ children, initialEntries }) {
+      const [path, setPath] = useState(() => {
+        const h = window.location.hash.replace(/^#/, '');
+        if (h) return h.startsWith('/') ? h : '/' + h;
+        if (Array.isArray(initialEntries) && initialEntries[0]) return String(initialEntries[0]);
+        return '/';
+      });
       useEffect(() => {
-        const onHash = () => setPath(window.location.hash.replace(/^#/, '') || '/');
+        const onHash = () => {
+          const h = window.location.hash.replace(/^#/, '');
+          setPath(h ? (h.startsWith('/') ? h : '/' + h) : '/');
+        };
         window.addEventListener('hashchange', onHash);
         return () => window.removeEventListener('hashchange', onHash);
       }, []);
       const navigate = (to) => {
-        if (typeof to === 'number') { window.history.go(to); return; }
+        if (typeof to === 'number') { try { window.history.go(to); } catch {} return; }
         const target = typeof to === 'string' ? to : (to?.pathname || '/');
         const clean = target.startsWith('/') ? target : '/' + target;
-        window.location.hash = '#' + clean;
+        try { window.location.hash = '#' + clean; } catch {}
         setPath(clean);
       };
-      return React.createElement(RouterCtx.Provider, { value: { path, navigate } }, children);
+      return React.createElement(RouterCtx.Provider, { value: { path, outlet: null, params: {}, navigate } }, children);
     }
     export const BrowserRouter = RouterImpl;
     export const HashRouter = RouterImpl;
     export const MemoryRouter = RouterImpl;
     export function Routes({ children }) {
-      const { path } = useContext(RouterCtx);
-      const list = React.Children.toArray(children);
-      let fallback = null;
-      for (const child of list) {
-        if (!React.isValidElement(child)) continue;
-        const rp = child.props?.path;
-        if (rp === '*') { fallback = child; continue; }
-        if (rp === path || (rp === '/' && (path === '' || path === '/')) || (child.props?.index && (path === '' || path === '/'))) {
-          return child.props?.element ?? child.props?.children ?? null;
+      const ctx = useContext(RouterCtx);
+      const { path } = ctx;
+      const list = React.Children.toArray(children).filter(Boolean);
+      function matchList(routeList, parentPath) {
+        let fallback = null;
+        for (const child of routeList) {
+          if (!React.isValidElement(child)) continue;
+          const rp = child.props || {};
+          const rawP = rp.index ? (parentPath || '/') : (rp.path ? (rp.path.startsWith('/') ? rp.path : ((parentPath === '/' ? '' : parentPath) + '/' + rp.path).replace(/\\/+/g, '/')) : (parentPath || '/'));
+          if (rp.path === '*') { fallback = child; continue; }
+          const nested = React.Children.toArray(rp.children).filter(Boolean);
+          if (nested.length > 0) {
+            const nestedHit = matchList(nested, rawP === '/' ? '' : rawP);
+            if (nestedHit) {
+              const el = rp.element ?? (rp.Component ? React.createElement(rp.Component) : nestedHit);
+              return React.createElement(RouterCtx.Provider, { value: { ...ctx, outlet: nestedHit } }, el);
+            }
+          }
+          if (rawP === path || (rawP === '/' && (path === '' || path === '/')) || (rp.index && (path === '' || path === '/'))) {
+            return rp.element ?? (rp.Component ? React.createElement(rp.Component) : (rp.children ?? null));
+          }
+          if (typeof rawP === 'string' && rawP.includes(':')) {
+            const rx = new RegExp('^' + rawP.replace(/:[^/]+/g, '[^/]+') + '$');
+            if (rx.test(path)) return rp.element ?? (rp.Component ? React.createElement(rp.Component) : (rp.children ?? null));
+          }
         }
-        if (typeof rp === 'string' && rp.includes(':')) {
-          const rx = new RegExp('^' + rp.replace(/:[^/]+/g, '[^/]+') + '$');
-          if (rx.test(path)) return child.props?.element ?? child.props?.children ?? null;
+        if (fallback && React.isValidElement(fallback)) {
+          return fallback.props?.element ?? (fallback.props?.Component ? React.createElement(fallback.props.Component) : (fallback.props?.children ?? null));
         }
+        const first = routeList.find((c) => React.isValidElement(c));
+        return first && React.isValidElement(first) ? (first.props?.element ?? (first.props?.Component ? React.createElement(first.props.Component) : (first.props?.children ?? null))) : null;
       }
-      if (fallback && React.isValidElement(fallback)) {
-        return fallback.props?.element ?? fallback.props?.children ?? null;
-      }
-      const first = list.find((c) => React.isValidElement(c));
-      return first && React.isValidElement(first) ? (first.props?.element ?? first.props?.children ?? null) : null;
+      return matchList(list, '');
     }
     export function Route({ element, children }) { return element ?? children ?? null; }
     export function Link({ to = '/', children, onClick, ...rest }) {
@@ -248,22 +270,44 @@ const VIRTUAL_SHIMS: Record<string, string> = {
         },
       }, children);
     }
-    export const NavLink = Link;
-    export function Outlet({ children }) { return children ?? null; }
+    export const NavLink = ({ to = '/', className, style, children, ...rest }) => {
+      const { path } = useContext(RouterCtx);
+      const href = typeof to === 'string' ? to : (to?.pathname || '/');
+      const isActive = path === href;
+      const cls = typeof className === 'function' ? className({ isActive, isPending: false }) : className;
+      const sty = typeof style === 'function' ? style({ isActive, isPending: false }) : style;
+      return React.createElement(Link, { ...rest, to, className: cls, style: sty }, typeof children === 'function' ? children({ isActive, isPending: false }) : children);
+    };
+    export function Outlet({ children }) {
+      const ctx = useContext(RouterCtx);
+      return ctx.outlet ?? children ?? null;
+    }
+    export function useOutletContext() { return {}; }
     export function Navigate({ to }) {
       const { navigate } = useContext(RouterCtx);
       useEffect(() => { navigate(to); }, [to]);
       return null;
     }
+    export function ScrollRestoration() { return null; }
     export function useNavigate() { return useContext(RouterCtx).navigate; }
     export function useLocation() {
       const { path } = useContext(RouterCtx);
       return { pathname: path, search: '', hash: '', state: null, key: 'idx' };
     }
-    export function useParams() { return {}; }
+    export function useParams() { return useContext(RouterCtx).params || {}; }
     export function useSearchParams() {
       const [params, setParams] = useState(() => new URLSearchParams());
       return [params, (next) => setParams(new URLSearchParams(next))];
+    }
+    function renderRouteObj(r, i) {
+      return React.createElement(Route, { key: r.path || i, path: r.path, index: r.index, element: r.element, Component: r.Component }, Array.isArray(r.children) ? r.children.map(renderRouteObj) : null);
+    }
+    export function createBrowserRouter(routes) { return { routes: Array.isArray(routes) ? routes : [] }; }
+    export const createHashRouter = createBrowserRouter;
+    export const createMemoryRouter = createBrowserRouter;
+    export function RouterProvider({ router }) {
+      const routes = router?.routes || [];
+      return React.createElement(RouterImpl, null, React.createElement(Routes, null, routes.map(renderRouteObj)));
     }
   `,
   'react-router': `export * from 'react-router-dom';`,
@@ -282,10 +326,29 @@ const VIRTUAL_SHIMS: Record<string, string> = {
     }
     export default clsx;
   `,
+  classnames: `export * from 'clsx'; export { default } from 'clsx';`,
   'tailwind-merge': `
     export function twMerge(...args) { return args.filter(Boolean).join(' '); }
     export function extendTailwindMerge() { return twMerge; }
     export default twMerge;
+  `,
+  'class-variance-authority': `
+    export function cva(base, config) {
+      return function(props) {
+        const out = [base];
+        const variants = config?.variants || {};
+        const defaults = config?.defaultVariants || {};
+        const merged = { ...defaults, ...(props || {}) };
+        for (const [k, map] of Object.entries(variants)) {
+          const val = merged[k];
+          if (val !== undefined && map && map[val]) out.push(map[val]);
+        }
+        if (props?.className) out.push(props.className);
+        if (props?.class) out.push(props.class);
+        return out.filter(Boolean).join(' ');
+      };
+    }
+    export default cva;
   `,
   axios: `
     async function request(method, url, data, config = {}) {
@@ -394,37 +457,69 @@ function buildLiveBridgeScript(sessionId: string): string {
     } catch (e) {}
   }
 
+  window.process = window.process || { env: { NODE_ENV: 'development', PUBLIC_URL: '' } };
+  window.global = window;
+
+  function showRuntimeBannerIfEmpty(msg) {
+    try {
+      var root = document.getElementById('root') || document.getElementById('app');
+      if (root && root.childElementCount > 0 && !root.querySelector('[data-idx-loading="1"]')) return;
+      if (!root) {
+        root = document.body.appendChild(document.createElement('div'));
+      }
+      var safe = String(msg || 'Runtime error').replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      root.innerHTML = '<div style="min-height:100vh;background:#0B101B;color:#FCA5A5;font-family:ui-monospace,SFMono-Regular,monospace;padding:24px;box-sizing:border-box;"><div style="font-size:13px;font-weight:700;color:#F8FAFC;margin-bottom:8px;">React Preview Runtime Error</div><pre style="margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.5;background:#131B2E;border:1px solid #451A1A;border-left:3px solid #EF4444;padding:12px;border-radius:6px;">' + safe + '</pre></div>';
+    } catch (err) {}
+  }
+
   function reportRoute() {
     var rel = window.location.pathname.replace(/^\\/idx-preview\\/[^/]+/, '') || '/';
+    if (rel === 'srcdoc') rel = '/';
     var full = rel + (window.location.search || '') + (window.location.hash || '');
     postToParent('__JARVIS_IDX_URL__', { path: full });
   }
   window.addEventListener('hashchange', reportRoute);
   window.addEventListener('popstate', reportRoute);
   var origPush = history.pushState;
-  history.pushState = function() {
-    origPush.apply(history, arguments);
+  history.pushState = function(state, title, url) {
+    try {
+      origPush.apply(history, arguments);
+    } catch (err) {
+      if (typeof url === 'string' && url) {
+        try { window.location.hash = '#' + (url.charAt(0) === '/' ? url : '/' + url); } catch (e2) {}
+      }
+    }
     reportRoute();
   };
   var origReplace = history.replaceState;
-  history.replaceState = function() {
-    origReplace.apply(history, arguments);
+  history.replaceState = function(state, title, url) {
+    try {
+      origReplace.apply(history, arguments);
+    } catch (err) {
+      if (typeof url === 'string' && url) {
+        try { window.location.hash = '#' + (url.charAt(0) === '/' ? url : '/' + url); } catch (e2) {}
+      }
+    }
     reportRoute();
   };
   setTimeout(reportRoute, 80);
 
   window.addEventListener('error', function(e) {
+    var msg = e.message || String(e.error || 'Runtime error');
     postToParent('__JARVIS_RUNTIME_ERROR__', {
-      message: e.message || String(e.error || 'Runtime error'),
+      message: msg,
       source: e.filename || 'preview',
       line: e.lineno || 0
     });
+    showRuntimeBannerIfEmpty((e.error && e.error.stack) || msg);
   });
   window.addEventListener('unhandledrejection', function(e) {
+    var msg = (e.reason && (e.reason.message || String(e.reason))) || 'Unhandled promise rejection';
     postToParent('__JARVIS_RUNTIME_ERROR__', {
-      message: (e.reason && (e.reason.message || String(e.reason))) || 'Unhandled promise rejection',
+      message: msg,
       source: 'promise'
     });
+    showRuntimeBannerIfEmpty((e.reason && e.reason.stack) || msg);
   });
 
   var origError = console.error;
@@ -690,10 +785,10 @@ function buildIndexHtml(
 
   const baseHref = `/idx-preview/${sessionId}/`;
 
-  // Strip local dev script tags (e.g. /src/main.tsx) and /@vite/client so our bundle controls mounting
+  // Strip local dev script tags (e.g. /src/main.tsx, ./src/main.tsx) and /@vite/client so our bundle controls mounting
   let html = rawHtml
-    .replace(/<script\b[^>]*src=["'](?:\/?src\/|\/?main\.|\/?index\.|\/@vite|\/@react-refresh)[^"']*["'][^>]*><\/script>/gi, '')
-    .replace(/<link\b[^>]*href=["']\/?src\/[^"']*\.css["'][^>]*\/?>/gi, '');
+    .replace(/<script\b[^>]*src=["'](?:\.?\/?(?:src|app|pages)\/|\.?\/?(?:main|index)\.|\/@vite|\/@react-refresh|%PUBLIC_URL%)[^"']*["'][^>]*>\s*<\/script>/gi, '')
+    .replace(/<link\b[^>]*href=["']\.?\/?src\/[^"']*\.css["'][^>]*\/?>/gi, '');
 
   const headInjections = [
     `<base href="${baseHref}" />`,
@@ -722,7 +817,7 @@ function buildIndexHtml(
 
   const bundleScript = `<script type="module" src="${baseHref}__bundle.js"></script>`;
   if (/<\/body>/i.test(html)) {
-    html = html.replace(/<\/body>/i, `  ${bundleScript}\n</body>`);
+    html = html.replace(/<\/body>/i, () => `  ${bundleScript}\n</body>`);
   } else {
     html += `\n${bundleScript}`;
   }
@@ -763,8 +858,8 @@ function buildInlineIndexHtml(
 </html>`;
 
   let html = rawHtml
-    .replace(/<script\b[^>]*src=["'](?:\/?src\/|\/?main\.|\/?index\.|\/@vite|\/@react-refresh)[^"']*["'][^>]*><\/script>/gi, '')
-    .replace(/<link\b[^>]*href=["']\/?src\/[^"']*\.css["'][^>]*\/?>/gi, '');
+    .replace(/<script\b[^>]*src=["'](?:\.?\/?(?:src|app|pages)\/|\.?\/?(?:main|index)\.|\/@vite|\/@react-refresh|%PUBLIC_URL%)[^"']*["'][^>]*>\s*<\/script>/gi, '')
+    .replace(/<link\b[^>]*href=["']\.?\/?src\/[^"']*\.css["'][^>]*\/?>/gi, '');
 
   const headInjections = [
     `<script src="https://cdn.tailwindcss.com"></script>`,
@@ -791,7 +886,8 @@ function buildInlineIndexHtml(
 
   const bundleScript = `<script type="module">\n${escapeInlineScript(bundleJs)}\n</script>`;
   if (/<\/body>/i.test(html)) {
-    html = html.replace(/<\/body>/i, `  ${bundleScript}\n</body>`);
+    // Use function replacer so $& / $' / $` inside bundled React/JS never expands into HTML tags
+    html = html.replace(/<\/body>/i, () => `  ${bundleScript}\n</body>`);
   } else {
     html += `\n${bundleScript}`;
   }
@@ -881,6 +977,15 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
     }
   }
 
+  const normalizedAssets: Record<string, string> = {};
+  if (payload.assets && typeof payload.assets === 'object') {
+    for (const [ak, av] of Object.entries(payload.assets)) {
+      if (typeof av !== 'string') continue;
+      const normA = normalizeVirtualPath(ak);
+      if (normA) normalizedAssets[normA] = av;
+    }
+  }
+
   const bootstrapCode = selfMounts
     ? `
       import ${JSON.stringify('./' + entryFile)};
@@ -890,13 +995,72 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
       import { createRoot } from 'react-dom/client';
       ${extraCssImports.join('\n')}
       import * as EntryMod from ${JSON.stringify('./' + entryFile)};
-      const RootComponent =
-        EntryMod.default ||
-        EntryMod.App ||
-        Object.values(EntryMod).find((v) => typeof v === 'function');
+
+      function isRenderableComp(v) {
+        if (typeof v === 'function') return true;
+        if (v && typeof v === 'object' && v.$$typeof) return true;
+        return false;
+      }
+      function pickRootComponent(mod) {
+        if (!mod) return null;
+        if (isRenderableComp(mod.default)) return mod.default;
+        if (mod.default && typeof mod.default === 'object' && isRenderableComp(mod.default.default)) {
+          return mod.default.default;
+        }
+        if (isRenderableComp(mod.App)) return mod.App;
+        for (const [k, v] of Object.entries(mod)) {
+          if (/^[A-Z]/.test(k) && isRenderableComp(v)) return v;
+        }
+        for (const v of Object.values(mod)) {
+          if (isRenderableComp(v)) return v;
+        }
+        return null;
+      }
+
+      class IdxErrorBoundary extends React.Component {
+        constructor(props) { super(props); this.state = { error: null }; }
+        static getDerivedStateFromError(error) { return { error }; }
+        render() {
+          if (this.state.error) {
+            return React.createElement(
+              'div',
+              { style: { minHeight: '100vh', background: '#0B101B', color: '#FCA5A5', fontFamily: 'ui-monospace, monospace', padding: '24px', boxSizing: 'border-box' } },
+              React.createElement('div', { style: { fontSize: '14px', fontWeight: 700, color: '#F8FAFC', marginBottom: '8px' } }, 'React Preview Runtime Error'),
+              React.createElement('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: '12px', lineHeight: 1.5 } }, String(this.state.error?.stack || this.state.error?.message || this.state.error))
+            );
+          }
+          return this.props.children;
+        }
+      }
+
+      function applyContrastFallback(containerEl) {
+        try {
+          requestAnimationFrame(() => {
+            const first = containerEl && containerEl.firstElementChild;
+            if (!first) return;
+            const bodyBg = getComputedStyle(document.body).backgroundColor;
+            const isTransparentBody = !bodyBg || bodyBg === 'rgba(0, 0, 0, 0)' || bodyBg === 'transparent';
+            const rootBg = getComputedStyle(first).backgroundColor;
+            const isTransparentRoot = !rootBg || rootBg === 'rgba(0, 0, 0, 0)' || rootBg === 'transparent';
+            const txt = getComputedStyle(first).color || '';
+            const m = txt.match(/rgba?\\(\\s*(\\d+),\\s*(\\d+),\\s*(\\d+)/);
+            if (isTransparentBody && isTransparentRoot && m) {
+              const lum = (Number(m[1]) * 299 + Number(m[2]) * 587 + Number(m[3]) * 114) / 1000;
+              if (lum > 180) {
+                document.body.style.backgroundColor = '#090D18';
+              }
+            }
+          });
+        } catch {}
+      }
+
+      const RootComponent = pickRootComponent(EntryMod);
       const container = document.getElementById('root') || document.getElementById('app') || document.body.appendChild(document.createElement('div'));
       if (RootComponent) {
-        createRoot(container).render(React.createElement(RootComponent));
+        createRoot(container).render(
+          React.createElement(IdxErrorBoundary, null, React.createElement(RootComponent))
+        );
+        applyContrastFallback(container);
       } else {
         container.innerHTML = '<div style="padding:24px;font-family:sans-serif;color:#e2e8f0;background:#0f172a;min-height:100vh;">Entry file loaded, but no React component export was found in ' + ${JSON.stringify(entryFile)} + '.</div>';
       }
@@ -931,29 +1095,37 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
           return { path: resolved, namespace: 'idx-virtual' };
         }
         // Gracefully handle missing asset/CSS imports
-        if (/\.(css|scss|sass|less)$/i.test(args.path)) {
+        if (/\.(css|scss|sass|less)(\?.*)?$/i.test(args.path)) {
           return { path: args.path, namespace: 'idx-empty-css' };
         }
-        if (/\.(png|jpe?g|gif|webp|svg|ico|woff2?|ttf|mp4|mp3)$/i.test(args.path)) {
-          return { path: args.path, namespace: 'idx-asset-url' };
+        if (/\.(png|jpe?g|gif|webp|svg|avif|ico|woff2?|ttf|mp4|mp3)(\?.*)?$/i.test(args.path)) {
+          const cleanReq = args.path.split('?')[0].split('#')[0];
+          const baseName = cleanReq.split('/').pop() || '';
+          const matchedAsset =
+            normalizedAssets[cleanReq.replace(/^\.?\//, '')] ||
+            Object.entries(normalizedAssets).find(([k]) => k.endsWith('/' + baseName) || k === baseName)?.[1];
+          return {
+            path: matchedAsset || args.path,
+            namespace: matchedAsset ? 'idx-inline-asset' : 'idx-asset-url',
+          };
         }
-        return undefined;
+        // Graceful fallback for missing local utility/component imports (e.g. single-file imports)
+        if (/utils|cn$|clsx/i.test(args.path)) {
+          return { path: args.path, namespace: 'idx-utils-shim' };
+        }
+        return { path: args.path, namespace: 'idx-fallback-pkg' };
       });
 
-      // Bare package imports (react, lucide-react, etc.)
+      // Bare package imports (react, lucide-react, etc.) or tsconfig baseUrl virtual paths
       build.onResolve({ filter: /^[^./~]|^@[^/]+\// }, async (args) => {
         // CRITICAL: prevent infinite recursion when calling build.resolve()
         if (args.pluginData?.skipVirtual) return undefined;
         if (args.path === '__idx_bootstrap__') return undefined;
 
-        // First check host's installed node_modules via esbuild's native resolver
-        const hostResolved = await build.resolve(args.path, {
-          kind: args.kind,
-          resolveDir: workspaceCwd,
-          pluginData: { skipVirtual: true },
-        });
-        if (hostResolved && hostResolved.errors.length === 0 && hostResolved.path) {
-          return { path: hostResolved.path };
+        // Check tsconfig baseUrl virtual paths first (e.g. 'src/components/Foo' or 'components/Foo')
+        const virtualBase = resolveVirtualFile(normalizedFiles, args.path, '');
+        if (virtualBase) {
+          return { path: virtualBase, namespace: 'idx-virtual' };
         }
 
         // Next check built-in lightweight shims (react-router-dom, axios, framer-motion, clsx, etc.)
@@ -966,6 +1138,16 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
             path: VIRTUAL_SHIMS[args.path] ? args.path : basePkg,
             namespace: 'idx-shim',
           };
+        }
+
+        // Check host's installed node_modules via esbuild's native resolver
+        const hostResolved = await build.resolve(args.path, {
+          kind: args.kind,
+          resolveDir: workspaceCwd,
+          pluginData: { skipVirtual: true },
+        });
+        if (hostResolved && hostResolved.errors.length === 0 && hostResolved.path) {
+          return { path: hostResolved.path };
         }
 
         // Fallback proxy shim so preview doesn't crash on exotic uninstalled packages
@@ -983,9 +1165,12 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
         if (ext === '.css') {
           // Strip Tailwind v3/v4 directives since Tailwind CDN handles utilities in preview
           contents = contents
-            .replace(/@import\s+["']tailwindcss["']\s*;?/g, '')
+            .replace(/@import\s+["']tailwindcss(?:\/[^"']*)?["']\s*;?/g, '')
             .replace(/@tailwind\s+(?:base|components|utilities)\s*;?/g, '')
             .replace(/@theme\s*\{[\s\S]*?\}/g, '')
+            .replace(/@plugin\s+["'][^"']+["']\s*;?/g, '')
+            .replace(/@source\s+["'][^"']+["']\s*;?/g, '')
+            .replace(/@utility\s+[\w-]+\s*\{[\s\S]*?\}/g, '')
             .replace(/@custom-variant[^\n;]*;?/g, '');
           return { contents, loader: 'css' };
         }
@@ -1008,8 +1193,23 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
         loader: 'css',
       }));
 
-      build.onLoad({ filter: /.*/, namespace: 'idx-asset-url' }, (args) => ({
+      build.onLoad({ filter: /.*/, namespace: 'idx-inline-asset' }, (args) => ({
         contents: `export default ${JSON.stringify(args.path)};`,
+        loader: 'js',
+      }));
+
+      build.onLoad({ filter: /.*/, namespace: 'idx-asset-url' }, (args) => {
+        const label = path.posix.basename(args.path.split('?')[0]) || 'Image';
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="280"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="14">${escapeHtml(label)}</text></svg>`;
+        const dataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+        return { contents: `export default ${JSON.stringify(dataUrl)};`, loader: 'js' };
+      });
+
+      build.onLoad({ filter: /.*/, namespace: 'idx-utils-shim' }, () => ({
+        contents: `
+          export function cn(...args) { return args.flat(Infinity).filter((v) => typeof v === 'string' && v.trim()).join(' '); }
+          export default cn;
+        `,
         loader: 'js',
       }));
 
@@ -1031,6 +1231,7 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
     const result = await esbuild.build({
       entryPoints: ['__idx_bootstrap__'],
       bundle: true,
+      minify: true,
       write: false,
       format: 'esm',
       target: ['es2020'],
@@ -1038,7 +1239,8 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
       outdir: 'out',
       entryNames: '__bundle',
       define: {
-        'process.env.NODE_ENV': '"development"',
+        'process.env.NODE_ENV': '"production"',
+        global: 'globalThis',
         'import.meta.env.DEV': 'true',
         'import.meta.env.PROD': 'false',
         'import.meta.env.MODE': '"development"',
@@ -1058,7 +1260,7 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
     const warnings = (result.warnings || []).map((w) => w.text);
     const indexHtml = buildIndexHtml(sessionId, projectName, normalizedFiles, bundleCss.length > 0);
     const inlineHtml =
-      bundleJs.length + bundleCss.length < 4_000_000
+      bundleJs.length + bundleCss.length < 5_500_000
         ? buildInlineIndexHtml(sessionId, projectName, normalizedFiles, bundleJs, bundleCss)
         : undefined;
 

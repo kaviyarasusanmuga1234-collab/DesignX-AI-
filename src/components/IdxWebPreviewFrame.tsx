@@ -146,15 +146,25 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     return `${importedCode.projectName}|${importedCode.entryFile}|${contentHash}`;
   }, [importedCode.projectName, importedCode.entryFile, contentHash]);
 
+  const isHostedStatelessEnv =
+    typeof window !== 'undefined' &&
+    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
   const isViewingSingleFile = Boolean(importedCode.viewingFile);
   const lastBuiltKeyRef = useRef<string>('');
   const buildInFlightRef = useRef<boolean>(false);
+  const pendingRebuildRef = useRef<boolean>(false);
 
   const runIdxBuild = useCallback(
     async (forceNew = false) => {
       if (isViewingSingleFile || previewMode === 'local-server') return;
-      if (importedCode.files.length === 0 || buildInFlightRef.current) return;
+      if (importedCode.files.length === 0) return;
+      if (buildInFlightRef.current) {
+        pendingRebuildRef.current = true;
+        return;
+      }
       buildInFlightRef.current = true;
+      pendingRebuildRef.current = false;
       setIsBuilding(true);
       setBuildError(null);
       try {
@@ -163,12 +173,14 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
           projectName: importedCode.projectName,
           entryFile: importedCode.entryFile,
           files: filesMap,
+          assets: importedCode.assets,
         });
         setSessionId((prev) => (prev === res.sessionId ? prev : res.sessionId));
         setIdxPreviewUrl((prev) => (prev === res.previewUrl ? prev : res.previewUrl));
         setIdxInlineHtml((prev) => (prev === (res.inlineHtml || '') ? prev : res.inlineHtml || ''));
         setLastBuildMs(res.buildTimeMs);
-        setFallbackToSrcDoc(false);
+        const hostedMissingInline = isHostedStatelessEnv && !res.inlineHtml;
+        setFallbackToSrcDoc(hostedMissingInline);
         onSyncStatusRef.current?.({
           sessionId: res.sessionId,
           buildTimeMs: res.buildTimeMs,
@@ -191,18 +203,24 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
       } finally {
         buildInFlightRef.current = false;
         setIsBuilding(false);
+        if (pendingRebuildRef.current) {
+          pendingRebuildRef.current = false;
+          void runIdxBuild(false);
+        }
       }
     },
     [
       isViewingSingleFile,
       previewMode,
       importedCode.files.length,
+      importedCode.assets,
       importedCode.idxSessionId,
       importedCode.idxPreviewUrl,
       importedCode.projectName,
       importedCode.entryFile,
       sessionId,
       filesMap,
+      isHostedStatelessEnv,
     ]
   );
 
@@ -253,10 +271,6 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
       // ignore cross-origin restriction
     }
   }, [iframeCommand?.nonce]);
-
-  const isHostedStatelessEnv =
-    typeof window !== 'undefined' &&
-    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
 
   // Fallback srcDoc for single-file viewer (README/HTML/JSON/image), stateless Vercel inlineHtml, or browser fallback
   const fallbackSrcDoc = useMemo(() => {
@@ -672,7 +686,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
               title={title || `Design X Preview · ${importedCode.projectName}`}
               srcDoc={fallbackSrcDoc}
               sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
-              className={`w-full h-full border-0 bg-white ${
+              className={`w-full h-full border-0 bg-[#090d18] ${
                 !interactive || overlayEditActive ? 'pointer-events-none' : 'pointer-events-auto'
               }`}
             />
@@ -696,7 +710,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
                 ? 'allow-scripts allow-forms allow-modals allow-same-origin allow-popups'
                 : 'allow-scripts allow-forms allow-modals allow-same-origin'
             }
-            className={`w-full h-full border-0 bg-white ${
+            className={`w-full h-full border-0 bg-[#090d18] ${
               !interactive || overlayEditActive ? 'pointer-events-none' : 'pointer-events-auto'
             }`}
           />

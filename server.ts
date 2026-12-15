@@ -40,6 +40,64 @@ app.use(express.json({ limit: '35mb' }));
 app.post('/api/voice-command', (req, res) => {
   void voiceCommandHandler(req, res);
 });
+app.post('/api/voice-tts', async (req, res) => {
+  const text = String(req.body?.text || '').trim();
+  const langRaw = String(req.body?.lang || '').trim();
+  const isTamil = langRaw === 'ta-IN' || /[\u0B80-\u0BFF]/.test(text);
+  const voice = String(req.body?.voice || 'Zephyr').trim();
+
+  if (!text) {
+    return res.status(400).json({ error: 'Missing text to synthesize.' });
+  }
+
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!apiKey) {
+    return res.status(200).json({ fallback: true });
+  }
+
+  try {
+    const audioAi = getLiveAI();
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: text.slice(0, 600),
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: isTamil
+                ? 'Warm, natural, crystal-clear conversational Tamil studio assistant'
+                : 'Warm, concise, helpful AI studio assistant',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            language: isTamil ? 'ta-IN' : 'en-US',
+            voice: ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(voice) ? voice : 'Zephyr',
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audioData = interaction.output_audio?.data;
+    if (!audioData) {
+      return res.status(200).json({ fallback: true });
+    }
+    return res.status(200).json({
+      audioBase64: audioData,
+      mimeType: interaction.output_audio?.mime_type || 'audio/wav',
+    });
+  } catch (err) {
+    console.warn('Voice TTS fallback active:', err instanceof Error ? err.message : String(err));
+    return res.status(200).json({ fallback: true });
+  }
+});
 app.get('/api/health', (_req, res) => {
   const hasKey = Boolean((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim());
   res.json({
@@ -206,22 +264,36 @@ async function generateContentWithQuotaFallback(
   ai: GoogleGenAI,
   params: Parameters<GoogleGenAI['models']['generateContent']>[0]
 ) {
-  try {
-    return await ai.models.generateContent(params);
-  } catch (err) {
-    if (params.model !== 'gemini-3.5-flash-lite') {
-      const strippedConfig = params.config ? { ...params.config } : undefined;
-      if (strippedConfig && 'thinkingConfig' in strippedConfig) {
-        delete (strippedConfig as { thinkingConfig?: unknown }).thinkingConfig;
-      }
-      return await ai.models.generateContent({
-        ...params,
-        model: 'gemini-3.5-flash-lite',
-        ...(strippedConfig ? { config: strippedConfig } : {}),
-      });
+  const chain = Array.from(
+    new Set([params.model || 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-3.5-flash-lite'])
+  );
+  let lastError: unknown = null;
+
+  for (const modelName of chain) {
+    const config = params.config ? { ...params.config } : undefined;
+    if (modelName === 'gemini-3.5-flash-lite' && config && 'thinkingConfig' in config) {
+      delete (config as { thinkingConfig?: unknown }).thinkingConfig;
     }
-    throw err;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          ...params,
+          model: modelName,
+          ...(config ? { config } : {}),
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0 && isQuotaOrRateLimitError(err)) {
+          await new Promise((r) => setTimeout(r, 320));
+          continue;
+        }
+        break;
+      }
+    }
   }
+
+  throw lastError;
 }
 
 function extractJson(text: string): unknown {
@@ -3262,9 +3334,30 @@ You have FULL, UNRESTRICTED PERMISSIONS across EVERY tool, component, shape, fra
             turnComplete: true,
           });
         } else if (parsed.type === 'context') {
-          const ctxMsg = `[STUDIO CONTEXT UPDATE] Active selected device frame: ${parsed.activeDevice || 'mobile'} (${parsed.frameWidth || 390}x${parsed.frameHeight || 844}), active frame name: "${parsed.frameName || 'Frame 1'}", selected component: ${parsed.selectedElementName ? `"${parsed.selectedElementName}" (${parsed.selectedElementType || 'element'})` : 'none'}. Acknowledge silently and match this device & selection in upcoming commands.`;
+          const elementsPart =
+            Array.isArray(parsed.elementsSummary) && parsed.elementsSummary.length
+              ? ` Elements on frame: ${parsed.elementsSummary
+                  .slice(0, 16)
+                  .map((e: { name?: string; type?: string; text?: string }) => `${e.name || e.type}(${e.type})`)
+                  .join(', ')}.`
+              : '';
+          const langPart =
+            parsed.lang === 'ta-IN'
+              ? ' Active preferred language: TAMIL (ta-IN) — always reply in natural spoken Tamil.'
+              : '';
+          const ctxMsg = `[STUDIO CONTEXT UPDATE] Active selected device frame: ${parsed.activeDevice || 'mobile'} (${parsed.frameWidth || 390}x${parsed.frameHeight || 844}), active frame name: "${parsed.frameName || 'Frame 1'}", selected component: ${parsed.selectedElementName ? `"${parsed.selectedElementName}" (${parsed.selectedElementType || 'element'})` : 'none'}.${elementsPart}${langPart} Acknowledge silently and match this device & selection in upcoming commands.`;
           session.sendClientContent({
             turns: [{ role: 'user', parts: [{ text: ctxMsg }] }],
+            turnComplete: false,
+          });
+        } else if (parsed.type === 'lang') {
+          const nextLang = parsed.lang === 'ta-IN' ? 'ta-IN' : 'en-US';
+          const langPrompt =
+            nextLang === 'ta-IN'
+              ? '[LANGUAGE SWITCH] The user switched voice language to TAMIL (ta-IN). From now on, ALWAYS understand Tamil/Tanglish/English commands AND speak ALL replies in natural, friendly Tamil (தமிழ்). Acknowledge silently and wait for user speech.'
+              : '[LANGUAGE SWITCH] The user switched voice language to ENGLISH (en-US). From now on, speak replies in concise, friendly English. Acknowledge silently and wait for user speech.';
+          session.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: langPrompt }] }],
             turnComplete: false,
           });
         }

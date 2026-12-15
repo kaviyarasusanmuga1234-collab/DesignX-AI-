@@ -118,26 +118,65 @@ export async function pingLlamafileServer(customUrl?: string): Promise<{
   }
 }
 
-/**
- * VibeVoice Open-Source Offline Speech Synthesizer
- * Inspired by Enemyx-net/VibeVoice-ComfyUI: supports optional local VibeVoice/ComfyUI endpoint
- * with instant browser-local neural-cadence Web Speech synthesis fallback.
- */
-export function speakWithVibeVoice(
-  text: string,
-  overrideSpeaker?: OfflineStackConfig['vibeVoiceSpeaker']
-): void {
-  if (typeof window === 'undefined' || !text.trim()) return;
-  const cfg = loadOfflineStackConfig();
-  const speaker = overrideSpeaker || cfg.vibeVoiceSpeaker;
+let activeTtsAudio: HTMLAudioElement | null = null;
+let ttsSpeakingFlag = false;
+let ttsPlaybackId = 0;
 
-  if (!('speechSynthesis' in window)) return;
+export function isTtsAudioPlaying(): boolean {
+  if (ttsSpeakingFlag) return true;
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
+    return true;
+  }
+  return false;
+}
+
+export function stopVibeVoiceSpeech(): void {
+  ttsPlaybackId += 1;
+  ttsSpeakingFlag = false;
+  if (activeTtsAudio) {
+    try {
+      activeTtsAudio.pause();
+      activeTtsAudio.src = '';
+    } catch {
+      // ignore
+    }
+    activeTtsAudio = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export interface SpeakOptions {
+  lang?: 'en-US' | 'ta-IN';
+  onStart?: () => void;
+  onEnd?: () => void;
+}
+
+function speakViaBrowserSynthesis(
+  text: string,
+  speaker: OfflineStackConfig['vibeVoiceSpeaker'],
+  lang: 'en-US' | 'ta-IN',
+  playbackToken: number,
+  options?: SpeakOptions
+) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    ttsSpeakingFlag = false;
+    options?.onEnd?.();
+    return;
+  }
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
     const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+    const isTamil = lang === 'ta-IN' || hasTamil;
     const voices = window.speechSynthesis.getVoices();
-    if (hasTamil) {
+
+    if (isTamil) {
       utter.lang = 'ta-IN';
       const tamilVoice = voices.find((v) => /ta[-_]?in|tamil/i.test(`${v.lang} ${v.name}`));
       if (tamilVoice) utter.voice = tamilVoice;
@@ -153,13 +192,115 @@ export function speakWithVibeVoice(
               : voices.find((v) => /jarvis|guy|daniel|en-us|natural/i.test(v.name));
       if (preferred) utter.voice = preferred;
     }
-    utter.rate = speaker === 'Nova Calm' ? 0.96 : 1.04;
+
+    utter.rate = speaker === 'Nova Calm' ? 0.96 : isTamil ? 0.98 : 1.04;
     utter.pitch = speaker === 'Aria Studio' ? 1.08 : speaker === 'Echo Tech' ? 0.92 : 1.0;
     utter.volume = 0.95;
+
+    utter.onstart = () => {
+      if (ttsPlaybackId === playbackToken) {
+        ttsSpeakingFlag = true;
+        options?.onStart?.();
+      }
+    };
+    const finish = () => {
+      if (ttsPlaybackId === playbackToken) {
+        ttsSpeakingFlag = false;
+        options?.onEnd?.();
+      }
+    };
+    utter.onend = finish;
+    utter.onerror = finish;
     window.speechSynthesis.speak(utter);
   } catch {
-    // ignore speech failure
+    if (ttsPlaybackId === playbackToken) {
+      ttsSpeakingFlag = false;
+      options?.onEnd?.();
+    }
   }
+}
+
+/**
+ * VibeVoice + Neural Gemini TTS Speech Synthesizer
+ * Uses Gemini 3.8 Flash Lite TTS (/api/voice-tts) for crisp Tamil & English neural speech
+ * (fixing silent/missing ta-IN voices in desktop browsers & Vercel), with browser Web Speech fallback.
+ */
+export function speakWithVibeVoice(
+  text: string,
+  overrideSpeaker?: OfflineStackConfig['vibeVoiceSpeaker'],
+  options?: SpeakOptions
+): void {
+  if (typeof window === 'undefined' || !text.trim()) return;
+  const cfg = loadOfflineStackConfig();
+  const speaker = overrideSpeaker || cfg.vibeVoiceSpeaker;
+  const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+  const lang: 'en-US' | 'ta-IN' = options?.lang || (hasTamil ? 'ta-IN' : 'en-US');
+
+  stopVibeVoiceSpeech();
+  const token = ++ttsPlaybackId;
+  ttsSpeakingFlag = true;
+  options?.onStart?.();
+
+  const canTryServerTts = typeof navigator === 'undefined' || navigator.onLine;
+  const shouldUseNeuralTts = canTryServerTts && (lang === 'ta-IN' || hasTamil);
+
+  if (shouldUseNeuralTts) {
+    const mappedVoice =
+      speaker === 'Aria Studio'
+        ? 'Kore'
+        : speaker === 'Nova Calm'
+          ? 'Zephyr'
+          : speaker === 'Echo Tech'
+            ? 'Fenrir'
+            : 'Puck';
+
+    void (async () => {
+      try {
+        const res = await fetch('/api/voice-tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, lang, voice: mappedVoice }),
+        });
+        if (ttsPlaybackId !== token) return;
+        if (res.ok) {
+          const data = (await res.json()) as {
+            audioBase64?: string;
+            mimeType?: string;
+            fallback?: boolean;
+          };
+          if (data?.audioBase64 && !data.fallback && ttsPlaybackId === token) {
+            const audio = new Audio(
+              `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
+            );
+            activeTtsAudio = audio;
+            audio.onended = () => {
+              if (ttsPlaybackId === token) {
+                ttsSpeakingFlag = false;
+                activeTtsAudio = null;
+                options?.onEnd?.();
+              }
+            };
+            audio.onerror = () => {
+              if (ttsPlaybackId === token) {
+                activeTtsAudio = null;
+                speakViaBrowserSynthesis(text, speaker, lang, token, options);
+              }
+            };
+            await audio.play();
+            return;
+          }
+        }
+      } catch {
+        // fallback cleanly to browser Web Speech synthesis
+      }
+      if (ttsPlaybackId === token) {
+        speakViaBrowserSynthesis(text, speaker, lang, token, options);
+      }
+    })();
+    return;
+  }
+
+  speakViaBrowserSynthesis(text, speaker, lang, token, options);
 }
 
 function hashPrompt(str: string): number {
@@ -312,21 +453,21 @@ export async function generateOfflineSiteBlueprint(prompt: string, device: Devic
 }
 
 const COLOR_NAME_MAP: Array<[RegExp, string, string]> = [
-  [/\b(?:dark\s*red|crimson|maroon)\b|அடர்\s*சிவப்ப/i, '#B91C1C', 'Crimson Red'],
-  [/\b(?:red|scarlet)\b|ரெட்|சிவப்ப|சிகப்ப/i, '#EF4444', 'Red'],
-  [/\b(?:navy|dark\s*blue)\b|அடர்\s*நீல/i, '#1E3A8A', 'Navy Blue'],
-  [/\b(?:sky\s*blue|sky|cyan|aqua)\b|ஸ்கை|சயான்/i, '#22D3EE', 'Cyan'],
-  [/\b(?:blue|cobalt|royal\s*blue)\b|ப்ளூ|நீல/i, '#3B82F6', 'Blue'],
-  [/\b(?:green|emerald|mint)\b|பச்ச|க்ரீன்|கிரீன்/i, '#10B981', 'Green'],
-  [/\b(?:yellow|gold|amber)\b|மஞ்சள|கோல்ட்|எல்லோ|யெல்லோ/i, '#FACC15', 'Gold Yellow'],
+  [/\b(?:dark\s*red|crimson|maroon)\b|அடர்\s*சிவப்ப|மெரூன்/i, '#B91C1C', 'Crimson Red'],
+  [/\b(?:red|scarlet|sivappu)\b|ரெட்|சிவப்ப|சிகப்ப/i, '#EF4444', 'Red'],
+  [/\b(?:navy|dark\s*blue)\b|அடர்\s*நீல|நேவி/i, '#1E3A8A', 'Navy Blue'],
+  [/\b(?:sky\s*blue|sky|cyan|aqua)\b|ஸ்கை|சயான்|வான\s*நீல/i, '#22D3EE', 'Cyan'],
+  [/\b(?:blue|cobalt|royal\s*blue|neelam)\b|ப்ளூ|நீல/i, '#3B82F6', 'Blue'],
+  [/\b(?:green|emerald|mint|pachai)\b|பச்ச|க்ரீன்|கிரீன்/i, '#10B981', 'Green'],
+  [/\b(?:yellow|gold|amber|manjal)\b|மஞ்சள|கோல்ட்|எல்லோ|யெல்லோ/i, '#FACC15', 'Gold Yellow'],
   [/\b(?:orange|tangerine|coral)\b|ஆரஞ்ச/i, '#F97316', 'Orange'],
   [/\b(?:pink|rose|magenta)\b|பிங்க்|ரோஸ்/i, '#EC4899', 'Pink'],
   [/\b(?:purple|violet|lavender)\b|பர்பிள்|வயலட்|ஊதா/i, '#7C3AED', 'Violet'],
   [/\b(?:indigo)\b|இண்டிகோ/i, '#4F46E5', 'Indigo'],
   [/\b(?:teal)\b|டீல்/i, '#14B8A6', 'Teal'],
-  [/\b(?:black|dark)\b|ப்ளாக்|கருப்ப|கறுப்ப/i, '#090D16', 'Dark'],
-  [/\b(?:white)\b|வொயிட்|வெள்ள/i, '#FFFFFF', 'White'],
-  [/\b(?:gray|grey|slate)\b|சாம்பல/i, '#64748B', 'Slate Gray'],
+  [/\b(?:black|dark|karuppu)\b|ப்ளாக்|பிளாக்|கருப்ப|கறுப்ப|டார்க்/i, '#090D16', 'Dark'],
+  [/\b(?:white|vellai)\b|வொயிட்|ஒயிட்|வெள்ள|வெண்ம/i, '#FFFFFF', 'White'],
+  [/\b(?:gray|grey|slate)\b|சாம்பல|கிரே/i, '#64748B', 'Slate Gray'],
 ];
 
 function extractColorFromCommand(cmd: string): { hex: string; label: string } | null {
@@ -368,12 +509,12 @@ export function parseDeterministicStyleCommand(payload: {
       payload.page.frames.flatMap((f) => f.elements).find((e) => e.id === payload.selectedElementId)
     : undefined;
 
-  const wantsAllButtons = /\b(all\s+buttons|every\s+button)\b|எல்லா\s*பட்டன/i.test(rawCmd);
+  const wantsAllButtons = /\b(all\s+buttons|every\s+button)\b|எல்லா\s*பட்டன|அனைத்து\s*பட்டன/i.test(rawCmd);
   const mentionsButton = /\b(btn|button|cta)\b|பட்டன்|பட்டன/i.test(rawCmd);
-  const mentionsText = /\b(text|heading|title|label|font)\b|டெக்ஸ்ட்|டெக்ஸ்ட|எழுத்த/i.test(rawCmd);
-  const mentionsCard = /\b(card|container|box|panel)\b|கார்டு|கார்ட/i.test(rawCmd);
+  const mentionsText = /\b(text|heading|title|label|font)\b|டெக்ஸ்ட்|டெக்ஸ்ட|எழுத்த|தலைப்ப/i.test(rawCmd);
+  const mentionsCard = /\b(card|container|box|panel)\b|கார்டு|கார்ட|பாக்ஸ்/i.test(rawCmd);
   const mentionsFrame =
-    (/\b(frame|screen|page|canvas)\b|ஸ்கிரீன்|ஸ்கிரீன|பேஜ்/i.test(rawCmd)) &&
+    (/\b(frame|screen|page|canvas)\b|ஸ்கிரீன்|ஸ்கிரீன|பேஜ்|பக்கம்/i.test(rawCmd)) &&
     !mentionsButton &&
     !mentionsCard &&
     !selectedEl;
@@ -397,13 +538,13 @@ export function parseDeterministicStyleCommand(payload: {
     /\b(bg|background|fill|back)\b|பேக்ரவுண்ட்|பேக்ரவுண்ட|பின்னணி/i.test(rawCmd) ||
     (mentionsButton && Boolean(colorInfo) && !/\b(text\s*color|font\s*color)\b|எழுத்து\s*கலர்|டெக்ஸ்ட்\s*கலர்/i.test(rawCmd));
   const wantsTextColor =
-    /\b(text\s*color|font\s*color|foreground)\b|எழுத்து\s*கலர்|டெக்ஸ்ட்\s*கலர்/i.test(rawCmd);
-  const wantsGlow = /\b(glow|neon\s*text|text\s*glow)\b|குளோ/i.test(rawCmd);
+    /\b(text\s*color|font\s*color|foreground)\b|எழுத்து\s*கலர்|டெக்ஸ்ட்\s*கலர்|எழுத்த.*நிற/i.test(rawCmd);
+  const wantsGlow = /\b(glow|neon\s*text|text\s*glow)\b|குளோ|மின்ன/i.test(rawCmd);
   const wantsCorner =
     /\b(corner|corners|curve|radius|rounded|pill|sharp|leaf|ticket|drop)\b|கார்னர்|வளை|(?:^|[\s,])ரவுண்ட்/i.test(rawCmd);
-  const wantsSize = /\b(font\s*size|bigger|larger|smaller|width|height)\b|பெரிச|சிறிச/i.test(rawCmd);
+  const wantsSize = /\b(font\s*size|bigger|larger|smaller|width|height)\b|பெரிச|சிறிச|சைஸ்|பெரிதா/i.test(rawCmd);
   const wantsUppercase = /\b(uppercase|all\s*caps)\b/i.test(rawCmd);
-  const wantsGlass = /\b(glass|glassmorphism|frost)\b/i.test(rawCmd);
+  const wantsGlass = /\b(glass|glassmorphism|frost)\b|கிளாஸ்/i.test(rawCmd);
 
   // Explicit quoted text replacement e.g. change text to "Buy Now"
   const textChangeMatch = rawCmd.match(/(?:text|label|rename|title)\s*(?:to|as|=)\s*["']([^"']+)["']/i);

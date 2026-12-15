@@ -18,7 +18,8 @@ const CONFIG_OR_TEST_RE =
 const BACKEND_DIR_RE =
   /(^|\/)(backend|server|api-server|express|models|controllers|routes|middleware|middlewares|migrations|prisma|scripts)\//i;
 
-const FRONTEND_DIR_RE = /(^|\/)(frontend|client|web|ui|storefront|app)\//i;
+// Match top-level workspace roots (e.g. frontend/, client/, web/, storefront/) without falsely matching src/components/ui/ or src/app/
+const FRONTEND_DIR_RE = /^(?:[^/]+\/)?(frontend|client|web|storefront)\//i;
 
 export function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -1048,12 +1049,18 @@ export function buildUniversalReactPreviewDoc(
 
       // Track if imported entry directly invokes ReactDOM.createRoot().render(...)
       let capturedMountElement = null;
+      let syncMountComplete = false;
       const ReactDOMShim = Object.assign({}, ReactDOM, {
         __esModule: true,
         default: ReactDOM,
         createRoot: (container) => ({
           render: (el) => {
-            capturedMountElement = el;
+            if (!syncMountComplete) {
+              capturedMountElement = el;
+            } else {
+              const target = document.getElementById('root') || container;
+              if (target) ReactDOM.createRoot(target).render(el);
+            }
           },
           unmount: () => {},
         }),
@@ -1061,6 +1068,29 @@ export function buildUniversalReactPreviewDoc(
           capturedMountElement = el;
         },
       });
+
+      const JsxRuntimeShim = {
+        __esModule: true,
+        Fragment: React.Fragment,
+        jsx: (type, props, key) => {
+          if (key !== undefined) {
+            return React.createElement(type, Object.assign({}, props, { key }));
+          }
+          return React.createElement(type, props);
+        },
+        jsxs: (type, props, key) => {
+          if (key !== undefined) {
+            return React.createElement(type, Object.assign({}, props, { key }));
+          }
+          return React.createElement(type, props);
+        },
+        jsxDEV: (type, props, key) => {
+          if (key !== undefined) {
+            return React.createElement(type, Object.assign({}, props, { key }));
+          }
+          return React.createElement(type, props);
+        },
+      };
 
       const moduleCache = {};
 
@@ -1081,10 +1111,12 @@ export function buildUniversalReactPreviewDoc(
           return mod.exports;
         }
 
-        // Prepare source for Vite/CRA compatibility
+        // Prepare source for Vite/CRA compatibility (strip any import.meta usage that fails inside new Function)
         const prepared = raw
           .replace(/import\\.meta\\.env/g, '({ MODE: "development", DEV: true, PROD: false, BASE_URL: "/", VITE_API_URL: "" })')
-          .replace(/import\\.meta\\.url/g, JSON.stringify('http://localhost/' + filePath));
+          .replace(/import\\.meta\\.url/g, JSON.stringify('http://localhost/' + filePath))
+          .replace(/import\\.meta\\.[A-Za-z0-9_$.]+/g, 'undefined')
+          .replace(/import\\.meta/g, '({ env: { MODE: "development", DEV: true, PROD: false, BASE_URL: "/" }, url: "" })');
 
         let compiled;
         try {
@@ -1109,8 +1141,11 @@ export function buildUniversalReactPreviewDoc(
         }
 
         const localRequire = (req) => {
-          if (req === 'react' || req === 'react/jsx-runtime' || req === 'react/jsx-dev-runtime') {
+          if (req === 'react') {
             return Object.assign({ __esModule: true, default: React }, React);
+          }
+          if (req === 'react/jsx-runtime' || req === 'react/jsx-dev-runtime') {
+            return JsxRuntimeShim;
           }
           if (req === 'react-dom' || req === 'react-dom/client') {
             return ReactDOMShim;
@@ -1136,6 +1171,22 @@ export function buildUniversalReactPreviewDoc(
           }
           if (req === 'tailwind-merge') {
             return { __esModule: true, twMerge: clsxFn, default: clsxFn };
+          }
+          if (req === 'class-variance-authority') {
+            const cvaFn = (base, cfg) => (p) => {
+              const out = [base];
+              const variants = (cfg && cfg.variants) || {};
+              const defaults = (cfg && cfg.defaultVariants) || {};
+              const merged = Object.assign({}, defaults, p || {});
+              for (const k of Object.keys(variants)) {
+                const v = merged[k];
+                if (v !== undefined && variants[k] && variants[k][v]) out.push(variants[k][v]);
+              }
+              if (p && p.className) out.push(p.className);
+              if (p && p.class) out.push(p.class);
+              return out.filter(Boolean).join(' ');
+            };
+            return { __esModule: true, cva: cvaFn, default: cvaFn };
           }
           if (req === 'react-hot-toast' || req === 'react-toastify' || req === 'sonner') {
             return ToastShim;
@@ -1168,12 +1219,18 @@ export function buildUniversalReactPreviewDoc(
           if (assetUrl) {
             return { __esModule: true, default: assetUrl };
           }
-          // Relative or @/ alias local modules
-          if (req.startsWith('.') || req.startsWith('@/') || req.startsWith('/')) {
-            const target = resolveLocalModule(req, filePath);
+          // Relative, @/ alias, or tsconfig baseUrl local modules
+          if (req.startsWith('.') || req.startsWith('@/') || req.startsWith('~/') || req.startsWith('/')) {
+            const target = resolveLocalModule(req.replace(/^~\\//, '@/'), filePath);
             if (target) return loadModule(target);
+            if (/utils|cn$|clsx/i.test(req)) {
+              const cn = (...a) => clsxFn.apply(null, a);
+              return { __esModule: true, cn, default: cn };
+            }
             return makeUniversalFallback(req);
           }
+          const baseUrlTarget = resolveLocalModule('./' + req, '');
+          if (baseUrlTarget) return loadModule(baseUrlTarget);
           return makeUniversalFallback(req);
         };
 
@@ -1229,15 +1286,29 @@ export function buildUniversalReactPreviewDoc(
           return;
         }
 
+        const isReactComp = (v) =>
+          typeof v === 'function' || (v && typeof v === 'object' && Boolean(v.$$typeof));
+
         const entryExports = loadModule(__ENTRY__);
+        syncMountComplete = true;
         let rootNode = capturedMountElement;
 
         if (!rootNode) {
-          const Comp =
-            (entryExports && typeof entryExports.default === 'function' && entryExports.default) ||
-            (typeof entryExports === 'function' && entryExports) ||
-            (entryExports && typeof entryExports.App === 'function' && entryExports.App) ||
-            (entryExports && Object.values(entryExports).find((v) => typeof v === 'function'));
+          let Comp = null;
+          if (entryExports && isReactComp(entryExports.default)) Comp = entryExports.default;
+          else if (isReactComp(entryExports)) Comp = entryExports;
+          else if (entryExports && isReactComp(entryExports.App)) Comp = entryExports.App;
+          else if (entryExports && typeof entryExports === 'object') {
+            for (const k of Object.keys(entryExports)) {
+              if (/^[A-Z]/.test(k) && isReactComp(entryExports[k])) {
+                Comp = entryExports[k];
+                break;
+              }
+            }
+            if (!Comp) {
+              Comp = Object.values(entryExports).find((v) => isReactComp(v));
+            }
+          }
 
           if (Comp) {
             // Check if App already wraps itself in a Router; if not, wrap in MemoryRouter so Link/useNavigate work anywhere

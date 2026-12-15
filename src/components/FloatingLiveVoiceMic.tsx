@@ -1,18 +1,28 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bug,
+  Check,
   Code2,
   FlaskConical,
+  Languages,
   Loader2,
   Mic,
   MicOff,
   Palette,
+  RefreshCw,
   Search,
+  Settings2,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { speakWithVibeVoice } from '../utils/offlineAiEngine';
+import {
+  isTtsAudioPlaying,
+  speakWithVibeVoice,
+  stopVibeVoiceSpeech,
+} from '../utils/offlineAiEngine';
 import { detectBackgroundSkill } from '../utils/backgroundAiOrchestrator';
+import { MovableContextPopup } from './MovableContextPopup';
 
 export type AIBuildStage =
   | 'idle'
@@ -38,6 +48,7 @@ export interface StudioVoiceContext {
   frameName: string;
   selectedElementName?: string;
   selectedElementType?: string;
+  elementsSummary?: Array<{ name: string; type: string; text?: string }>;
 }
 
 export interface ToolCallExecutionResult {
@@ -53,8 +64,10 @@ interface FloatingLiveVoiceMicProps {
   studioContext?: StudioVoiceContext;
 }
 
+type OrbitalIconKey = 'research' | 'design' | 'code' | 'bugfix' | 'test';
+
 interface OrbitalStageDef {
-  id: 'research' | 'design' | 'code' | 'bugfix' | 'test';
+  id: OrbitalIconKey;
   label: string;
   Icon: React.ComponentType<{ className?: string }>;
   angleDeg: number;
@@ -68,14 +81,80 @@ const ORBITAL_STAGES: OrbitalStageDef[] = [
   { id: 'test', label: 'Testing', Icon: FlaskConical, angleDeg: 82 },
 ];
 
+interface MicCustomizationPrefs {
+  micColor: string;
+  micAccent: string;
+  showLoadingRing: boolean;
+  enabledIcons: Record<OrbitalIconKey, boolean>;
+}
+
+const MIC_PREFS_STORAGE_KEY = 'designx_mic_customization_v1';
+
+const DEFAULT_MIC_PREFS: MicCustomizationPrefs = {
+  micColor: '#6D4AFF',
+  micAccent: '#22D3EE',
+  showLoadingRing: true,
+  enabledIcons: {
+    research: true,
+    design: true,
+    code: true,
+    bugfix: true,
+    test: true,
+  },
+};
+
+const MIC_COLOR_PRESETS: Array<{ label: string; color: string; accent: string }> = [
+  { label: 'Cyber Violet', color: '#6D4AFF', accent: '#22D3EE' },
+  { label: 'Emerald Teal', color: '#10B981', accent: '#06B6D4' },
+  { label: 'Crimson Rose', color: '#F43F5E', accent: '#F97316' },
+  { label: 'Solar Gold', color: '#F59E0B', accent: '#EF4444' },
+  { label: 'Royal Cobalt', color: '#3B82F6', accent: '#8B5CF6' },
+  { label: 'Obsidian Slate', color: '#334155', accent: '#94A3B8' },
+];
+
+function loadMicPrefs(): MicCustomizationPrefs {
+  try {
+    const raw = localStorage.getItem(MIC_PREFS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<MicCustomizationPrefs>;
+      return {
+        micColor: typeof parsed.micColor === 'string' ? parsed.micColor : DEFAULT_MIC_PREFS.micColor,
+        micAccent: typeof parsed.micAccent === 'string' ? parsed.micAccent : DEFAULT_MIC_PREFS.micAccent,
+        showLoadingRing:
+          typeof parsed.showLoadingRing === 'boolean'
+            ? parsed.showLoadingRing
+            : DEFAULT_MIC_PREFS.showLoadingRing,
+        enabledIcons: {
+          ...DEFAULT_MIC_PREFS.enabledIcons,
+          ...(parsed.enabledIcons || {}),
+        },
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    ...DEFAULT_MIC_PREFS,
+    enabledIcons: { ...DEFAULT_MIC_PREFS.enabledIcons },
+  };
+}
+
+function saveMicPrefs(prefs: MicCustomizationPrefs): void {
+  try {
+    localStorage.setItem(MIC_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function getStageStatus(
-  nodeId: OrbitalStageDef['id'],
+  nodeId: OrbitalIconKey,
   currentStage: AIBuildStage,
   isProcessing: boolean
 ): 'done' | 'active' | 'pending' {
   const effective: AIBuildStage =
     currentStage !== 'idle' ? currentStage : isProcessing ? 'design' : 'idle';
-  const order: Record<OrbitalStageDef['id'], number> = {
+  const order: Record<OrbitalIconKey, number> = {
     research: 1,
     design: 2,
     code: 3,
@@ -178,7 +257,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   studioContext,
 }) => {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
-  const [offlineVoiceActive, setOfflineVoiceActive] = useState(false);
   const [voiceLang, setVoiceLang] = useState<'en-US' | 'ta-IN'>(() => {
     try {
       const saved = localStorage.getItem('designx_voice_lang_v1');
@@ -191,6 +269,10 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   const [mutedOutput, setMutedOutput] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [aiSpeaking, setAiSpeaking] = useState(false);
+  const [micPrefs, setMicPrefs] = useState<MicCustomizationPrefs>(loadMicPrefs);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPos, setSettingsPos] = useState<{ x: number; y: number }>({ x: 820, y: 110 });
 
   const [orbPos, setOrbPos] = useState<{ x: number; y: number }>(() => {
     try {
@@ -222,6 +304,10 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     origY: number;
   }>({ active: false, moved: false, startX: 0, startY: 0, origX: 0, origY: 0 });
   const suppressNextClickRef = useRef(false);
+
+  useEffect(() => {
+    saveMicPrefs(micPrefs);
+  }, [micPrefs]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -301,6 +387,18 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
   useEffect(() => {
     mutedOutputRef.current = mutedOutput;
+    if (mutedOutput) {
+      stopVibeVoiceSpeech();
+      for (const src of activeSourcesRef.current) {
+        try {
+          src.stop();
+        } catch {
+          // ignore
+        }
+      }
+      activeSourcesRef.current = [];
+      setAiSpeaking(false);
+    }
   }, [mutedOutput]);
 
   useEffect(() => {
@@ -318,13 +416,22 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
         // onend will restart with updated lang
       }
     }
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'lang', lang: voiceLang }));
+      } catch {
+        // ignore
+      }
+    }
   }, [voiceLang]);
 
   useEffect(() => {
     studioContextRef.current = studioContext;
     if (status === 'live' && studioContext && wsRef.current?.readyState === WebSocket.OPEN) {
       try {
-        wsRef.current.send(JSON.stringify({ type: 'context', ...studioContext }));
+        wsRef.current.send(
+          JSON.stringify({ type: 'context', lang: voiceLangRef.current, ...studioContext })
+        );
       } catch {
         // ignore
       }
@@ -332,6 +439,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   }, [status, studioContext]);
 
   const stopPlaybackQueue = useCallback(() => {
+    stopVibeVoiceSpeech();
     for (const src of activeSourcesRef.current) {
       try {
         src.stop();
@@ -344,6 +452,15 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     if (outputCtxRef.current) {
       nextStartTimeRef.current = outputCtxRef.current.currentTime;
     }
+  }, []);
+
+  const speakReply = useCallback((replyText: string) => {
+    if (!replyText.trim() || mutedOutputRef.current) return;
+    speakWithVibeVoice(replyText, undefined, {
+      lang: voiceLangRef.current,
+      onStart: () => setAiSpeaking(true),
+      onEnd: () => setAiSpeaking(false),
+    });
   }, []);
 
   const schedulePcmPlayback = useCallback((base64Pcm: string) => {
@@ -424,7 +541,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     isLiveRef.current = false;
     offlineVoiceActiveRef.current = false;
     setStatus('idle');
-    setOfflineVoiceActive(false);
     setAudioLevel(0);
     setAiSpeaking(false);
 
@@ -459,15 +575,16 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   }, [stopSession]);
 
   /**
-   * Local + HTTPS Gemini Voice Command Dispatcher (works 100% on Vercel & offline)
+   * Full-Potential Gemini + Instant Multilingual Voice Command Dispatcher (Vercel & AI Studio)
+   * Speaks Tamil fluently when voiceLang is ta-IN, and never renders bottom spoken captions.
    */
   const dispatchSpokenTranscript = useCallback(
     async (transcript: string) => {
       const clean = transcript.trim();
       if (!clean) return;
-      onNotify(`Voice: "${clean}"`);
+      const isTa = voiceLangRef.current === 'ta-IN' || /[\u0B80-\u0BFF]/.test(clean);
 
-      // 1. Try HTTPS Serverless Gemini Voice Router (/api/voice-command — works natively on Vercel!)
+      // 1. HTTPS Serverless Gemini Voice Router (/api/voice-command — works identically on Vercel & Node!)
       if (typeof navigator === 'undefined' || navigator.onLine) {
         try {
           const resp = await fetch('/api/voice-command', {
@@ -485,157 +602,208 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
               toolCalls?: LiveToolCall[];
             };
             if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
-              const verifiedMessages: string[] = [];
+              let verifiedCount = 0;
               let anyUnverified = false;
+              let lastFeedback = '';
+
               for (const tc of data.toolCalls) {
                 const execRes = await onToolCallRef.current(tc);
                 if (execRes && execRes.verified === false) {
                   anyUnverified = true;
-                  if (execRes.message) verifiedMessages.push(execRes.message);
-                } else if (execRes?.message) {
-                  verifiedMessages.push(execRes.message);
+                  if (execRes.message) lastFeedback = execRes.message;
+                } else {
+                  verifiedCount += 1;
+                  if (execRes?.message) lastFeedback = execRes.message;
                 }
               }
-              const spoken =
-                verifiedMessages.length > 0
-                  ? verifiedMessages[verifiedMessages.length - 1]
-                  : anyUnverified
-                    ? 'No visual changes were applied to the canvas.'
-                    : data.spokenReply;
-              if (spoken && !mutedOutputRef.current) {
-                speakWithVibeVoice(spoken);
-              }
+
+              // Always honor Tamil spokenReply from Gemini rather than overwriting it with English internal messages!
+              const replyText =
+                anyUnverified && verifiedCount === 0
+                  ? isTa
+                    ? 'கேன்வாஸில் எந்த மாற்றமும் பொருந்தவில்லை.'
+                    : lastFeedback || 'No visual changes were applied to the canvas.'
+                  : data.spokenReply ||
+                    (isTa ? 'உங்கள் கட்டளையை செயல்படுத்திவிட்டேன்.' : lastFeedback || 'Done!');
+
+              speakReply(replyText);
               return;
             }
           }
         } catch {
-          // Fall through seamlessly to instant local intent router
+          // Fall through seamlessly to instant multilingual intent router
         }
       }
 
-      // 2. Instant local multilingual intent router (English + Tamil + Tanglish)
+      // 2. Instant Multilingual Local Intent Router (English + Tamil + Tanglish)
       const lower = clean.toLowerCase();
       const matchedBgSkill = detectBackgroundSkill(clean);
 
       if (matchedBgSkill) {
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'run_background_ai_skill',
           args: {
             skill: matchedBgSkill,
             prompt: clean,
-            speakReply: !mutedOutputRef.current,
+            speakReply: false,
           },
         });
-      } else if (/(?:change|convert|turn|make).*\b(?:into|to|as)\s+button\b|பட்டனாக\s*மாத்து/i.test(clean)) {
-        onToolCallRef.current({
+        speakReply(
+          isTa
+            ? 'உங்கள் கட்டளையை செயல்படுத்திவிட்டேன்.'
+            : 'Completed your AI request.'
+        );
+      } else if (/(?:change|convert|turn|make).*\b(?:into|to|as)\s+button\b|பட்டனாக\s*மாத்து|பட்டனா\s*மாத்து/i.test(clean)) {
+        await onToolCallRef.current({
           name: 'convert_to_button',
           args: { elementNameMatch: studioContextRef.current?.selectedElementName || '' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Converted the selected component into an interactive button.');
-        }
-      } else if (/(?:write|add|set)\s*(?:js|javascript|script|code)/i.test(clean) && /[:=]/.test(clean)) {
+        speakReply(
+          isTa
+            ? 'தேர்ந்தெடுத்த பகுதியை பட்டனாக மாற்றிவிட்டேன்.'
+            : 'Converted the selected component into an interactive button.'
+        );
+      } else if (/(?:write|add|set)\s*(?:js|javascript|script|code)|ஸ்கிரிப்ட்\s*(?:சேர்|ஆட்)/i.test(clean) && /[:=]/.test(clean)) {
         const scriptBody = clean.slice(clean.search(/[:=]/) + 1).trim();
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'set_element_script',
           args: {
             elementNameMatch: studioContextRef.current?.selectedElementName || '',
             script: scriptBody,
           },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Attached custom JavaScript to your component.');
-        }
+        speakReply(
+          isTa
+            ? 'ஜாவாஸ்கிரிப்ட் செயல்பாட்டை சேர்த்துவிட்டேன்.'
+            : 'Attached custom JavaScript to your component.'
+        );
       } else if (/(?:only\s+numbers|numbers\s+only|letters\s+only|text\s+only|require\s+@|must\s+include\s+@)/i.test(clean)) {
         const mode = /numbers/i.test(clean)
           ? 'numbers'
           : /letters|text/i.test(clean)
             ? 'text'
             : 'email-at';
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'set_input_validation',
           args: { elementNameMatch: studioContextRef.current?.selectedElementName || '', mode },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice(`Applied ${mode} input rule.`);
-        }
-      } else if (/(theme|தீம்|spiderman|iron\s*man|tree\s*theme|forest\s*theme|glassmorphism)/i.test(lower) && !/(create|build)\s+(website|app|login)/i.test(lower)) {
-        onToolCallRef.current({
+        speakReply(
+          isTa
+            ? 'இன்புட் விதிமுறையை அமைத்துவிட்டேன்.'
+            : `Applied ${mode} input rule.`
+        );
+      } else if (/(add|insert|சேர்|ஆட்|போடு|வை)/i.test(clean) && /(button|card|text|input|navbar|header|பட்டன்|கார்டு|டெக்ஸ்ட்|இன்புட்)/i.test(clean) && !/(கலர்|color|நிறம்)/i.test(clean)) {
+        const elType = /card|கார்டு/i.test(clean)
+          ? 'card'
+          : /text|டெக்ஸ்ட்/i.test(clean)
+            ? 'text'
+            : /input|இன்புட்/i.test(clean)
+              ? 'input'
+              : /navbar/i.test(clean)
+                ? 'navbar'
+                : 'button';
+        await onToolCallRef.current({
+          name: 'add_ui_component',
+          args: { elementType: elType },
+        });
+        speakReply(
+          isTa
+            ? `புதிய ${elType === 'button' ? 'பட்டன்' : elType === 'card' ? 'கார்டு' : 'பகுதியை'} சேர்த்துவிட்டேன்.`
+            : `Added a new ${elType} to the frame.`
+        );
+      } else if (/(theme|தீம்|spiderman|iron\s*man|tree\s*theme|forest\s*theme|glassmorphism|ஸ்பைடர்மேன்|அயன்மேன்)/i.test(lower) && !/(create|build)\s+(website|app|login)/i.test(lower)) {
+        await onToolCallRef.current({
           name: 'apply_design_theme',
           args: { theme: clean, prompt: clean },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Applied your requested theme across the design.');
-        }
-      } else if (/(fix error|clear error|bug|எரர்|கிளியர்)/i.test(clean)) {
-        onToolCallRef.current({
+        speakReply(
+          isTa
+            ? 'நீங்கள் கேட்ட தீமை டிசைனில் மாற்றிவிட்டேன்.'
+            : 'Applied your requested theme across the design.'
+        );
+      } else if (/(fix error|clear error|bug|எரர்|கிளியர்|சரி\s*பண்ணு)/i.test(clean)) {
+        await onToolCallRef.current({
           name: 'run_project_in_studio',
           args: { action: 'fix_errors' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Scanning and fixing project errors in terminal.');
-        }
+        speakReply(
+          isTa
+            ? 'பிழைகளை சரிசெய்ய டெர்மினலை திறந்துவிட்டேன்.'
+            : 'Scanning and fixing project errors in terminal.'
+        );
       } else if (/(terminal|powershell|டெர்மினல்)/i.test(clean)) {
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'run_project_in_studio',
           args: { action: 'open_terminal' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Opening PowerShell terminal.');
-        }
+        speakReply(isTa ? 'டெர்மினலை திறந்துவிட்டேன்.' : 'Opening PowerShell terminal.');
       } else if (/(preview|பிரிவியூ|run project|run my project|ப்ராஜெக்ட்.*ரன்|ரன் பண்ணு)/i.test(clean)) {
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'run_project_in_studio',
           args: { action: /preview|பிரிவியூ/i.test(clean) ? 'live_preview' : 'run_project' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Opening live React project preview.');
-        }
+        speakReply(
+          isTa
+            ? 'லைவ் ரியாக்ட் பிரிவியூவை திறந்துவிட்டேன்.'
+            : 'Opening live React project preview.'
+        );
       } else if (/(readme|index\.html)/i.test(lower)) {
         const fileMatch = clean.match(/([\w./-]+\.(?:md|html?|tsx|jsx|css|json))/i);
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'run_project_in_studio',
           args: { action: 'view_file', filePath: fileMatch?.[1] || 'README.md' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Opening the requested file on the editing page.');
-        }
-      } else if (/(mobile|phone|desktop|laptop|tablet|டெஸ்க்டாப்|மொபைல்)/i.test(clean) && /(convert|switch|reflow|adapt|change|மாத்து)/i.test(clean)) {
-        const device = /mobile|phone|மொபைல்/i.test(clean)
+        speakReply(
+          isTa ? 'கோப்பை எடிட்டிங் பக்கத்தில் திறந்துவிட்டேன்.' : 'Opening the requested file.'
+        );
+      } else if (/(mobile|phone|desktop|laptop|tablet|டெஸ்க்டாப்|மொபைல்|போன்)/i.test(clean) && /(convert|switch|reflow|adapt|change|மாத்து|மாற்று)/i.test(clean)) {
+        const device = /mobile|phone|மொபைல்|போன்/i.test(clean)
           ? 'mobile'
           : /tablet/i.test(clean)
             ? 'tablet'
             : /laptop/i.test(clean)
               ? 'laptop'
               : 'desktop';
-        onToolCallRef.current({
+        await onToolCallRef.current({
           name: 'reflow_design_to_device',
           args: { device, scope: 'project' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice(`Converted layout to ${device} viewport.`);
-        }
-      } else if (/(create|build|design|make|generate|உருவாக்கு|டிசைன்)/i.test(clean)) {
-        onToolCallRef.current({
+        speakReply(
+          isTa
+            ? `${device} அளவிற்கு டிசைனை மாற்றிவிட்டேன்.`
+            : `Converted layout to ${device} viewport.`
+        );
+      } else if (/(create|build|design|make|generate|உருவாக்கு|டிசைன்|கிரியேட்)/i.test(clean) && !/(கலர்|color|நிறம்|பட்டன்|button|background|பேக்ரவுண்ட்)/i.test(clean)) {
+        await onToolCallRef.current({
           name: 'generate_custom_design',
           args: { prompt: clean, device: studioContextRef.current?.activeDevice || 'desktop' },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Planning and building your requested design.');
-        }
+        speakReply(
+          isTa
+            ? 'நீங்கள் கேட்ட புதிய டிசைனை உருவாக்குகிறேன்.'
+            : 'Planning and building your requested design.'
+        );
       } else {
         const execRes = await onToolCallRef.current({
-          name: 'update_selected_component_ai',
+          name: 'self_update_canvas',
           args: { instruction: clean },
         });
-        if (!mutedOutputRef.current) {
-          speakWithVibeVoice(
-            execRes?.message || 'Checked your voice request on the active element.'
+        if (execRes?.verified) {
+          speakReply(
+            isTa
+              ? 'உங்கள் விருப்பப்படி டிசைனை மாற்றிவிட்டேன்.'
+              : execRes.message || 'Updated your design.'
+          );
+        } else {
+          speakReply(
+            isTa
+              ? 'கேன்வாஸில் எந்த மாற்றமும் பொருந்தவில்லை. தெளிவாக மீண்டும் கூறுங்கள்.'
+              : execRes?.message || 'Please specify the element or color change you want.'
           );
         }
       }
     },
-    [onNotify]
+    [speakReply]
   );
 
   /**
@@ -643,7 +811,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
    * Works reliably on Vercel (no WebSocket server required), Chrome, Edge, Safari, and offline.
    */
   const startSmartSpeechSession = useCallback(() => {
-    // Release any raw getUserMedia stream & failed WS first so the mic hardware is free for SpeechRecognition
     releaseMediaAndSocket();
 
     const win = window as unknown as {
@@ -664,18 +831,15 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     speechRecRef.current = rec;
     isLiveRef.current = true;
     offlineVoiceActiveRef.current = true;
-    setOfflineVoiceActive(true);
     setStatus('live');
     setAudioLevel(0.32);
-    onNotify(
-      `DesignX Voice Listening (${voiceLangRef.current === 'ta-IN' ? 'Tamil' : 'English'})`
-    );
 
     let lastTranscript = '';
     let lastTranscriptAt = 0;
 
     rec.onresult = (ev) => {
-      if (typeof window !== 'undefined' && window.speechSynthesis?.speaking) {
+      // Ignore microphone pickup while Jarvis is speaking via TTS audio or Web Speech
+      if (isTtsAudioPlaying()) {
         return;
       }
       const idx = ev.results.length - 1;
@@ -698,7 +862,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
     rec.onerror = (ev) => {
       const code = ev?.error || '';
-      // Ignore normal silence/pause events — onend will seamlessly keep listening alive
       if (code === 'no-speech' || code === 'aborted') {
         return;
       }
@@ -710,10 +873,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       if (code === 'audio-capture') {
         onNotify('No microphone detected. Check your microphone input device.');
         stopSession();
-        return;
-      }
-      if (isLiveRef.current) {
-        onNotify(`Voice listener paused (${code || 'network'}) — retrying...`);
       }
     };
 
@@ -748,7 +907,6 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
     setStatus('connecting');
 
-    // Immediately use Smart Speech + HTTPS AI mode when offline, on Vercel static hosting, or if WS already proved unavailable
     const isVercelHost =
       typeof window !== 'undefined' && /\.vercel\.app$/i.test(window.location.hostname);
     if ((typeof navigator !== 'undefined' && !navigator.onLine) || isVercelHost || wsUnavailableRef.current) {
@@ -798,10 +956,20 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
             offlineVoiceActiveRef.current = false;
             setStatus('live');
 
-            if (studioContextRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
-              wsRef.current.send(
-                JSON.stringify({ type: 'context', ...studioContextRef.current })
-              );
+            if (wsRef.current?.readyState === WebSocket.OPEN) {
+              if (studioContextRef.current) {
+                wsRef.current.send(
+                  JSON.stringify({
+                    type: 'context',
+                    lang: voiceLangRef.current,
+                    ...studioContextRef.current,
+                  })
+                );
+              } else {
+                wsRef.current.send(
+                  JSON.stringify({ type: 'lang', lang: voiceLangRef.current })
+                );
+              }
             }
 
             const AudioCtx =
@@ -889,177 +1057,455 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     }
   };
 
+  const toggleLanguage = (nextLang?: 'en-US' | 'ta-IN') => {
+    setVoiceLang((prev) => nextLang ?? (prev === 'en-US' ? 'ta-IN' : 'en-US'));
+  };
+
+  const toggleIconPref = (key: OrbitalIconKey) => {
+    setMicPrefs((prev) => ({
+      ...prev,
+      enabledIcons: {
+        ...prev.enabledIcons,
+        [key]: !prev.enabledIcons[key],
+      },
+    }));
+  };
+
+  const setAllIcons = (enabled: boolean) => {
+    setMicPrefs((prev) => ({
+      ...prev,
+      showLoadingRing: enabled,
+      enabledIcons: {
+        research: enabled,
+        design: enabled,
+        code: enabled,
+        bugfix: enabled,
+        test: enabled,
+      },
+    }));
+  };
+
   const energy = Math.max(audioLevel, aiSpeaking ? 0.55 : 0);
   const showOrbitalPipeline = isProcessing || aiStage !== 'idle';
+  const showOrbitalIcons = showOrbitalPipeline || settingsOpen;
+  const visibleOrbitalStages = ORBITAL_STAGES.filter((s) => micPrefs.enabledIcons[s.id]);
+  const orbGradient = `linear-gradient(135deg, ${micPrefs.micColor}, ${micPrefs.micAccent})`;
 
   return (
-    <div
-      style={{ left: orbPos.x, top: orbPos.y }}
-      className="fixed z-50 flex items-center gap-1.5 pointer-events-none select-none touch-none"
-    >
-      {/* Language Switch (EN / Tamil) when Smart Speech mode is active (e.g. Vercel) */}
-      {status === 'live' && offlineVoiceActive && (
-        <button
-          type="button"
-          onClick={() => setVoiceLang((prev) => (prev === 'en-US' ? 'ta-IN' : 'en-US'))}
-          title={
-            voiceLang === 'ta-IN'
-              ? 'Speaking in Tamil (ta-IN) — click to switch to English'
-              : 'Speaking in English (en-US) — click to switch to Tamil'
-          }
-          className="pointer-events-auto h-6 px-1.5 rounded-full bg-[#0C1226]/90 border border-cyan-400/35 text-[10px] font-bold text-cyan-200 hover:text-white flex items-center justify-center shadow-lg backdrop-blur-md transition-transform hover:scale-105 cursor-pointer"
-        >
-          {voiceLang === 'ta-IN' ? 'த' : 'EN'}
-        </button>
-      )}
+    <>
+      <div
+        style={{ left: orbPos.x, top: orbPos.y }}
+        className="fixed z-50 flex items-center gap-1.5 pointer-events-none select-none touch-none"
+      >
+        {/* Live Language Switch (EN / தமிழ்) directly beside the mic anytime when Live */}
+        {status === 'live' && (
+          <button
+            type="button"
+            onClick={() => toggleLanguage()}
+            title={
+              voiceLang === 'ta-IN'
+                ? 'Speaking Tamil (ta-IN) — click to switch to English mid-call'
+                : 'Speaking English (en-US) — click to switch to Tamil mid-call'
+            }
+            style={{ borderColor: `${micPrefs.micAccent}66` }}
+            className="pointer-events-auto h-6 px-2 rounded-full bg-[#0C1226]/92 border text-[10px] font-bold text-white flex items-center gap-1 shadow-lg backdrop-blur-md transition-transform hover:scale-105 cursor-pointer"
+          >
+            <span className={voiceLang === 'en-US' ? 'text-cyan-300' : 'text-slate-400'}>EN</span>
+            <span className="text-slate-600">/</span>
+            <span className={voiceLang === 'ta-IN' ? 'text-cyan-300' : 'text-slate-400'}>த</span>
+          </button>
+        )}
 
-      {/* Optional silent mute toggle only while live */}
-      {status === 'live' && (
-        <button
-          type="button"
-          onClick={() => setMutedOutput((v) => !v)}
-          title={mutedOutput ? 'Unmute Jarvis voice' : 'Mute Jarvis voice'}
-          className="pointer-events-auto w-6 h-6 rounded-full bg-[#0C1226]/90 border border-white/15 text-slate-300 hover:text-white flex items-center justify-center shadow-lg backdrop-blur-md transition-transform hover:scale-110"
-        >
-          {mutedOutput ? (
-            <VolumeX className="w-3 h-3 text-rose-400" />
-          ) : (
-            <Volume2 className="w-3 h-3 text-cyan-300" />
-          )}
-        </button>
-      )}
+        {/* Voice output Mute / Unmute toggle when Live */}
+        {status === 'live' && (
+          <button
+            type="button"
+            onClick={() => setMutedOutput((v) => !v)}
+            title={mutedOutput ? 'Unmute voice replies' : 'Mute voice replies'}
+            className="pointer-events-auto w-6 h-6 rounded-full bg-[#0C1226]/92 border border-white/15 text-slate-300 hover:text-white flex items-center justify-center shadow-lg backdrop-blur-md transition-transform hover:scale-110 cursor-pointer"
+          >
+            {mutedOutput ? (
+              <VolumeX className="w-3 h-3 text-rose-400" />
+            ) : (
+              <Volume2 className="w-3 h-3 text-cyan-300" />
+            )}
+          </button>
+        )}
 
-      {/* Compact Voice Orb (36px) with Icon-Only Orbital Checkpoints during AI build */}
-      <div className="relative pointer-events-auto flex items-center justify-center">
-        {showOrbitalPipeline && (
-          <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-            {ORBITAL_STAGES.map((stage) => {
-              const rad = (stage.angleDeg * Math.PI) / 180;
-              const radius = 30;
-              const dx = Math.round(Math.cos(rad) * radius);
-              const dy = Math.round(Math.sin(rad) * radius);
-              const nodeStatus = getStageStatus(stage.id, aiStage, isProcessing);
-              const isActive = nodeStatus === 'active';
-              const isDone = nodeStatus === 'done';
-              const StageIcon = stage.Icon;
+        {/* Compact Voice Orb (36px) with User-Filtered Orbital Icons & Ring */}
+        <div className="relative pointer-events-auto flex items-center justify-center">
+          {showOrbitalIcons && visibleOrbitalStages.length > 0 && (
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+              {visibleOrbitalStages.map((stage) => {
+                const rad = (stage.angleDeg * Math.PI) / 180;
+                const radius = 30;
+                const dx = Math.round(Math.cos(rad) * radius);
+                const dy = Math.round(Math.sin(rad) * radius);
+                const nodeStatus = getStageStatus(stage.id, aiStage, isProcessing);
+                const isActive = nodeStatus === 'active';
+                const isDone = nodeStatus === 'done';
+                const StageIcon = stage.Icon;
 
-              return (
-                <div
-                  key={stage.id}
-                  style={{
-                    transform: `translate(${dx}px, ${dy}px)`,
-                  }}
-                  title={stage.label}
-                  aria-label={stage.label}
-                  className="absolute flex items-center justify-center transition-all duration-300"
-                >
-                  <div className="relative flex items-center justify-center">
-                    {isActive && (
-                      <span className="absolute -inset-1 rounded-full border border-cyan-300/80 animate-ping" />
-                    )}
-                    <div
-                      className={`w-5 h-5 rounded-full border flex items-center justify-center shadow-md transition-all ${
-                        isDone
-                          ? 'bg-emerald-500 border-emerald-200 text-white shadow-[0_0_12px_rgba(16,185,129,0.8)]'
-                          : isActive
-                            ? 'bg-cyan-400 border-white text-slate-950 animate-pulse shadow-[0_0_14px_rgba(34,211,238,0.95)] scale-110'
-                            : 'bg-[#0B1226]/95 border-slate-500/55 text-slate-400'
-                      }`}
-                    >
-                      <StageIcon className="w-2.5 h-2.5" />
+                return (
+                  <div
+                    key={stage.id}
+                    style={{
+                      transform: `translate(${dx}px, ${dy}px)`,
+                    }}
+                    title={stage.label}
+                    aria-label={stage.label}
+                    className="absolute flex items-center justify-center transition-all duration-300"
+                  >
+                    <div className="relative flex items-center justify-center">
+                      {isActive && (
+                        <span
+                          style={{ borderColor: micPrefs.micAccent }}
+                          className="absolute -inset-1 rounded-full border opacity-80 animate-ping"
+                        />
+                      )}
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center shadow-md transition-all ${
+                          isDone
+                            ? 'bg-emerald-500 border-emerald-200 text-white shadow-[0_0_12px_rgba(16,185,129,0.8)]'
+                            : isActive
+                              ? 'bg-cyan-400 border-white text-slate-950 animate-pulse shadow-[0_0_14px_rgba(34,211,238,0.95)] scale-110'
+                              : 'bg-[#0B1226]/95 border-slate-500/55 text-slate-400'
+                        }`}
+                      >
+                        <StageIcon className="w-2.5 h-2.5" />
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {showOrbitalPipeline && (
-          <>
-            <div className="absolute -inset-2 rounded-full border-[2px] border-cyan-400/20 border-t-cyan-300 border-r-violet-400 animate-spin pointer-events-none" />
-            <div className="absolute -inset-1 rounded-full border border-fuchsia-400/20 border-b-fuchsia-400 border-l-cyan-300 animate-spin pointer-events-none" />
-            <div className="absolute inset-0 rounded-full bg-cyan-400/30 blur-md animate-pulse pointer-events-none" />
-          </>
-        )}
-
-        {!showOrbitalPipeline && status === 'live' && (
-          <>
-            <div
-              style={{
-                transform: `scale(${1.24 + energy * 0.75})`,
-                opacity: 0.35 + energy * 0.45,
-              }}
-              className="absolute inset-0 rounded-full bg-gradient-to-tr from-cyan-400 via-violet-500 to-fuchsia-500 blur-lg transition-transform duration-100 pointer-events-none"
-            />
-            <div
-              style={{
-                transform: `scale(${1.1 + energy * 0.4})`,
-              }}
-              className="absolute -inset-1 rounded-full bg-conic from-cyan-400 via-fuchsia-500 via-violet-500 to-cyan-400 opacity-85 blur-[2px] animate-spin pointer-events-none"
-            />
-            <div
-              style={{
-                transform: `scale(${1.04 + energy * 0.5})`,
-              }}
-              className="absolute -inset-0.5 rounded-full border border-cyan-300/60 animate-ping pointer-events-none"
-            />
-          </>
-        )}
-
-        <button
-          type="button"
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            dragRef.current = {
-              active: true,
-              moved: false,
-              startX: e.clientX,
-              startY: e.clientY,
-              origX: orbPos.x,
-              origY: orbPos.y,
-            };
-          }}
-          onClick={() => {
-            if (suppressNextClickRef.current) {
-              suppressNextClickRef.current = false;
-              return;
-            }
-            startSession();
-          }}
-          title={
-            showOrbitalPipeline
-              ? `Jarvis Stage: ${aiStage === 'idle' ? 'Building' : aiStage.toUpperCase()}... (Drag orb anywhere)`
-              : status === 'live'
-                ? offlineVoiceActive
-                  ? 'VibeVoice Offline Listening Active — Tap to Stop'
-                  : 'Jarvis Live Voice Active — Tap to Stop · Drag to Move'
-                : 'Tap to Talk Live with Jarvis · Drag Anywhere to Reposition'
-          }
-          className={`relative w-9 h-9 rounded-full flex items-center justify-center text-white border transition-shadow duration-200 ${
-            isDraggingOrb ? 'cursor-grabbing scale-110 ring-2 ring-cyan-300/80' : 'cursor-grab'
-          } ${
-            showOrbitalPipeline
-              ? 'bg-[#0B1228] border-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.8)] scale-105'
-              : status === 'live'
-                ? 'bg-gradient-to-tr from-[#06B6D4] via-[#7C3AED] to-[#EC4899] border-white/60 shadow-[0_0_24px_rgba(34,211,238,0.85)] scale-105'
-                : status === 'connecting'
-                  ? 'bg-[#141B36] border-cyan-400/60 shadow-[0_0_16px_rgba(34,211,238,0.35)]'
-                  : 'bg-gradient-to-tr from-[#6D4AFF] via-[#7C3AED] to-[#22D3EE] border-white/25 shadow-[0_6px_22px_rgba(109,74,255,0.55)] hover:scale-110 active:scale-95'
-          }`}
-        >
-          {showOrbitalPipeline ? (
-            <Loader2 className="w-4 h-4 animate-spin text-cyan-300" />
-          ) : status === 'connecting' ? (
-            <Loader2 className="w-4 h-4 animate-spin text-cyan-300" />
-          ) : status === 'live' ? (
-            <MicOff className="w-4 h-4 drop-shadow" />
-          ) : (
-            <Mic className="w-4 h-4" />
+                );
+              })}
+            </div>
           )}
-        </button>
+
+          {showOrbitalPipeline && micPrefs.showLoadingRing && (
+            <>
+              <div
+                style={{
+                  borderTopColor: micPrefs.micAccent,
+                  borderRightColor: micPrefs.micColor,
+                }}
+                className="absolute -inset-2 rounded-full border-[2px] border-white/10 animate-spin pointer-events-none"
+              />
+              <div
+                style={{
+                  borderBottomColor: micPrefs.micColor,
+                  borderLeftColor: micPrefs.micAccent,
+                }}
+                className="absolute -inset-1 rounded-full border border-white/10 animate-spin pointer-events-none"
+              />
+              <div
+                style={{ backgroundColor: micPrefs.micAccent }}
+                className="absolute inset-0 rounded-full opacity-30 blur-md animate-pulse pointer-events-none"
+              />
+            </>
+          )}
+
+          {!showOrbitalPipeline && status === 'live' && micPrefs.showLoadingRing && (
+            <>
+              <div
+                style={{
+                  transform: `scale(${1.24 + energy * 0.75})`,
+                  opacity: 0.35 + energy * 0.45,
+                  background: orbGradient,
+                }}
+                className="absolute inset-0 rounded-full blur-lg transition-transform duration-100 pointer-events-none"
+              />
+              <div
+                style={{
+                  transform: `scale(${1.1 + energy * 0.4})`,
+                  background: `conic-gradient(${micPrefs.micAccent}, ${micPrefs.micColor}, ${micPrefs.micAccent})`,
+                }}
+                className="absolute -inset-1 rounded-full opacity-85 blur-[2px] animate-spin pointer-events-none"
+              />
+              <div
+                style={{
+                  transform: `scale(${1.04 + energy * 0.5})`,
+                  borderColor: micPrefs.micAccent,
+                }}
+                className="absolute -inset-0.5 rounded-full border opacity-60 animate-ping pointer-events-none"
+              />
+            </>
+          )}
+
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              dragRef.current = {
+                active: true,
+                moved: false,
+                startX: e.clientX,
+                startY: e.clientY,
+                origX: orbPos.x,
+                origY: orbPos.y,
+              };
+            }}
+            onClick={() => {
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
+              startSession();
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setSettingsPos({
+                x: Math.max(12, orbPos.x - 270),
+                y: Math.min(window.innerHeight - 360, orbPos.y + 44),
+              });
+              setSettingsOpen((prev) => !prev);
+            }}
+            style={
+              showOrbitalPipeline
+                ? {
+                    backgroundColor: '#0B1228',
+                    borderColor: micPrefs.micAccent,
+                    boxShadow: `0 0 22px ${micPrefs.micAccent}AA`,
+                  }
+                : status === 'live'
+                  ? {
+                      background: orbGradient,
+                      borderColor: 'rgba(255,255,255,0.65)',
+                      boxShadow: `0 0 24px ${micPrefs.micAccent}CC`,
+                    }
+                  : status === 'connecting'
+                    ? {
+                        backgroundColor: '#141B36',
+                        borderColor: micPrefs.micAccent,
+                        boxShadow: `0 0 16px ${micPrefs.micAccent}66`,
+                      }
+                    : {
+                        background: orbGradient,
+                        borderColor: 'rgba(255,255,255,0.28)',
+                        boxShadow: `0 6px 22px ${micPrefs.micColor}88`,
+                      }
+            }
+            title="Left-click: Talk · Right-click: Mic Settings · Drag to Move"
+            className={`relative w-9 h-9 rounded-full flex items-center justify-center text-white border transition-transform duration-200 ${
+              isDraggingOrb ? 'cursor-grabbing scale-110 ring-2 ring-cyan-300/80' : 'cursor-grab'
+            } ${status === 'idle' && !showOrbitalPipeline ? 'hover:scale-110 active:scale-95' : 'scale-105'}`}
+          >
+            {showOrbitalPipeline && micPrefs.showLoadingRing ? (
+              <Loader2 className="w-4 h-4 animate-spin text-white" />
+            ) : status === 'connecting' ? (
+              <Loader2 className="w-4 h-4 animate-spin text-white" />
+            ) : status === 'live' ? (
+              <MicOff className="w-4 h-4 drop-shadow" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </button>
+        </div>
       </div>
-    </div>
+
+      {/* Right-Click Movable Mic Settings Popup */}
+      {settingsOpen && (
+        <MovableContextPopup
+          initialX={settingsPos.x}
+          initialY={settingsPos.y}
+          storageKey="designx_mic_settings_popup_v1"
+          headerIcon={<Settings2 className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+          headerTitle="Voice & Mic Settings"
+          onClose={() => setSettingsOpen(false)}
+          className="w-[300px] rounded-2xl bg-[#0D1326]/95 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.65)] backdrop-blur-xl overflow-hidden text-xs text-slate-200"
+        >
+          <div className="p-3.5 space-y-3.5">
+            {/* 1. Language Switcher */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                <span className="flex items-center gap-1.5">
+                  <Languages className="w-3.5 h-3.5 text-cyan-300" />
+                  Voice Language
+                </span>
+                <span className="text-[10px] text-cyan-300/90">
+                  {status === 'live' ? 'Live switchable' : 'Ready'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 bg-[#080C18] p-1 rounded-xl border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => toggleLanguage('en-US')}
+                  className={`py-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                    voiceLang === 'en-US'
+                      ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  English (US)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleLanguage('ta-IN')}
+                  className={`py-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer ${
+                    voiceLang === 'ta-IN'
+                      ? 'bg-gradient-to-r from-violet-600 to-cyan-500 text-white shadow'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  தமிழ் (Tamil)
+                </button>
+              </div>
+            </div>
+
+            {/* 2. Voice Audio Output Toggle */}
+            <div className="flex items-center justify-between px-2.5 py-2 rounded-xl bg-white/5 border border-white/10">
+              <div className="flex items-center gap-2">
+                {mutedOutput ? (
+                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 text-cyan-300" />
+                )}
+                <span className="text-[11px] font-medium text-slate-200">Spoken Voice Reply</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMutedOutput((v) => !v)}
+                className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                  !mutedOutput
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
+                    : 'bg-rose-500/20 text-rose-300 border border-rose-400/35'
+                }`}
+              >
+                {mutedOutput ? 'Muted' : 'On'}
+              </button>
+            </div>
+
+            {/* 3. Mic Color Customizer */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                <span className="flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+                  Mic Orb Color
+                </span>
+                <label className="flex items-center gap-1.5 cursor-pointer text-[10px] text-slate-400 hover:text-white">
+                  <span>Custom</span>
+                  <input
+                    type="color"
+                    value={micPrefs.micColor}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setMicPrefs((prev) => ({
+                        ...prev,
+                        micColor: val,
+                        micAccent: val,
+                      }));
+                    }}
+                    className="w-5 h-5 rounded cursor-pointer bg-transparent border-0 p-0"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-6 gap-1.5">
+                {MIC_COLOR_PRESETS.map((preset) => {
+                  const selected =
+                    micPrefs.micColor.toLowerCase() === preset.color.toLowerCase() &&
+                    micPrefs.micAccent.toLowerCase() === preset.accent.toLowerCase();
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      title={preset.label}
+                      onClick={() =>
+                        setMicPrefs((prev) => ({
+                          ...prev,
+                          micColor: preset.color,
+                          micAccent: preset.accent,
+                        }))
+                      }
+                      style={{
+                        background: `linear-gradient(135deg, ${preset.color}, ${preset.accent})`,
+                      }}
+                      className={`h-7 rounded-lg border flex items-center justify-center transition-transform hover:scale-105 cursor-pointer ${
+                        selected ? 'border-white ring-2 ring-cyan-300/70' : 'border-white/20'
+                      }`}
+                    >
+                      {selected && <Check className="w-3 h-3 text-white drop-shadow" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 4. Surrounding Icons & Loading Ring Visibility */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-slate-300">
+                  Surrounding Icons
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setAllIcons(true)}
+                    className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[10px] text-slate-200 cursor-pointer"
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllIcons(false)}
+                    className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 text-[10px] text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                {/* Loading Ring Switch */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMicPrefs((prev) => ({ ...prev, showLoadingRing: !prev.showLoadingRing }))
+                  }
+                  className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <span className="flex items-center gap-2 text-[11px] text-slate-200">
+                    <RefreshCw className="w-3.5 h-3.5 text-cyan-300" />
+                    Loading / Glow Ring
+                  </span>
+                  <span
+                    className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                      micPrefs.showLoadingRing ? 'bg-cyan-500 justify-end' : 'bg-slate-700 justify-start'
+                    }`}
+                  >
+                    <span className="w-3 h-3 rounded-full bg-white shadow" />
+                  </span>
+                </button>
+
+                {/* Individual Stage Icons */}
+                {ORBITAL_STAGES.map((stage) => {
+                  const Icon = stage.Icon;
+                  const on = micPrefs.enabledIcons[stage.id];
+                  return (
+                    <button
+                      key={stage.id}
+                      type="button"
+                      onClick={() => toggleIconPref(stage.id)}
+                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2 text-[11px] text-slate-200">
+                        <Icon className="w-3.5 h-3.5 text-slate-300" />
+                        {stage.label}
+                      </span>
+                      <span
+                        className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center ${
+                          on ? 'bg-cyan-500 justify-end' : 'bg-slate-700 justify-start'
+                        }`}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white shadow" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </MovableContextPopup>
+      )}
+    </>
   );
 };
-

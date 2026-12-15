@@ -4076,7 +4076,7 @@ function JarvisStudioWorkspace() {
     };
   }, []);
 
-  // Live Studio Context sent to Jarvis Voice so Jarvis ALWAYS knows the selected device & component
+  // Live Studio Context sent to Jarvis Voice so Jarvis ALWAYS knows the selected device, frame elements & component
   const studioVoiceContext = useMemo<StudioVoiceContext>(() => {
     const fr = selectedFrame || activePage.frames[0];
     return {
@@ -4086,6 +4086,11 @@ function JarvisStudioWorkspace() {
       frameName: fr?.name || 'Active Frame',
       selectedElementName: selectedElement?.name,
       selectedElementType: selectedElement?.type,
+      elementsSummary: (fr?.elements || []).slice(0, 24).map((el) => ({
+        name: el.name,
+        type: el.type,
+        text: el.props?.text ? String(el.props.text).slice(0, 48) : undefined,
+      })),
     };
   }, [selectedFrame, activePage.frames, selectedElement]);
 
