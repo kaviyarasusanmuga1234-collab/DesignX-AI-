@@ -371,21 +371,13 @@ function JarvisStudioWorkspace() {
       window.clearTimeout(stageResetTimerRef.current);
       stageResetTimerRef.current = null;
     }
-    setAiStage('research');
-    await new Promise((r) => setTimeout(r, 240));
     setAiStage('design');
-    await new Promise((r) => setTimeout(r, 240));
-    setAiStage('code');
     try {
       const result = await work();
-      setAiStage('bugfix');
-      await new Promise((r) => setTimeout(r, 220));
-      setAiStage('test');
-      await new Promise((r) => setTimeout(r, 220));
       setAiStage('complete');
       stageResetTimerRef.current = window.setTimeout(() => {
         setAiStage('idle');
-      }, 2400);
+      }, 900);
       return result;
     } catch (err) {
       setAiStage('idle');

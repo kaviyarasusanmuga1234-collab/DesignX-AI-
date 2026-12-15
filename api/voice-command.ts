@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 interface VercelReq {
   method?: string;
@@ -92,6 +92,7 @@ Pick the single best matching tool call and return valid JSON with "toolCalls" (
       config: {
         systemInstruction: systemPrompt,
         responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
         responseSchema: {
           type: Type.OBJECT,
           properties: {

@@ -143,7 +143,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'studio-engines',
-                test: /[\\/]src[\\/]utils[\\/](reactProjectRunner|codeGenerator|offlineAiEngine|aiClient)/,
+                test: /[\\/]src[\\/]utils[\\/](reactProjectRunner|codeGenerator|offlineAiEngine|aiClient|instantBlueprintEngine)/,
                 priority: 8,
               },
             ],

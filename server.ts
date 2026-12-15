@@ -341,7 +341,7 @@ User Command: "${command}"`;
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
 
@@ -355,12 +355,22 @@ User Command: "${command}"`;
   }
 });
 
+// Fast in-memory cache for repeated site prompts (10 min TTL)
+const siteGenCache = new Map<string, { data: unknown; expiresAt: number }>();
+
 // ---------- AI WEBSITE / MULTI-FRAME GENERATOR ----------
 app.post('/api/ai/generate-site', async (req, res) => {
   try {
     const { prompt, device = 'mobile' } = req.body ?? {};
     if (!prompt || typeof prompt !== 'string') {
       res.status(400).json({ error: 'Design prompt is required' });
+      return;
+    }
+
+    const cacheKey = `${String(device).toLowerCase()}::${prompt.trim().toLowerCase()}`;
+    const cached = siteGenCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.data);
       return;
     }
 
@@ -378,83 +388,30 @@ app.post('/api/ai/generate-site', async (req, res) => {
     const frameW = dims.w;
     const frameH = dims.h;
 
-    const systemInstruction = `You are Jarvis, Principal UI/UX Architect in Jarvis Code Studio.
-Generate a BRAND-NEW, ORIGINAL, richly detailed, brand-accurate editable multi-frame website or mobile app design (2 to 3 connected screens) tailored EXCLUSIVELY to the user's request and STRICTLY designed for the selected device "${device}" (${frameW}x${frameH}) — NEVER return generic boilerplate!
-For example, if the user asks for a "Flipkart-style e-commerce website" on Mobile, build a native mobile shopping layout inside 390x844; on Desktop/Laptop, build a wide multi-column desktop storefront inside ${frameW}x${frameH}!
-
-Every frame must have clean visual hierarchy, generous spacing, zero overlapping elements, cohesive color styling matching the brand/domain asked, and rich editable components fitting strictly within width=${frameW}, height=${frameH}.
-Frame dimensions: width=${frameW}, height=${frameH}.
-Place frame 1 at x: 70, y: 70. Place frame 2 at x: ${70 + frameW + 140}, y: 70. Place frame 3 at x: ${70 + (frameW + 140) * 2}, y: 70.
-
-Supported element types (use ALL relevant ones for maximum realism):
-text, button, input, password, searchbar, navbar, sidebar, footer, header, card, pricing-card, product-card, profile-card, modal, tabs, table, form, chart, slider, gallery, image, video, audio, toggle, checkbox, radio, dropdown, rectangle, rounded-rect, pill, circle, star, heart, shield, lightning, ribbon, speech-bubble, wave, icon.
-
-Return ONLY valid JSON:
-{
-  "pageName": "Short Flow Title",
-  "summary": "Brief description of generated screens",
-  "frames": [
-    {
-      "id": "gen_f1",
-      "name": "Frame 1 - Home",
-      "device": "${device}",
-      "x": 70,
-      "y": 70,
-      "width": ${frameW},
-      "height": ${frameH},
-      "backgroundType": "solid",
-      "backgroundColor": "#0A0E1C",
-      "gradient": "linear-gradient(160deg, #0D1226 0%, #17143A 55%, #071923 100%)",
-      "elements": [
-        {
-          "id": "gen_e1",
-          "type": "text",
-          "name": "Headline",
-          "x": 28,
-          "y": 60,
-          "width": 334,
-          "height": 48,
-          "text": "...",
-          "subtitle": "...",
-          "placeholder": "...",
-          "price": "$49",
-          "ctaText": "Continue",
-          "fontSize": 28,
-          "fontWeight": 700,
-          "textAlign": "left",
-          "color": "#FFFFFF",
-          "fillType": "none",
-          "backgroundColor": "#141C34",
-          "gradient": "linear-gradient(90deg, #6D4AFF 0%, #22D3EE 100%)",
-          "borderRadius": 14,
-          "glassmorphism": false
-        }
-      ]
-    }
-  ],
-  "connections": [
-    {
-      "fromFrameId": "gen_f1",
-      "fromElementId": "gen_btn_id",
-      "toFrameId": "gen_f2",
-      "trigger": "onClick",
-      "action": "navigate",
-      "transition": "smartAnimate"
-    }
-  ]
-}`;
+    const systemInstruction = `You are Jarvis, Principal UI/UX Architect in DesignX Studio.
+Generate a clean, brand-accurate, non-overlapping 2-screen editable UI design tailored to the prompt for device "${device}" (${frameW}x${frameH}).
+Frame 1 at x:70,y:70; Frame 2 at x:${70 + frameW + 140},y:70. Keep 6-10 elements per frame strictly inside width=${frameW},height=${frameH}.
+Allowed types: text,button,input,password,searchbar,navbar,footer,card,pricing-card,product-card,profile-card,tabs,table,chart,image,toggle,checkbox.
+Return ONLY compact valid JSON:
+{"pageName":"...","summary":"...","frames":[{"id":"gen_f1","name":"...","device":"${device}","x":70,"y":70,"width":${frameW},"height":${frameH},"backgroundType":"gradient","backgroundColor":"#0A0E1C","gradient":"linear-gradient(155deg,#0B1120 0%,#151B38 100%)","elements":[{"id":"gen_e1","type":"text","name":"...","x":28,"y":60,"width":334,"height":44,"text":"...","subtitle":"...","placeholder":"...","price":"$49","ctaText":"Continue","fontSize":26,"fontWeight":700,"color":"#FFFFFF","fillType":"none","backgroundColor":"#141C34","gradient":"linear-gradient(90deg,#6D4AFF 0%,#22D3EE 100%)","borderRadius":14}]}],"connections":[{"fromFrameId":"gen_f1","fromElementId":"gen_btn","toFrameId":"gen_f2","trigger":"onClick","action":"navigate","transition":"smartAnimate"}]}`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
-      contents: `Create a completely custom, original design for: ${prompt}`,
+      contents: `Design for ${device}: ${prompt}`,
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        maxOutputTokens: 3200,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
 
     const parsed = extractJson(response.text || '{}');
+    siteGenCache.set(cacheKey, { data: parsed, expiresAt: Date.now() + 10 * 60 * 1000 });
+    if (siteGenCache.size > 40) {
+      const oldestKey = siteGenCache.keys().next().value;
+      if (oldestKey) siteGenCache.delete(oldestKey);
+    }
     res.json(parsed);
   } catch (err) {
     console.error('AI site generation error:', err);
@@ -1864,7 +1821,7 @@ Return ONLY valid JSON with { "pageName", "summary", "frames": [...], "connectio
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
       },
     });
 

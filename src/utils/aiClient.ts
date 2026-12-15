@@ -1,12 +1,122 @@
 import { authFetch } from '../lib/firebase';
 import { AICommandResponse, DesignPage, DesignProject, DeviceType } from '../types/design';
 import {
+  buildInstantSiteBlueprint,
+  detectBlueprintCategory,
+} from './instantBlueprintEngine';
+import {
   generateOfflineArtSvg,
   generateOfflineSiteBlueprint,
   isOfflineAiPreferred,
   queryLocalLlamafile,
   runOfflineCommand,
 } from './offlineAiEngine';
+
+function tryInstantCommandFastPath(payload: {
+  command: string;
+  page: DesignPage;
+  selectedFrameId: string | null;
+  selectedElementId: string | null;
+}): AICommandResponse | null {
+  const cmd = (payload.command || '').trim();
+  if (!cmd) return null;
+  const lower = cmd.toLowerCase();
+
+  // 1. Instant multi-screen / page creation (e-commerce, login, dashboard, portfolio, food, fintech, landing)
+  const isCreationIntent =
+    /(create|build|make|design|generate|new|உருவாக்கு|கிரியேட்|பண்ணு|டிசைன்)/i.test(cmd);
+  const category = detectBlueprintCategory(cmd);
+  if (isCreationIntent && category && !payload.selectedElementId) {
+    const activeFrame =
+      payload.page.frames.find((f) => f.id === payload.selectedFrameId) ||
+      payload.page.frames[0];
+    const targetDevice: DeviceType = /mobile|phone|மொபைல்/i.test(lower)
+      ? 'mobile'
+      : /tablet|டேப்/i.test(lower)
+        ? 'tablet'
+        : /desktop|டெஸ்க்டாப்/i.test(lower)
+          ? 'desktop'
+          : /laptop|லேப்டாப்/i.test(lower)
+            ? 'laptop'
+            : activeFrame?.device || 'desktop';
+    const bp = buildInstantSiteBlueprint(cmd, targetDevice);
+    return {
+      summary: bp.summary,
+      spokenReply: `Created ${bp.pageName} instantly.`,
+      actions: bp.frames.map((frame) => ({
+        type: 'create_frame',
+        payload: {
+          name: frame.name,
+          device: frame.device,
+          backgroundColor: frame.backgroundColor,
+          gradient: frame.gradient,
+          elements: frame.elements,
+        },
+      })),
+    };
+  }
+
+  // 2. Instant device reflow
+  if (
+    /(mobile|phone|desktop|laptop|tablet|மொபைல்|டெஸ்க்டாப்|லேப்டாப்)/i.test(cmd) &&
+    /(convert|reflow|switch|adapt|change|மாத்து|மாற்று)/i.test(cmd)
+  ) {
+    const device: DeviceType = /mobile|phone|மொபைல்/i.test(cmd)
+      ? 'mobile'
+      : /tablet/i.test(cmd)
+        ? 'tablet'
+        : /laptop|லேப்டாப்/i.test(cmd)
+          ? 'laptop'
+          : 'desktop';
+    return {
+      summary: `Reflowed design to ${device}`,
+      spokenReply: `Switched your layout to ${device} view.`,
+      actions: [{ type: 'reflow_device', payload: { device, scope: 'project' } }],
+    };
+  }
+
+  // 3. Instant theme switch
+  if (/(theme|dark\s*neon|glassmorphism|minimal\s*light|off-?green|off-?red|pastel)/i.test(lower) && cmd.length < 70) {
+    const theme = /light|white/i.test(lower)
+      ? 'minimal-light'
+      : /glass|frost/i.test(lower)
+        ? 'glassmorphism'
+        : /green|emerald/i.test(lower)
+          ? 'off-green'
+          : /red|crimson/i.test(lower)
+            ? 'off-red'
+            : /pastel/i.test(lower)
+              ? 'pastel'
+              : 'neon-cyber';
+    return {
+      summary: `Applied ${theme} theme`,
+      spokenReply: `Applied the ${theme} theme.`,
+      actions: [{ type: 'apply_theme', payload: { theme } }],
+    };
+  }
+
+  // 4. Instant single element insertion (short commands)
+  if (/^(add|insert|create)\s+(a\s+)?(button|card|input|searchbar|navbar|chart|table)\b/i.test(lower) && cmd.length < 60) {
+    const typeMatch = lower.match(/\b(button|card|input|searchbar|navbar|chart|table)\b/);
+    const elType = typeMatch?.[1] || 'button';
+    return {
+      summary: `Added ${elType}`,
+      spokenReply: `Added a new ${elType} to your screen.`,
+      actions: [
+        {
+          type: 'add_element',
+          payload: {
+            type: elType,
+            name: elType.charAt(0).toUpperCase() + elType.slice(1),
+            text: elType === 'button' ? 'Get Started →' : elType === 'card' ? 'Feature Card' : undefined,
+          },
+        },
+      ],
+    };
+  }
+
+  return null;
+}
 
 export async function runAICommand(payload: {
   command: string;
@@ -15,6 +125,12 @@ export async function runAICommand(payload: {
   selectedElementId: string | null;
   confirmed?: boolean;
 }): Promise<AICommandResponse> {
+  // Instant <5ms fast-path for common creation/layout/theme actions
+  const instantHit = tryInstantCommandFastPath(payload);
+  if (instantHit) {
+    return instantHit;
+  }
+
   if (isOfflineAiPreferred()) {
     return runOfflineCommand(payload);
   }
@@ -43,9 +159,12 @@ export async function runAICommand(payload: {
   };
 
   try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 9000);
     const res = await authFetch('/api/ai/command', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({
         command: payload.command,
         canvasSummary,
@@ -54,6 +173,7 @@ export async function runAICommand(payload: {
         confirmed: payload.confirmed,
       }),
     });
+    window.clearTimeout(timer);
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || 'AI design command failed');
@@ -64,16 +184,28 @@ export async function runAICommand(payload: {
   }
 }
 
-export async function generateAISite(prompt: string, device: DeviceType) {
-  if (isOfflineAiPreferred()) {
-    return generateOfflineSiteBlueprint(prompt, device);
+export async function generateAISite(
+  prompt: string,
+  device: DeviceType,
+  options?: { mode?: 'instant' | 'deep-ai' }
+) {
+  const mode = options?.mode || 'instant';
+
+  // Instant mode (<10ms) for instant project, e-commerce, login, dashboard, landing generation
+  if (mode === 'instant' || isOfflineAiPreferred()) {
+    return buildInstantSiteBlueprint(prompt, device);
   }
+
   try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 11000);
     const res = await authFetch('/api/ai/generate-site', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
       body: JSON.stringify({ prompt, device }),
     });
+    window.clearTimeout(timer);
     const data = await res.json();
     if (!res.ok) {
       throw new Error(data.error || 'AI website generation failed');

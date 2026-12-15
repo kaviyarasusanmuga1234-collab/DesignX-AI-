@@ -1,5 +1,6 @@
 import { DEVICE_PRESETS, uid } from '../data/presets';
 import { AICommandResponse, DesignPage, DeviceType } from '../types/design';
+import { buildInstantSiteBlueprint } from './instantBlueprintEngine';
 
 export interface OfflineStackConfig {
   preferOfflineAI: boolean;
@@ -58,10 +59,17 @@ export async function queryLocalLlamafile(
   expectJson = false
 ): Promise<string | null> {
   const cfg = loadOfflineStackConfig();
-  if (!cfg.llamafileUrl) return null;
+  if (!cfg.llamafileUrl || !cfg.preferOfflineAI) return null;
+  if (
+    typeof window !== 'undefined' &&
+    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname) &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(cfg.llamafileUrl)
+  ) {
+    return null;
+  }
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3200);
+    const timer = setTimeout(() => controller.abort(), 1400);
     const res = await fetch(cfg.llamafileUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -299,190 +307,7 @@ export function generateOfflineArtSvg(
  * Offline Site / Screen Blueprint Generator (used when offline or Llamafile active)
  */
 export async function generateOfflineSiteBlueprint(prompt: string, device: DeviceType) {
-  const preset = DEVICE_PRESETS[device] || DEVICE_PRESETS.mobile;
-  const w = preset.width;
-  const h = preset.height;
-  const isWide = w >= 768;
-  const padX = isWide ? 48 : 20;
-  const contentW = w - padX * 2;
-  const pal = pickPaletteFromPrompt(prompt);
-
-  // Try Llamafile first if running locally
-  const llamaResp = await queryLocalLlamafile(
-    `Return ONLY valid JSON: {"pageName":string,"headline":string,"subtitle":string,"ctaText":string,"cards":[{"title":string,"subtitle":string,"price":string}]}`,
-    `Create UI copy for a ${device} design about: ${prompt}`,
-    true
-  );
-
-  let parsedCopy: {
-    pageName?: string;
-    headline?: string;
-    subtitle?: string;
-    ctaText?: string;
-    cards?: Array<{ title?: string; subtitle?: string; price?: string }>;
-  } = {};
-  if (llamaResp) {
-    try {
-      parsedCopy = JSON.parse(llamaResp);
-    } catch {
-      // fallback below
-    }
-  }
-
-  const title = parsedCopy.pageName || prompt.slice(0, 28).trim() || 'Offline Studio App';
-  const headline = parsedCopy.headline || title;
-  const subtitle =
-    parsedCopy.subtitle || 'Crafted locally with offline responsive tokens and crisp readability.';
-  const ctaText = parsedCopy.ctaText || 'Get Started →';
-  const cards = parsedCopy.cards?.length
-    ? parsedCopy.cards
-    : [
-        { title: 'Core Experience', subtitle: 'Fast interactive workflow tailored for clarity', price: '$29' },
-        { title: 'Live Analytics', subtitle: 'High-contrast KPI cards and real-time progress', price: '$49' },
-      ];
-
-  const f1Id = uid('off_f1');
-  const f2Id = uid('off_f2');
-  const ctaId = uid('off_btn');
-
-  return {
-    pageName: `${title} (Offline)`,
-    frames: [
-      {
-        id: f1Id,
-        name: `Home — ${preset.label}`,
-        device,
-        x: 70,
-        y: 70,
-        width: w,
-        height: h,
-        backgroundType: 'gradient',
-        backgroundColor: pal.bg1,
-        gradient: `linear-gradient(155deg, ${pal.bg1} 0%, ${pal.bg2} 60%, #070A12 100%)`,
-        elements: [
-          {
-            id: uid('el'),
-            type: 'navbar',
-            name: 'Top Navigation',
-            x: 0,
-            y: isWide ? 0 : 34,
-            width: w,
-            height: 60,
-            text: title,
-            navLinks: ['Overview', 'Features', 'Explore'],
-            ctaText: 'Start',
-            backgroundColor: 'rgba(15, 23, 42, 0.85)',
-            color: '#F8FAFC',
-          },
-          {
-            id: uid('el'),
-            type: 'text',
-            name: 'Hero Headline',
-            x: padX,
-            y: isWide ? 104 : 114,
-            width: contentW,
-            height: isWide ? 72 : 56,
-            text: headline,
-            fontSize: isWide ? 42 : 28,
-            fontWeight: 800,
-            color: '#FFFFFF',
-            fillType: 'none',
-          },
-          {
-            id: uid('el'),
-            type: 'text',
-            name: 'Hero Subtitle',
-            x: padX,
-            y: isWide ? 186 : 180,
-            width: contentW,
-            height: 54,
-            text: subtitle,
-            fontSize: isWide ? 16 : 14,
-            color: '#CBD5E1',
-            fillType: 'none',
-          },
-          {
-            id: ctaId,
-            type: 'button',
-            name: 'Primary CTA',
-            x: padX,
-            y: isWide ? 256 : 252,
-            width: isWide ? 220 : contentW,
-            height: 50,
-            text: ctaText,
-            fillType: 'linear-gradient',
-            gradient: `linear-gradient(90deg, ${pal.accent1} 0%, ${pal.accent2} 100%)`,
-            color: '#FFFFFF',
-            borderRadius: 14,
-          },
-          ...cards.slice(0, 2).map((c, idx) => ({
-            id: uid('el'),
-            type: 'card',
-            name: c.title || `Feature ${idx + 1}`,
-            x: isWide ? padX + idx * (Math.floor((contentW - 20) / 2) + 20) : padX,
-            y: isWide ? 344 : 326 + idx * 156,
-            width: isWide ? Math.floor((contentW - 20) / 2) : contentW,
-            height: 138,
-            text: c.title || `Feature ${idx + 1}`,
-            subtitle: c.subtitle || '',
-            backgroundColor: 'rgba(17, 24, 46, 0.86)',
-            color: '#F8FAFC',
-            borderRadius: 18,
-          })),
-        ],
-      },
-      {
-        id: f2Id,
-        name: `Details — ${preset.label}`,
-        device,
-        x: 70 + w + 140,
-        y: 70,
-        width: w,
-        height: h,
-        backgroundType: 'gradient',
-        backgroundColor: pal.bg1,
-        gradient: `linear-gradient(155deg, ${pal.bg1} 0%, ${pal.bg2} 100%)`,
-        elements: [
-          {
-            id: uid('el'),
-            type: 'text',
-            name: 'Details Heading',
-            x: padX,
-            y: 64,
-            width: contentW,
-            height: 44,
-            text: `${title} Overview`,
-            fontSize: 26,
-            fontWeight: 700,
-            color: '#FFFFFF',
-            fillType: 'none',
-          },
-          {
-            id: uid('el'),
-            type: 'chart',
-            name: 'Performance Trend',
-            x: padX,
-            y: 128,
-            width: contentW,
-            height: 220,
-            text: 'Live Engagement',
-            metricValue: '98.4%',
-            metricDelta: '+16%',
-          },
-        ],
-      },
-    ],
-    connections: [
-      {
-        fromFrameId: f1Id,
-        fromElementId: ctaId,
-        toFrameId: f2Id,
-        trigger: 'onClick',
-        action: 'navigate',
-        transition: 'smartAnimate',
-      },
-    ],
-  };
+  return buildInstantSiteBlueprint(prompt, device);
 }
 
 /**
