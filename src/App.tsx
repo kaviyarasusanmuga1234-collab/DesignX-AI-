@@ -99,7 +99,10 @@ import {
 } from './utils/backgroundAiOrchestrator';
 import { speakWithVibeVoice } from './utils/offlineAiEngine';
 import {
+  completeGoogleRedirectSignIn,
+  GoogleAuthError,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
   subscribeToAuth,
   updateFirebaseUserProfile,
@@ -396,8 +399,16 @@ function JarvisStudioWorkspace() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Subscribe to Firebase Auth & refresh Cloud SQL projects on login
+  // Subscribe to Firebase Auth, complete any redirect sign-in & refresh saved projects on login
   useEffect(() => {
+    void completeGoogleRedirectSignIn().then(({ user, error }) => {
+      if (user) {
+        notify(`Welcome, ${user.displayName || user.email}`);
+      } else if (error) {
+        notify(error.message);
+      }
+    });
+
     const unsub = subscribeToAuth((user) => {
       setAuthUser(user);
       if (user) {
@@ -4980,9 +4991,26 @@ function JarvisStudioWorkspace() {
         onSignInGoogle={async () => {
           try {
             const user = await signInWithGoogle();
-            notify(`Welcome, ${user.displayName || user.email}`);
-          } catch {
-            notify('Sign-in popup cancelled');
+            if (user) {
+              notify(`Welcome, ${user.displayName || user.email}`);
+            }
+          } catch (err) {
+            if (err instanceof GoogleAuthError) {
+              notify(err.info.message);
+            } else {
+              notify('Google sign-in failed. Please try again.');
+            }
+            throw err;
+          }
+        }}
+        onSignInGoogleRedirect={async () => {
+          try {
+            await signInWithGoogleRedirect();
+          } catch (err) {
+            if (err instanceof GoogleAuthError) {
+              notify(err.info.message);
+            }
+            throw err;
           }
         }}
         onSignOut={async () => {

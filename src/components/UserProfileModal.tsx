@@ -1,6 +1,23 @@
 import React, { useRef, useState } from 'react';
-import { Camera, Check, LogIn, LogOut, Sparkles, User as UserIcon, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  Check,
+  Copy,
+  ExternalLink,
+  Loader2,
+  LogIn,
+  LogOut,
+  Sparkles,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
 import { STUDIO_ASSETS } from '../data/presets';
+import {
+  classifyGoogleAuthError,
+  GoogleAuthError,
+  type GoogleAuthErrorInfo,
+} from '../lib/firebase';
 
 export interface CustomUserProfile {
   displayName: string;
@@ -44,6 +61,7 @@ interface UserProfileModalProps {
   photoURL: string;
   onSaveProfile: (next: CustomUserProfile) => Promise<void> | void;
   onSignInGoogle: () => Promise<void>;
+  onSignInGoogleRedirect?: () => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -67,17 +85,23 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   photoURL,
   onSaveProfile,
   onSignInGoogle,
+  onSignInGoogleRedirect,
   onSignOut,
 }) => {
   const [nameInput, setNameInput] = useState(displayName);
   const [photoInput, setPhotoInput] = useState(photoURL);
   const [saving, setSaving] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<GoogleAuthErrorInfo | null>(null);
+  const [copiedHost, setCopiedHost] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
     if (open) {
       setNameInput(displayName);
       setPhotoInput(photoURL);
+      setAuthError(null);
+      setCopiedHost(false);
     }
   }, [open, displayName, photoURL]);
 
@@ -124,6 +148,49 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
     }
   };
 
+  const handleGoogleSignInClick = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await onSignInGoogle();
+    } catch (err) {
+      if (err instanceof GoogleAuthError) {
+        setAuthError(err.info);
+      } else {
+        setAuthError(classifyGoogleAuthError(err));
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleRedirectFallbackClick = async () => {
+    if (!onSignInGoogleRedirect || signingIn) return;
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await onSignInGoogleRedirect();
+    } catch (err) {
+      if (err instanceof GoogleAuthError) {
+        setAuthError(err.info);
+      } else {
+        setAuthError(classifyGoogleAuthError(err));
+      }
+      setSigningIn(false);
+    }
+  };
+
+  const handleCopyHostname = async (host: string) => {
+    try {
+      await navigator.clipboard.writeText(host);
+      setCopiedHost(true);
+      setTimeout(() => setCopiedHost(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
     <div
       onClick={onClose}
@@ -136,7 +203,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
         <div className="px-5 py-4 border-b border-white/10 flex items-center justify-between bg-[#090D1C]">
           <div className="flex items-center gap-2">
             <UserIcon className="w-4 h-4 text-cyan-300" />
-            <h2 className="text-sm font-bold text-white">Creator Profile & Account</h2>
+            <h2 className="text-sm font-bold text-white">Creator Profile &amp; Account</h2>
           </div>
           <button
             type="button"
@@ -228,13 +295,72 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             />
           </div>
 
+          {/* Actionable Google Sign-In Error Diagnostics (Vercel Authorized Domain / Popup Fallback) */}
+          {authError && (
+            <div className="rounded-xl bg-amber-950/50 border border-amber-400/40 p-3 space-y-2 text-[11px] text-amber-100">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div className="space-y-1 min-w-0">
+                  <div className="font-bold text-amber-200">
+                    {authError.kind === 'unauthorized-domain'
+                      ? 'Vercel Domain Not Authorized in Firebase'
+                      : `Google Sign-In Issue (${authError.code})`}
+                  </div>
+                  <p className="text-amber-100/90 leading-relaxed">{authError.message}</p>
+                </div>
+              </div>
+
+              {authError.kind === 'unauthorized-domain' && authError.hostname && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleCopyHostname(authError.hostname!)}
+                    className="px-2.5 py-1.5 rounded-lg bg-[#090D1C] hover:bg-[#131C36] border border-amber-400/40 text-amber-200 font-mono text-[10px] flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedHost ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedHost ? 'Copied!' : `Copy ${authError.hostname}`}</span>
+                  </button>
+                  <a
+                    href={authError.authorizedDomainsUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-100 font-semibold text-[10px] flex items-center gap-1"
+                  >
+                    <span>Open Firebase Authorized Domains</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
+
+              {authError.kind !== 'unauthorized-domain' &&
+                authError.canUseRedirectFallback &&
+                onSignInGoogleRedirect && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={handleRedirectFallbackClick}
+                      className="w-full py-2 px-3 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-100 font-semibold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <LogIn className="w-3.5 h-3.5" />
+                      <span>Continue with Redirect Sign-In (No Popup)</span>
+                    </button>
+                  </div>
+                )}
+            </div>
+          )}
+
           {/* Save & Google Auth Controls */}
           <div className="flex items-center gap-2 pt-1">
             <button
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               <Check className="w-4 h-4" />
               <span>{saving ? 'Saving...' : 'Save Profile'}</span>
@@ -247,7 +373,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   await onSignOut();
                   onClose();
                 }}
-                className="py-2.5 px-3.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-semibold flex items-center gap-1.5"
+                className="py-2.5 px-3.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Sign Out</span>
@@ -255,13 +381,16 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             ) : (
               <button
                 type="button"
-                onClick={async () => {
-                  await onSignInGoogle();
-                }}
-                className="py-2.5 px-3.5 rounded-xl bg-[#131C36] hover:bg-[#192547] border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center gap-1.5"
+                disabled={signingIn}
+                onClick={handleGoogleSignInClick}
+                className="py-2.5 px-3.5 rounded-xl bg-[#131C36] hover:bg-[#192547] border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Google Sign-In</span>
+                {signingIn ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <LogIn className="w-3.5 h-3.5" />
+                )}
+                <span>{signingIn ? 'Signing in...' : 'Google Sign-In'}</span>
               </button>
             )}
           </div>

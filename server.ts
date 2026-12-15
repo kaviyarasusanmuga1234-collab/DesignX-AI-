@@ -24,12 +24,20 @@ import {
 } from './src/db/queries.ts';
 import { optionalAuth, type AuthenticatedRequest } from './src/middleware/auth.ts';
 import { registerIdxPreviewRoutes } from './src/server/idxPreviewServer.ts';
+import voiceCommandHandler from './api/voice-command.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.use((_req, res, next) => {
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  next();
+});
 app.use(express.json({ limit: '35mb' }));
+app.post('/api/voice-command', (req, res) => {
+  void voiceCommandHandler(req, res);
+});
 registerIdxPreviewRoutes(app);
 
 const DATA_DIR = path.resolve(__dirname, 'data');

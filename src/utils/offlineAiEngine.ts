@@ -126,8 +126,14 @@ export function speakWithVibeVoice(
   try {
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(text);
+    const hasTamil = /[\u0B80-\u0BFF]/.test(text);
     const voices = window.speechSynthesis.getVoices();
-    if (voices.length) {
+    if (hasTamil) {
+      utter.lang = 'ta-IN';
+      const tamilVoice = voices.find((v) => /ta[-_]?in|tamil/i.test(`${v.lang} ${v.name}`));
+      if (tamilVoice) utter.voice = tamilVoice;
+    } else if (voices.length) {
+      utter.lang = 'en-US';
       const preferred =
         speaker === 'Aria Studio'
           ? voices.find((v) => /aria|samantha|victoria|female|google us/i.test(v.name))

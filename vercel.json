@@ -1,0 +1,27 @@
+{
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Cross-Origin-Opener-Policy",
+          "value": "same-origin-allow-popups"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/__/auth/:path*",
+      "destination": "https://leafy-forcaster-26t0w.firebaseapp.com/__/auth/:path*"
+    },
+    {
+      "source": "/__/firebase/init.json",
+      "destination": "https://leafy-forcaster-26t0w.firebaseapp.com/__/firebase/init.json"
+    },
+    {
+      "source": "/((?!api/|__/auth/|__/firebase/|idx-preview/|assets/|src/assets/).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

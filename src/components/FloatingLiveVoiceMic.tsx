@@ -150,12 +150,16 @@ function base64ToInt16(b64: string): Int16Array {
   return new Int16Array(bytes.buffer);
 }
 
+interface SpeechRecognitionErrorEventMinimal {
+  error?: string;
+}
+
 interface SpeechRecognitionMinimal {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal?: boolean }> }) => void) | null;
+  onerror: ((ev: SpeechRecognitionErrorEventMinimal) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -170,6 +174,15 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 }) => {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
   const [offlineVoiceActive, setOfflineVoiceActive] = useState(false);
+  const [voiceLang, setVoiceLang] = useState<'en-US' | 'ta-IN'>(() => {
+    try {
+      const saved = localStorage.getItem('designx_voice_lang_v1');
+      if (saved === 'ta-IN' || saved === 'en-US') return saved;
+    } catch {
+      // ignore
+    }
+    return 'en-US';
+  });
   const [mutedOutput, setMutedOutput] = useState(false);
   const [audioLevel, setAudioLevel] = useState(0);
   const [aiSpeaking, setAiSpeaking] = useState(false);
@@ -271,6 +284,9 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const mutedOutputRef = useRef(false);
   const isLiveRef = useRef(false);
+  const offlineVoiceActiveRef = useRef(false);
+  const wsUnavailableRef = useRef(false);
+  const voiceLangRef = useRef<'en-US' | 'ta-IN'>(voiceLang);
   const onToolCallRef = useRef(onLiveToolCall);
   const studioContextRef = useRef<StudioVoiceContext | undefined>(studioContext);
 
@@ -281,6 +297,23 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   useEffect(() => {
     mutedOutputRef.current = mutedOutput;
   }, [mutedOutput]);
+
+  useEffect(() => {
+    voiceLangRef.current = voiceLang;
+    try {
+      localStorage.setItem('designx_voice_lang_v1', voiceLang);
+    } catch {
+      // ignore
+    }
+    if (offlineVoiceActiveRef.current && speechRecRef.current) {
+      speechRecRef.current.lang = voiceLang;
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // onend will restart with updated lang
+      }
+    }
+  }, [voiceLang]);
 
   useEffect(() => {
     studioContextRef.current = studioContext;
@@ -347,22 +380,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     };
   }, []);
 
-  const stopSession = useCallback(() => {
-    isLiveRef.current = false;
-    setStatus('idle');
-    setOfflineVoiceActive(false);
-    setAudioLevel(0);
-    setAiSpeaking(false);
-
-    if (speechRecRef.current) {
-      try {
-        speechRecRef.current.stop();
-      } catch {
-        // ignore
-      }
-      speechRecRef.current = null;
-    }
-
+  const releaseMediaAndSocket = useCallback(() => {
     try {
       processorRef.current?.disconnect();
     } catch {
@@ -377,6 +395,47 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     }
     inputCtxRef.current = null;
 
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    if (wsRef.current) {
+      const sock = wsRef.current;
+      wsRef.current = null;
+      sock.onopen = null;
+      sock.onmessage = null;
+      sock.onerror = null;
+      sock.onclose = null;
+      try {
+        sock.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const stopSession = useCallback(() => {
+    isLiveRef.current = false;
+    offlineVoiceActiveRef.current = false;
+    setStatus('idle');
+    setOfflineVoiceActive(false);
+    setAudioLevel(0);
+    setAiSpeaking(false);
+
+    if (speechRecRef.current) {
+      const rec = speechRecRef.current;
+      speechRecRef.current = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+
     stopPlaybackQueue();
     try {
       outputCtxRef.current?.close();
@@ -385,20 +444,8 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     }
     outputCtxRef.current = null;
 
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-
-    if (wsRef.current) {
-      try {
-        wsRef.current.close();
-      } catch {
-        // ignore
-      }
-      wsRef.current = null;
-    }
-  }, [stopPlaybackQueue]);
+    releaseMediaAndSocket();
+  }, [stopPlaybackQueue, releaseMediaAndSocket]);
 
   useEffect(() => {
     return () => {
@@ -407,52 +454,98 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   }, [stopSession]);
 
   /**
-   * VibeVoice Offline Speech Recognition Fallback (works even offline or when live WS is unavailable)
+   * Local + HTTPS Gemini Voice Command Dispatcher (works 100% on Vercel & offline)
    */
-  const startVibeVoiceOfflineSession = useCallback(() => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionMinimal;
-      webkitSpeechRecognition?: new () => SpeechRecognitionMinimal;
-    };
-    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!Rec) {
-      onNotify('Offline speech recognition is not supported in this browser.');
-      stopSession();
-      return;
-    }
-    const rec = new Rec();
-    rec.continuous = true;
-    rec.interimResults = false;
-    rec.lang = 'en-US';
-    speechRecRef.current = rec;
-    isLiveRef.current = true;
-    setOfflineVoiceActive(true);
-    setStatus('live');
-    setAudioLevel(0.28);
-    onNotify('VibeVoice Offline Listening Active');
+  const dispatchSpokenTranscript = useCallback(
+    async (transcript: string) => {
+      const clean = transcript.trim();
+      if (!clean) return;
+      onNotify(`Voice: "${clean}"`);
 
-    rec.onresult = (ev) => {
-      const idx = ev.results.length - 1;
-      const transcript = ev.results[idx]?.[0]?.transcript?.trim();
-      if (!transcript) return;
-      const lower = transcript.toLowerCase();
-      const matchedBgSkill = detectBackgroundSkill(transcript);
+      // 1. Try HTTPS Serverless Gemini Voice Router (/api/voice-command — works natively on Vercel!)
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        try {
+          const resp = await fetch('/api/voice-command', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              transcript: clean,
+              lang: voiceLangRef.current,
+              studioContext: studioContextRef.current,
+            }),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              spokenReply?: string;
+              toolCalls?: LiveToolCall[];
+            };
+            if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
+              for (const tc of data.toolCalls) {
+                onToolCallRef.current(tc);
+              }
+              if (data.spokenReply && !mutedOutputRef.current) {
+                speakWithVibeVoice(data.spokenReply);
+              }
+              return;
+            }
+          }
+        } catch {
+          // Fall through seamlessly to instant local intent router
+        }
+      }
+
+      // 2. Instant local multilingual intent router (English + Tamil + Tanglish)
+      const lower = clean.toLowerCase();
+      const matchedBgSkill = detectBackgroundSkill(clean);
 
       if (matchedBgSkill) {
         onToolCallRef.current({
           name: 'run_background_ai_skill',
           args: {
             skill: matchedBgSkill,
-            prompt: transcript,
+            prompt: clean,
             speakReply: !mutedOutputRef.current,
           },
         });
-      } else if (/(mobile|phone|desktop|laptop|tablet)/i.test(lower) && /(convert|switch|reflow|adapt|change)/i.test(lower)) {
-        const device = /mobile|phone/i.test(lower)
+      } else if (/(fix error|clear error|bug|எரர்|கிளியர்)/i.test(clean)) {
+        onToolCallRef.current({
+          name: 'run_project_in_studio',
+          args: { action: 'fix_errors' },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Scanning and fixing project errors in terminal.');
+        }
+      } else if (/(terminal|powershell|டெர்மினல்)/i.test(clean)) {
+        onToolCallRef.current({
+          name: 'run_project_in_studio',
+          args: { action: 'open_terminal' },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Opening PowerShell terminal.');
+        }
+      } else if (/(preview|பிரிவியூ|run project|run my project|ப்ராஜெக்ட்.*ரன்|ரன் பண்ணு)/i.test(clean)) {
+        onToolCallRef.current({
+          name: 'run_project_in_studio',
+          args: { action: /preview|பிரிவியூ/i.test(clean) ? 'live_preview' : 'run_project' },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Opening live React project preview.');
+        }
+      } else if (/(readme|index\.html)/i.test(lower)) {
+        const fileMatch = clean.match(/([\w./-]+\.(?:md|html?|tsx|jsx|css|json))/i);
+        onToolCallRef.current({
+          name: 'run_project_in_studio',
+          args: { action: 'view_file', filePath: fileMatch?.[1] || 'README.md' },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Opening the requested file on the editing page.');
+        }
+      } else if (/(mobile|phone|desktop|laptop|tablet|டெஸ்க்டாப்|மொபைல்)/i.test(clean) && /(convert|switch|reflow|adapt|change|மாத்து)/i.test(clean)) {
+        const device = /mobile|phone|மொபைல்/i.test(clean)
           ? 'mobile'
-          : /tablet/i.test(lower)
+          : /tablet/i.test(clean)
             ? 'tablet'
-            : /laptop/i.test(lower)
+            : /laptop/i.test(clean)
               ? 'laptop'
               : 'desktop';
         onToolCallRef.current({
@@ -462,10 +555,10 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
         if (!mutedOutputRef.current) {
           speakWithVibeVoice(`Converted layout to ${device} viewport.`);
         }
-      } else if (/(create|build|design|make|generate)/i.test(lower)) {
+      } else if (/(create|build|design|make|generate|உருவாக்கு|டிசைன்)/i.test(clean)) {
         onToolCallRef.current({
           name: 'generate_custom_design',
-          args: { prompt: transcript, device: studioContextRef.current?.activeDevice || 'mobile' },
+          args: { prompt: clean, device: studioContextRef.current?.activeDevice || 'desktop' },
         });
         if (!mutedOutputRef.current) {
           speakWithVibeVoice('Planning and building your requested design.');
@@ -473,37 +566,103 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       } else {
         onToolCallRef.current({
           name: 'update_selected_component_ai',
-          args: { instruction: transcript },
+          args: { instruction: clean },
         });
         if (!mutedOutputRef.current) {
           speakWithVibeVoice('Applying your voice update now.');
         }
       }
+    },
+    [onNotify]
+  );
+
+  /**
+   * Smart Web Speech + HTTPS Gemini Voice Mode
+   * Works reliably on Vercel (no WebSocket server required), Chrome, Edge, Safari, and offline.
+   */
+  const startSmartSpeechSession = useCallback(() => {
+    // Release any raw getUserMedia stream & failed WS first so the mic hardware is free for SpeechRecognition
+    releaseMediaAndSocket();
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionMinimal;
+      webkitSpeechRecognition?: new () => SpeechRecognitionMinimal;
+    };
+    const Rec = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!Rec) {
+      onNotify('Speech recognition is not supported in this browser. Please use Chrome or Edge.');
+      stopSession();
+      return;
+    }
+
+    const rec = new Rec();
+    rec.continuous = true;
+    rec.interimResults = false;
+    rec.lang = voiceLangRef.current;
+    speechRecRef.current = rec;
+    isLiveRef.current = true;
+    offlineVoiceActiveRef.current = true;
+    setOfflineVoiceActive(true);
+    setStatus('live');
+    setAudioLevel(0.32);
+    onNotify(
+      `DesignX Voice Listening (${voiceLangRef.current === 'ta-IN' ? 'Tamil' : 'English'})`
+    );
+
+    rec.onresult = (ev) => {
+      const idx = ev.results.length - 1;
+      const transcript = ev.results[idx]?.[0]?.transcript?.trim();
+      if (!transcript) return;
+      setAudioLevel(0.85);
+      setTimeout(() => {
+        if (isLiveRef.current) setAudioLevel(0.3);
+      }, 450);
+      void dispatchSpokenTranscript(transcript);
     };
 
-    rec.onerror = () => {
-      if (isLiveRef.current) {
-        onNotify('VibeVoice offline recognition stopped');
+    rec.onerror = (ev) => {
+      const code = ev?.error || '';
+      // Ignore normal silence/pause events — onend will seamlessly keep listening alive
+      if (code === 'no-speech' || code === 'aborted') {
+        return;
+      }
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        onNotify('Microphone permission denied. Please allow microphone access in your browser.');
         stopSession();
+        return;
+      }
+      if (code === 'audio-capture') {
+        onNotify('No microphone detected. Check your microphone input device.');
+        stopSession();
+        return;
+      }
+      if (isLiveRef.current) {
+        onNotify(`Voice listener paused (${code || 'network'}) — retrying...`);
       }
     };
 
     rec.onend = () => {
-      if (isLiveRef.current && speechRecRef.current === rec) {
-        try {
-          rec.start();
-        } catch {
-          stopSession();
-        }
+      if (isLiveRef.current && offlineVoiceActiveRef.current && speechRecRef.current === rec) {
+        setTimeout(() => {
+          if (isLiveRef.current && offlineVoiceActiveRef.current && speechRecRef.current === rec) {
+            try {
+              rec.lang = voiceLangRef.current;
+              rec.start();
+            } catch {
+              // ignore restart race
+            }
+          }
+        }, 250);
       }
     };
 
     try {
       rec.start();
     } catch {
+      onNotify('Unable to start browser voice recognition. Please allow microphone access.');
       stopSession();
     }
-  }, [onNotify, stopSession]);
+  }, [dispatchSpokenTranscript, onNotify, releaseMediaAndSocket, stopSession]);
 
   const startSession = async () => {
     if (status !== 'idle') {
@@ -513,8 +672,11 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
     setStatus('connecting');
 
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      startVibeVoiceOfflineSession();
+    // Immediately use Smart Speech + HTTPS AI mode when offline, on Vercel static hosting, or if WS already proved unavailable
+    const isVercelHost =
+      typeof window !== 'undefined' && /\.vercel\.app$/i.test(window.location.hostname);
+    if ((typeof navigator !== 'undefined' && !navigator.onLine) || isVercelHost || wsUnavailableRef.current) {
+      startSmartSpeechSession();
       return;
     }
 
@@ -534,16 +696,21 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       wsRef.current = ws;
 
       let connectedReady = false;
+      let switchedToFallback = false;
+
+      const triggerFallback = () => {
+        if (switchedToFallback || connectedReady) return;
+        switchedToFallback = true;
+        wsUnavailableRef.current = true;
+        clearTimeout(fallbackTimer);
+        startSmartSpeechSession();
+      };
+
       const fallbackTimer = setTimeout(() => {
         if (!connectedReady && wsRef.current === ws) {
-          try {
-            ws.close();
-          } catch {
-            // ignore
-          }
-          startVibeVoiceOfflineSession();
+          triggerFallback();
         }
-      }, 4500);
+      }, 2400);
 
       ws.onmessage = (event) => {
         try {
@@ -552,6 +719,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
             connectedReady = true;
             clearTimeout(fallbackTimer);
             isLiveRef.current = true;
+            offlineVoiceActiveRef.current = false;
             setStatus('live');
 
             if (studioContextRef.current && wsRef.current?.readyState === WebSocket.OPEN) {
@@ -599,14 +767,16 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
           } else if (msg.type === 'error') {
             clearTimeout(fallbackTimer);
             if (!connectedReady) {
-              startVibeVoiceOfflineSession();
+              triggerFallback();
             } else {
               onNotify(msg.message || 'Jarvis Live voice error');
               stopSession();
             }
           } else if (msg.type === 'closed') {
             clearTimeout(fallbackTimer);
-            stopSession();
+            if (!offlineVoiceActiveRef.current) {
+              stopSession();
+            }
           }
         } catch {
           // ignore
@@ -616,7 +786,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       ws.onerror = () => {
         clearTimeout(fallbackTimer);
         if (!connectedReady) {
-          startVibeVoiceOfflineSession();
+          triggerFallback();
         } else {
           onNotify('Could not connect to Jarvis Live Voice');
           stopSession();
@@ -625,7 +795,11 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
       ws.onclose = () => {
         clearTimeout(fallbackTimer);
-        if (isLiveRef.current && !offlineVoiceActive) {
+        if (!connectedReady && !switchedToFallback) {
+          triggerFallback();
+          return;
+        }
+        if (isLiveRef.current && !offlineVoiceActiveRef.current) {
           stopSession();
         }
       };
@@ -647,6 +821,22 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       style={{ left: orbPos.x, top: orbPos.y }}
       className="fixed z-50 flex items-center gap-1.5 pointer-events-none select-none touch-none"
     >
+      {/* Language Switch (EN / Tamil) when Smart Speech mode is active (e.g. Vercel) */}
+      {status === 'live' && offlineVoiceActive && (
+        <button
+          type="button"
+          onClick={() => setVoiceLang((prev) => (prev === 'en-US' ? 'ta-IN' : 'en-US'))}
+          title={
+            voiceLang === 'ta-IN'
+              ? 'Speaking in Tamil (ta-IN) — click to switch to English'
+              : 'Speaking in English (en-US) — click to switch to Tamil'
+          }
+          className="pointer-events-auto h-6 px-1.5 rounded-full bg-[#0C1226]/90 border border-cyan-400/35 text-[10px] font-bold text-cyan-200 hover:text-white flex items-center justify-center shadow-lg backdrop-blur-md transition-transform hover:scale-105 cursor-pointer"
+        >
+          {voiceLang === 'ta-IN' ? 'த' : 'EN'}
+        </button>
+      )}
+
       {/* Optional silent mute toggle only while live */}
       {status === 'live' && (
         <button
