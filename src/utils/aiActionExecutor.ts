@@ -5,6 +5,11 @@ import {
   uid,
 } from '../data/presets';
 import {
+  applyThemePresetToFrame,
+  buildDeterministicThemeFromPrompt,
+  resolveThemeFromPrompt,
+} from '../data/themesAndCatalogs';
+import {
   AIAction,
   AnimationType,
   DesignElement,
@@ -13,11 +18,31 @@ import {
   DeviceType,
   ElementType,
   HoverAnimationType,
+  InputValidationMode,
   PrototypeConnection,
   PrototypeTransition,
   PrototypeTrigger,
 } from '../types/design';
 import { reflowFrameToDevice, reflowPageToDevice } from './responsiveReflow';
+
+function normalizeHex6(raw: string): string {
+  const s = (raw || '').trim().toUpperCase();
+  if (/^#[0-9A-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return s;
+}
+
+function replaceColorToken(str: string | undefined, findNorm: string, replaceHex: string): string | undefined {
+  if (!str) return str;
+  const escaped = findNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  let next = str.replace(new RegExp(escaped, 'gi'), replaceHex);
+  if (/^#[0-9A-F]{6}$/.test(findNorm) && findNorm[1] === findNorm[2] && findNorm[3] === findNorm[4] && findNorm[5] === findNorm[6]) {
+    const short3 = `#${findNorm[1]}${findNorm[3]}${findNorm[5]}`;
+    next = next.replace(new RegExp(short3 + '\\b', 'gi'), replaceHex);
+  }
+  return next;
+}
 
 const VALID_TYPES = new Set<string>([
   'rectangle', 'circle', 'triangle', 'polygon', 'star', 'line', 'arrow',
@@ -230,17 +255,61 @@ export function hydrateGeneratedPage(rawData: Record<string, unknown>): DesignPa
   };
 }
 
+export interface AppliedAIActionsResult {
+  nextPage: DesignPage;
+  nextSelectedFrameId: string | null;
+  nextSelectedElementId: string | null;
+  shouldReplayAnimation: boolean;
+  verified: boolean;
+  appliedCount: number;
+  mutatedElementIds: string[];
+  mutatedFrameIds: string[];
+  changes: string[];
+}
+
+function normalizeGenericMatchToken(q: string): string {
+  const s = q.toLowerCase().trim();
+  if (/^(btn|button|buttons|பட்டன்)$/.test(s)) return 'button';
+  if (/^(txt|text|label|heading|title|டெக்ஸ்ட்|எழுத்து)$/.test(s)) return 'text';
+  if (/^(card|cards|கார்டு)$/.test(s)) return 'card';
+  if (/^(input|field|textbox|இன்புட்)$/.test(s)) return 'input';
+  if (/^(nav|navbar|header|நேவ்)$/.test(s)) return 'navbar';
+  if (/^(img|image|photo|படம்|இமேஜ்)$/.test(s)) return 'image';
+  return s;
+}
+
 export function applyAIActionsToPage(
   page: DesignPage,
   actions: AIAction[],
   selectedFrameId: string | null,
   selectedElementId: string | null
-): {
-  nextPage: DesignPage;
-  nextSelectedFrameId: string | null;
-  nextSelectedElementId: string | null;
-  shouldReplayAnimation: boolean;
-} {
+): AppliedAIActionsResult {
+  const beforeFrameSnapshots = new Map<string, string>();
+  const beforeElementSnapshots = new Map<string, string>();
+  for (const f of page.frames) {
+    beforeFrameSnapshots.set(
+      f.id,
+      JSON.stringify({
+        name: f.name,
+        device: f.device,
+        width: f.width,
+        height: f.height,
+        backgroundType: f.backgroundType,
+        backgroundColor: f.backgroundColor,
+        gradient: f.gradient,
+        animatedBackground: f.animatedBackground,
+        backgroundBlur: f.backgroundBlur,
+        borderRadius: f.borderRadius,
+        autoLayout: f.autoLayout,
+      })
+    );
+    for (const e of f.elements) {
+      beforeElementSnapshots.set(e.id, JSON.stringify(e));
+    }
+  }
+  const beforeFrameIds = new Set(page.frames.map((f) => f.id));
+  const beforeConnectionCount = page.connections.length;
+
   let frames = page.frames.map((f) => ({
     ...f,
     autoLayout: { ...f.autoLayout },
@@ -277,13 +346,32 @@ export function applyAIActionsToPage(
       }
     }
     if (typeof nameMatch === 'string' && nameMatch) {
-      const q = nameMatch.toLowerCase();
-      for (const f of frames) {
+      const q = nameMatch.toLowerCase().trim();
+      const normType = normalizeGenericMatchToken(q);
+      const activeFrameFirst = [
+        ...frames.filter((f) => (typeof frameId === 'string' && frameId ? f.id === frameId : f.id === selFrameId)),
+        ...frames.filter((f) => (typeof frameId === 'string' && frameId ? f.id !== frameId : f.id !== selFrameId)),
+      ];
+      for (const f of activeFrameFirst) {
         if (typeof frameId === 'string' && frameId && f.id !== frameId) continue;
+        // Prefer currently selected element if it matches
+        if (selElId) {
+          const selEl = f.elements.find((e) => e.id === selElId);
+          if (
+            selEl &&
+            (selEl.name.toLowerCase().includes(q) ||
+              (selEl.props.text || '').toLowerCase().includes(q) ||
+              selEl.type.toLowerCase() === normType ||
+              selEl.type.toLowerCase().includes(q))
+          ) {
+            return { frame: f, element: selEl };
+          }
+        }
         const match = f.elements.find(
           (e) =>
             e.name.toLowerCase().includes(q) ||
             (e.props.text || '').toLowerCase().includes(q) ||
+            e.type.toLowerCase() === normType ||
             e.type.toLowerCase().includes(q)
         );
         if (match) return { frame: f, element: match };
@@ -407,12 +495,12 @@ export function applyAIActionsToPage(
       case 'update_element': {
         const found = findElement(p.elementId, p.elementNameMatch, p.frameId);
         if (!found) {
-          // If no specific element selected, apply cornerRadius or theme updates to all elements on active frame
           const activeF = findFrame(p.frameId, p.frameName);
           const styleObj = (p.style || {}) as Record<string, unknown>;
           if (activeF && typeof styleObj.borderRadius === 'number') {
             for (const item of activeF.elements) {
               item.style.borderRadius = styleObj.borderRadius;
+              item.style.useIndividualRadius = false;
               item.style.corners = {
                 tl: styleObj.borderRadius,
                 tr: styleObj.borderRadius,
@@ -435,25 +523,62 @@ export function applyAIActionsToPage(
 
         if (p.style && typeof p.style === 'object') {
           const st = p.style as Record<string, unknown>;
+          const prevGradient = element.style.gradient;
+          const prevBackgroundColor = element.style.backgroundColor || '';
+          const hasNewGradient =
+            typeof st.gradient === 'string' &&
+            st.gradient.trim().length > 4 &&
+            st.gradient.trim() !== prevGradient;
+          const bgColorChanged =
+            typeof st.backgroundColor === 'string' &&
+            st.backgroundColor.trim() !== '' &&
+            st.backgroundColor.trim().toLowerCase() !== prevBackgroundColor.trim().toLowerCase();
+
           Object.assign(element.style, st);
-          if (typeof st.borderRadius === 'number') {
+
+          if (st.corners && typeof st.corners === 'object') {
+            element.style.corners = {
+              ...element.style.corners,
+              ...(st.corners as Partial<DesignElement['style']['corners']>),
+            };
+            if (st.useIndividualRadius === undefined) {
+              element.style.useIndividualRadius = true;
+            }
+          } else if (typeof st.borderRadius === 'number') {
             element.style.corners = {
               tl: st.borderRadius,
               tr: st.borderRadius,
               bl: st.borderRadius,
               br: st.borderRadius,
             };
+            if (st.useIndividualRadius === undefined) {
+              element.style.useIndividualRadius = false;
+            }
           }
-          if (typeof st.gradient === 'string' && st.gradient.length > 4) {
-            element.style.fillType = st.gradient.includes('radial')
+
+          if (hasNewGradient) {
+            element.style.fillType = String(st.gradient).includes('radial')
               ? 'radial-gradient'
               : 'linear-gradient';
-          } else if (typeof st.backgroundColor === 'string' && !st.fillType) {
+          } else if (
+            typeof st.backgroundColor === 'string' &&
+            st.backgroundColor.trim() &&
+            st.fillType !== 'none' &&
+            (bgColorChanged || st.fillType === 'solid' || !st.fillType)
+          ) {
+            // Setting a new backgroundColor overrides default linear-gradient unless a new gradient was explicitly provided
             element.style.fillType = 'solid';
           }
         }
         if (p.props && typeof p.props === 'object') {
-          Object.assign(element.props, p.props);
+          const pr = p.props as Record<string, unknown>;
+          Object.assign(element.props, pr);
+          if (typeof pr.textImageSrc === 'string' && pr.textImageSrc && !element.style.textFillMode) {
+            element.style.textFillMode = 'image';
+          }
+          if (typeof pr.textVideoSrc === 'string' && pr.textVideoSrc && !element.style.textFillMode) {
+            element.style.textFillMode = 'video';
+          }
         }
         selFrameId = found.frame.id;
         selElId = element.id;
@@ -491,54 +616,96 @@ export function applyAIActionsToPage(
         break;
       }
 
-      case 'apply_theme': {
-        const theme = String(p.theme || 'off-green').toLowerCase();
-        const themeMap: Record<string, { frameGrad: string; btnGrad: string; accent: string }> = {
-          'off-green': {
-            frameGrad: 'linear-gradient(155deg, #091712 0%, #123327 52%, #0B1F18 100%)',
-            btnGrad: 'linear-gradient(90deg, #1E6B52 0%, #34D399 100%)',
-            accent: '#52A88B',
-          },
-          'off-red': {
-            frameGrad: 'linear-gradient(155deg, #1B090D 0%, #42131D 52%, #19090D 100%)',
-            btnGrad: 'linear-gradient(90deg, #9F2A3E 0%, #E67A84 100%)',
-            accent: '#E67A84',
-          },
-          'midnight-blue': {
-            frameGrad: 'linear-gradient(155deg, #070C1B 0%, #102047 52%, #081226 100%)',
-            btnGrad: 'linear-gradient(90deg, #2563EB 0%, #22D3EE 100%)',
-            accent: '#38BDF8',
-          },
-          'neon-cyber': {
-            frameGrad: 'radial-gradient(circle at 20% 20%, #31175E 0%, #0D1224 55%, #071921 100%)',
-            btnGrad: 'linear-gradient(90deg, #EC4899 0%, #7C3AED 50%, #22D3EE 100%)',
-            accent: '#A78BFA',
-          },
-          'minimal-light': {
-            frameGrad: 'linear-gradient(180deg, #F8FAFC 0%, #EEF2F6 100%)',
-            btnGrad: 'linear-gradient(90deg, #0F172A 0%, #334155 100%)',
-            accent: '#0F172A',
-          },
-          pastel: {
-            frameGrad: 'linear-gradient(145deg, #1E1B2E 0%, #2D2644 55%, #1D2B38 100%)',
-            btnGrad: 'linear-gradient(90deg, #A78BFA 0%, #93C5FD 100%)',
-            accent: '#DDD6FE',
-          },
+      case 'apply_theme':
+      case 'generate_theme': {
+        const themeQuery = String(p.prompt || p.theme || 'off-green');
+        const matchedTheme =
+          resolveThemeFromPrompt(themeQuery) ||
+          (action.type === 'generate_theme'
+            ? buildDeterministicThemeFromPrompt(themeQuery)
+            : buildDeterministicThemeFromPrompt(themeQuery));
+        const targetIds = new Set(
+          p.targetFrameId ? [String(p.targetFrameId)] : frames.map((f) => f.id)
+        );
+        frames = frames.map((f) => (targetIds.has(f.id) ? applyThemePresetToFrame(f, matchedTheme) : f));
+        break;
+      }
+
+      case 'convert_to_button': {
+        const found = findElement(p.elementId, p.elementNameMatch, p.frameId);
+        if (!found) break;
+        const { element } = found;
+        element.type = 'button';
+        if (!element.props.text) {
+          element.props.text = element.name || 'Button';
+        }
+        if (typeof p.text === 'string' && p.text.trim()) {
+          element.props.text = p.text;
+        }
+        selFrameId = found.frame.id;
+        selElId = element.id;
+        break;
+      }
+
+      case 'set_element_script': {
+        const found = findElement(p.elementId, p.elementNameMatch, p.frameId);
+        const fallbackBtn =
+          !found && frames[0]
+            ? frames[0].elements.find((e) => e.type === 'button') || frames[0].elements[0]
+            : null;
+        const target = found?.element || fallbackBtn;
+        const targetFrame = found?.frame || frames[0];
+        if (!target || !targetFrame) break;
+        target.props.customScript = String(p.script || '');
+        selFrameId = targetFrame.id;
+        selElId = target.id;
+        break;
+      }
+
+      case 'set_input_validation': {
+        const found = findElement(p.elementId, p.elementNameMatch, p.frameId);
+        const fallbackInp =
+          !found && frames[0]
+            ? frames[0].elements.find((e) => e.type === 'input' || e.type === 'password' || e.type === 'button') ||
+              frames[0].elements[0]
+            : null;
+        const target = found?.element || fallbackInp;
+        const targetFrame = found?.frame || frames[0];
+        if (!target || !targetFrame) break;
+        target.props.inputValidation = {
+          mode: (String(p.mode || 'any') as InputValidationMode),
+          requiredChars: typeof p.requiredChars === 'string' ? p.requiredChars : target.props.inputValidation?.requiredChars,
+          customRegex: typeof p.customRegex === 'string' ? p.customRegex : target.props.inputValidation?.customRegex,
+          minLength: typeof p.minLength === 'number' ? p.minLength : target.props.inputValidation?.minLength,
+          errorMessage: typeof p.errorMessage === 'string' ? p.errorMessage : target.props.inputValidation?.errorMessage,
         };
-        const chosen = themeMap[theme] || themeMap['off-green'];
-        const targetFrames = p.targetFrameId
-          ? frames.filter((f) => f.id === p.targetFrameId)
-          : frames;
-        for (const f of targetFrames) {
-          f.backgroundType = 'gradient';
-          f.gradient = chosen.frameGrad;
+        selFrameId = targetFrame.id;
+        selElId = target.id;
+        break;
+      }
+
+      case 'replace_color': {
+        const findHex = normalizeHex6(String(p.findColor || ''));
+        const replaceHex = normalizeHex6(String(p.replaceColor || ''));
+        if (!findHex || !replaceHex) break;
+        for (const f of frames) {
+          if (normalizeHex6(f.backgroundColor) === findHex) f.backgroundColor = replaceHex;
+          if (f.gradient) f.gradient = replaceColorToken(f.gradient, findHex, replaceHex) || f.gradient;
           for (const el of f.elements) {
-            if (el.type === 'button') {
-              el.style.fillType = 'linear-gradient';
-              el.style.gradient = chosen.btnGrad;
+            if (normalizeHex6(el.style.backgroundColor) === findHex) el.style.backgroundColor = replaceHex;
+            if (normalizeHex6(el.style.color) === findHex) el.style.color = replaceHex;
+            if (normalizeHex6(el.style.borderColor) === findHex) el.style.borderColor = replaceHex;
+            if (el.style.textGlowColor && normalizeHex6(el.style.textGlowColor) === findHex) {
+              el.style.textGlowColor = replaceHex;
             }
-            if (theme === 'minimal-light' && el.type === 'text') {
-              el.style.color = '#0F172A';
+            if (el.style.textShadowColor && normalizeHex6(el.style.textShadowColor) === findHex) {
+              el.style.textShadowColor = replaceHex;
+            }
+            if (el.style.gradient) {
+              el.style.gradient = replaceColorToken(el.style.gradient, findHex, replaceHex) || el.style.gradient;
+            }
+            if (el.style.textGradient) {
+              el.style.textGradient = replaceColorToken(el.style.textGradient, findHex, replaceHex);
             }
           }
         }
@@ -613,7 +780,8 @@ export function applyAIActionsToPage(
 
       case 'bulk_update_elements': {
         const textMatch = typeof p.textMatch === 'string' ? p.textMatch.toLowerCase().trim() : '';
-        const typeMatch = typeof p.typeMatch === 'string' ? p.typeMatch.toLowerCase().trim() : '';
+        const typeMatchRaw = typeof p.typeMatch === 'string' ? p.typeMatch.toLowerCase().trim() : '';
+        const typeMatch = typeMatchRaw ? normalizeGenericMatchToken(typeMatchRaw) : '';
         const onlySelected = Boolean(p.onlySelected);
         for (const f of frames) {
           for (const el of f.elements) {
@@ -641,12 +809,22 @@ export function applyAIActionsToPage(
             if (typeof p.widthDelta === 'number') el.width = Math.max(24, el.width + p.widthDelta);
             if (typeof p.heightDelta === 'number') el.height = Math.max(20, el.height + p.heightDelta);
             if (typeof p.color === 'string') el.style.color = p.color;
-            if (typeof p.backgroundColor === 'string') {
+            if (typeof p.gradient === 'string' && p.gradient.length > 4) {
+              el.style.gradient = p.gradient;
+              el.style.fillType = p.gradient.includes('radial') ? 'radial-gradient' : 'linear-gradient';
+            } else if (typeof p.backgroundColor === 'string') {
               el.style.fillType = 'solid';
               el.style.backgroundColor = p.backgroundColor;
             }
             if (typeof p.fontFamily === 'string') el.style.fontFamily = p.fontFamily;
-            if (typeof p.borderRadius === 'number') {
+            if (p.corners && typeof p.corners === 'object') {
+              el.style.useIndividualRadius = true;
+              el.style.corners = {
+                ...el.style.corners,
+                ...(p.corners as Partial<DesignElement['style']['corners']>),
+              };
+            } else if (typeof p.borderRadius === 'number') {
+              el.style.useIndividualRadius = false;
               el.style.borderRadius = p.borderRadius;
               el.style.corners = {
                 tl: p.borderRadius,
@@ -654,6 +832,19 @@ export function applyAIActionsToPage(
                 bl: p.borderRadius,
                 br: p.borderRadius,
               };
+            }
+            if (typeof p.textGlowColor === 'string') el.style.textGlowColor = p.textGlowColor;
+            if (typeof p.textGlowIntensity === 'number') {
+              el.style.textGlowIntensity = p.textGlowIntensity;
+            }
+            if (typeof p.textFillMode === 'string') {
+              el.style.textFillMode = p.textFillMode as DesignElement['style']['textFillMode'];
+            }
+            if (typeof p.textGradient === 'string') el.style.textGradient = p.textGradient;
+            if (typeof p.textStrokeWidth === 'number') el.style.textStrokeWidth = p.textStrokeWidth;
+            if (typeof p.textStrokeColor === 'string') el.style.textStrokeColor = p.textStrokeColor;
+            if (typeof p.textTransform === 'string') {
+              el.style.textTransform = p.textTransform as DesignElement['style']['textTransform'];
             }
           }
         }
@@ -665,10 +856,103 @@ export function applyAIActionsToPage(
     }
   }
 
+  // Output Verification Diff: Confirm real mutations happened before reporting success
+  const mutatedElementIds: string[] = [];
+  const mutatedFrameIds: string[] = [];
+  const changes: string[] = [];
+
+  const afterFrameIds = new Set(frames.map((f) => f.id));
+  for (const f of frames) {
+    if (!beforeFrameIds.has(f.id)) {
+      mutatedFrameIds.push(f.id);
+      changes.push(`Created frame "${f.name}" (${f.elements.length} elements)`);
+      continue;
+    }
+    const prevFrameJson = beforeFrameSnapshots.get(f.id);
+    const nextFrameJson = JSON.stringify({
+      name: f.name,
+      device: f.device,
+      width: f.width,
+      height: f.height,
+      backgroundType: f.backgroundType,
+      backgroundColor: f.backgroundColor,
+      gradient: f.gradient,
+      animatedBackground: f.animatedBackground,
+      backgroundBlur: f.backgroundBlur,
+      borderRadius: f.borderRadius,
+      autoLayout: f.autoLayout,
+    });
+    if (prevFrameJson !== nextFrameJson) {
+      mutatedFrameIds.push(f.id);
+      changes.push(`Frame "${f.name}": ${f.backgroundType} ${f.backgroundType === 'solid' ? f.backgroundColor : ''}`.trim());
+    }
+
+    for (const el of f.elements) {
+      const prevElJson = beforeElementSnapshots.get(el.id);
+      if (!prevElJson) {
+        mutatedElementIds.push(el.id);
+        changes.push(`Added "${el.name}" (${el.type})`);
+        continue;
+      }
+      if (prevElJson !== JSON.stringify(el)) {
+        mutatedElementIds.push(el.id);
+        const prevEl = JSON.parse(prevElJson) as DesignElement;
+        const diffs: string[] = [];
+        if (prevEl.style.backgroundColor !== el.style.backgroundColor || prevEl.style.fillType !== el.style.fillType) {
+          diffs.push(`bg=${el.style.fillType === 'solid' ? el.style.backgroundColor : el.style.fillType}`);
+        }
+        if (prevEl.style.color !== el.style.color) diffs.push(`textColor=${el.style.color}`);
+        if (JSON.stringify(prevEl.style.corners) !== JSON.stringify(el.style.corners) || prevEl.style.borderRadius !== el.style.borderRadius) {
+          diffs.push(
+            el.style.useIndividualRadius
+              ? `corners=${el.style.corners.tl}/${el.style.corners.tr}/${el.style.corners.bl}/${el.style.corners.br}px`
+              : `radius=${el.style.borderRadius}px`
+          );
+        }
+        if (prevEl.style.textGlowIntensity !== el.style.textGlowIntensity || prevEl.style.textGlowColor !== el.style.textGlowColor) {
+          diffs.push(`textGlow=${el.style.textGlowIntensity ?? 0}px`);
+        }
+        if (prevEl.type !== el.type) diffs.push(`type=${el.type}`);
+        if (prevEl.props.customScript !== el.props.customScript) diffs.push('customScript updated');
+        if (JSON.stringify(prevEl.props.inputValidation) !== JSON.stringify(el.props.inputValidation)) {
+          diffs.push(`validation=${el.props.inputValidation?.mode || 'any'}`);
+        }
+        if (prevEl.props.text !== el.props.text) diffs.push(`text="${el.props.text}"`);
+        if (prevEl.style.fontSize !== el.style.fontSize) diffs.push(`fontSize=${el.style.fontSize}px`);
+        changes.push(`${el.name}${diffs.length ? ` (${diffs.join(', ')})` : ' updated'}`);
+      }
+    }
+  }
+
+  for (const prevId of beforeFrameIds) {
+    if (!afterFrameIds.has(prevId)) {
+      mutatedFrameIds.push(prevId);
+      changes.push('Deleted frame');
+    }
+  }
+  const afterElIds = new Set(frames.flatMap((f) => f.elements.map((e) => e.id)));
+  for (const prevElId of beforeElementSnapshots.keys()) {
+    if (!afterElIds.has(prevElId)) {
+      mutatedElementIds.push(prevElId);
+      changes.push('Removed element');
+    }
+  }
+  if (connections.length !== beforeConnectionCount) {
+    changes.push('Updated prototype connections');
+  }
+
+  const appliedCount = changes.length;
+  const verified = appliedCount > 0;
+
   return {
     nextPage: { ...page, frames, connections },
     nextSelectedFrameId: selFrameId,
     nextSelectedElementId: selElId,
     shouldReplayAnimation,
+    verified,
+    appliedCount,
+    mutatedElementIds,
+    mutatedFrameIds,
+    changes,
   };
 }

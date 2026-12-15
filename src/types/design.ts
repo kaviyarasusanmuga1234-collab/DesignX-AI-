@@ -163,6 +163,14 @@ export interface ElementStyle {
   textShadowBlur?: number;
   textShadowX?: number;
   textShadowY?: number;
+  // Rich Text Design, Glow & Media Fill
+  textFillMode?: 'solid' | 'gradient' | 'image' | 'video';
+  textGradient?: string;
+  textGlowColor?: string;
+  textGlowIntensity?: number;
+  textStrokeWidth?: number;
+  textStrokeColor?: string;
+  textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize';
 }
 
 export interface ElementAnimation {
@@ -208,16 +216,95 @@ export interface ElementProps {
   activeTab?: number;
   galleryImages?: string[];
   avatarSrc?: string;
-  // Element-level background media & interactive link
+  // Element-level background media (behind text) & on-text masked media (inside letters)
   backgroundImage?: string;
   backgroundVideo?: string;
   backgroundAudio?: string;
   backgroundOverlayOpacity?: number;
+  textImageSrc?: string;
+  textVideoSrc?: string;
   linkUrl?: string;
   linkTarget?: '_blank' | '_self';
   // Security hardening flags
   passwordHashed?: boolean;
   securityValidated?: boolean;
+  // Custom JavaScript behavior & Input Validation Rules
+  customScript?: string;
+  inputValidation?: InputValidationRule;
+}
+
+export type InputValidationMode =
+  | 'any'
+  | 'numbers'
+  | 'text'
+  | 'alphanumeric'
+  | 'email-at'
+  | 'custom';
+
+export interface InputValidationRule {
+  mode: InputValidationMode;
+  requiredChars?: string;
+  customRegex?: string;
+  minLength?: number;
+  errorMessage?: string;
+}
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  category:
+    | 'Superhero & Action'
+    | 'Nature & Organic'
+    | 'Glassmorphism'
+    | 'Cyber & Neon'
+    | 'Luxury & Gold'
+    | 'Tamil & Cultural'
+    | 'Minimal & Editorial'
+    | 'Gaming & Sci-Fi'
+    | 'Pastel & Soft'
+    | 'Custom';
+  description: string;
+  bg1: string;
+  bg2: string;
+  surface: string;
+  primary: string;
+  accent: string;
+  text: string;
+  muted: string;
+  border: string;
+  borderRadius: number;
+  fontFamily: string;
+  glassmorphism?: boolean;
+  neumorphism?: boolean;
+  glowColor?: string;
+  isLight?: boolean;
+  frameGradient?: string;
+  buttonGradient?: string;
+  keywords?: string[];
+}
+
+export interface ColorFamily {
+  id: string;
+  name: string;
+  badge: string;
+  colors: string[];
+}
+
+export interface SavedCustomColor {
+  id: string;
+  name: string;
+  value: string;
+  isGradient?: boolean;
+  createdAt: string;
+}
+
+export interface SocialMediaIconEntry {
+  id: string;
+  name: string;
+  category: 'Social' | 'Messaging' | 'Dev & Design' | 'Media & Music' | 'Commerce & Pay' | 'Productivity & AI' | 'Gaming & OS';
+  brandColor: string;
+  viewBox?: string;
+  svgPath: string;
 }
 
 export interface DesignElement {
@@ -360,7 +447,12 @@ export interface AIAction {
     | 'reflow_device'
     | 'add_animation'
     | 'bulk_update_elements'
-    | 'generate_template_page';
+    | 'generate_template_page'
+    | 'convert_to_button'
+    | 'set_element_script'
+    | 'set_input_validation'
+    | 'replace_color'
+    | 'generate_theme';
   payload: Record<string, unknown>;
 }
 

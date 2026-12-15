@@ -1,41 +1,11 @@
 import { DesignElement, DesignFrame, DesignPage, ElementType, TemplateKey } from '../types/design';
 import { createDefaultStyle, createElementFromType, STUDIO_ASSETS, uid } from './presets';
 
-export interface FontCatalogEntry {
-  family: string;
-  category: 'Geometric Sans' | 'Display' | 'Editorial Serif' | 'Rounded' | 'Script' | 'Monospace';
-}
+import { EXTENDED_FONT_CATALOG, type ExtendedFontEntry } from './themesAndCatalogs';
 
-export const FONT_CATALOG: FontCatalogEntry[] = [
-  // Geometric Sans
-  { family: 'Plus Jakarta Sans', category: 'Geometric Sans' },
-  { family: 'Inter', category: 'Geometric Sans' },
-  { family: 'Outfit', category: 'Geometric Sans' },
-  { family: 'DM Sans', category: 'Geometric Sans' },
-  { family: 'Space Grotesk', category: 'Geometric Sans' },
-  { family: 'Poppins', category: 'Geometric Sans' },
-  { family: 'Montserrat', category: 'Geometric Sans' },
-  // Display
-  { family: 'Syne', category: 'Display' },
-  { family: 'Unbounded', category: 'Display' },
-  { family: 'Bebas Neue', category: 'Display' },
-  // Editorial Serif
-  { family: 'Playfair Display', category: 'Editorial Serif' },
-  { family: 'Cormorant Garamond', category: 'Editorial Serif' },
-  { family: 'Lora', category: 'Editorial Serif' },
-  { family: 'Merriweather', category: 'Editorial Serif' },
-  // Rounded
-  { family: 'Nunito', category: 'Rounded' },
-  { family: 'Quicksand', category: 'Rounded' },
-  { family: 'Fredoka', category: 'Rounded' },
-  // Script & Handwritten
-  { family: 'Caveat', category: 'Script' },
-  { family: 'Pacifico', category: 'Script' },
-  // Monospace
-  { family: 'JetBrains Mono', category: 'Monospace' },
-  { family: 'Fira Code', category: 'Monospace' },
-  { family: 'IBM Plex Mono', category: 'Monospace' },
-];
+export type FontCatalogEntry = ExtendedFontEntry;
+
+export const FONT_CATALOG: FontCatalogEntry[] = EXTENDED_FONT_CATALOG;
 
 export interface ShapeCatalogItem {
   type: ElementType;

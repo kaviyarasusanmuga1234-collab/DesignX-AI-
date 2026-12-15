@@ -49,6 +49,20 @@ import {
   type TemplateMetadata,
 } from '../data/expandedTemplates';
 import {
+  buildDeterministicThemeFromPrompt,
+  buildSocialIconSvgMarkup,
+  COLOR_FAMILIES,
+  deleteCustomColor,
+  deleteCustomTheme,
+  EXTENDED_FONT_CATALOG,
+  loadSavedCustomColors,
+  loadSavedCustomThemes,
+  saveCustomColor,
+  saveCustomTheme,
+  SOCIAL_MEDIA_ICONS,
+  THEME_CATALOG,
+} from '../data/themesAndCatalogs';
+import {
   DesignElement,
   DesignPage,
   DesignProject,
@@ -56,7 +70,10 @@ import {
   ElementType,
   ImportedCodebaseMeta,
   LeftSidebarTab,
+  SavedCustomColor,
+  SocialMediaIconEntry,
   TemplateKey,
+  ThemePreset,
   UploadedAsset,
 } from '../types/design';
 import { convertImageToDesign, generateAIAsset, generateBgImage } from '../utils/aiClient';
@@ -78,6 +95,10 @@ interface LeftStudioSidebarProps {
   onDuplicateElement: (frameId: string, elementId: string) => void;
   onMoveLayer: (frameId: string, elementId: string, direction: 'up' | 'down') => void;
   onApplyTemplate: (templateKey: TemplateKey) => void;
+  onApplyThemePreset?: (theme: ThemePreset) => void;
+  onGenerateAITheme?: (prompt: string) => Promise<void>;
+  onInsertSocialIcon?: (icon: SocialMediaIconEntry) => void;
+  onApplyCustomColor?: (color: string) => void;
   onAddUploadedAsset: (asset: UploadedAsset) => void;
   onApplyFrameBackground: (patch: {
     backgroundType: 'gradient' | 'image' | 'video';
@@ -91,6 +112,7 @@ interface LeftStudioSidebarProps {
   onDeleteProject: (id: string) => void;
   onDeleteSavedProjectPage: (projectId: string, pageId: string) => void;
   onOpenFolderImport: () => void;
+  onDeleteImportedFolder?: () => void;
   onUpdatePageImportedCode?: (meta: ImportedCodebaseMeta) => void;
   externalOpenFile?: { path: string; nonce: number } | null;
   onOpenTerminalAtPath?: (folderPath: string) => void;
@@ -140,6 +162,10 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onDuplicateElement,
   onMoveLayer,
   onApplyTemplate,
+  onApplyThemePreset,
+  onGenerateAITheme,
+  onInsertSocialIcon,
+  onApplyCustomColor,
   onAddUploadedAsset,
   onApplyFrameBackground,
   onImportScreenshotFrame,
@@ -148,6 +174,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onDeleteProject,
   onDeleteSavedProjectPage,
   onOpenFolderImport,
+  onDeleteImportedFolder,
   onUpdatePageImportedCode,
   externalOpenFile,
   onOpenTerminalAtPath,
@@ -164,6 +191,29 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   const [search, setSearch] = useState('');
   const [uiKit, setUiKit] = useState<'canva' | 'figma' | 'openbb'>('canva');
   const [templateFilter, setTemplateFilter] = useState<'All' | TemplateMetadata['styleTag']>('All');
+  const [templateMode, setTemplateMode] = useState<'themes' | 'layouts'>('themes');
+  const [themeCategory, setThemeCategory] = useState<string>('All');
+  const [themeSearch, setThemeSearch] = useState('');
+  const [aiThemePrompt, setAiThemePrompt] = useState('');
+  const [generatingTheme, setGeneratingTheme] = useState(false);
+  const [showCustomThemeCreator, setShowCustomThemeCreator] = useState(false);
+  const [savedThemes, setSavedThemes] = useState<ThemePreset[]>(() => loadSavedCustomThemes());
+  const [customThemeName, setCustomThemeName] = useState('My Signature Theme');
+  const [customThemeBg1, setCustomThemeBg1] = useState('#0D0A1C');
+  const [customThemeBg2, setCustomThemeBg2] = useState('#261447');
+  const [customThemePrimary, setCustomThemePrimary] = useState('#EC4899');
+  const [customThemeAccent, setCustomThemeAccent] = useState('#22D3EE');
+  const [customThemeText, setCustomThemeText] = useState('#F8FAFC');
+  const [customThemeFont, setCustomThemeFont] = useState('Outfit');
+  const [customThemeGlass, setCustomThemeGlass] = useState(true);
+
+  const [elementsSection, setElementsSection] = useState<'shapes' | 'social' | 'colors'>('shapes');
+  const [socialSearch, setSocialSearch] = useState('');
+  const [socialCat, setSocialCat] = useState<string>('All');
+  const [savedColors, setSavedColors] = useState<SavedCustomColor[]>(() => loadSavedCustomColors());
+  const [newColorName, setNewColorName] = useState('Brand Electric');
+  const [newColorHex, setNewColorHex] = useState('#6D4AFF');
+
   const [assetPrompt, setAssetPrompt] = useState('');
   const [assetKind, setAssetKind] = useState<'logo' | 'icon' | 'illustration' | 'background'>('background');
   const [applyTarget, setApplyTarget] = useState<'auto' | 'frame' | 'layer'>('auto');
@@ -481,146 +531,673 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           </>
         )}
 
-        {activeTab === 'templates' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            <div>
-              <h3 className="text-sm font-semibold text-white">UI Design Templates</h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                Glassmorphism, Neumorphism, Bento, Brutalist, Fintech & more.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {(
-                ['All', 'Glassmorphism', 'Neumorphism', 'SaaS & Bento', 'Mobile Apps', 'Editorial'] as const
-              ).map((tag) => (
+        {activeTab === 'templates' && (() => {
+          const allThemes = [...savedThemes, ...THEME_CATALOG];
+          const themeCategories = [
+            'All',
+            'Custom',
+            'Superhero & Action',
+            'Nature & Organic',
+            'Glassmorphism',
+            'Cyber & Neon',
+            'Luxury & Gold',
+            'Tamil & Cultural',
+            'Minimal & Editorial',
+            'Gaming & Sci-Fi',
+            'Pastel & Soft',
+          ];
+          const q = themeSearch.trim().toLowerCase();
+          const filteredThemes = allThemes.filter((t) => {
+            const catMatch = themeCategory === 'All' || t.category === themeCategory;
+            const queryMatch =
+              !q ||
+              t.name.toLowerCase().includes(q) ||
+              t.category.toLowerCase().includes(q) ||
+              (t.keywords || []).some((tag) => tag.toLowerCase().includes(q));
+            return catMatch && queryMatch;
+          });
+
+          const triggerThemeApply = (theme: ThemePreset) => {
+            if (onApplyThemePreset) {
+              onApplyThemePreset(theme);
+            } else {
+              onApplyFrameBackground({
+                backgroundType: 'gradient',
+                gradient: theme.frameGradient,
+              });
+              onNotify(`Applied ${theme.name} theme`);
+            }
+          };
+
+          const handleCreateCustomTheme = () => {
+            const name = customThemeName.trim() || 'Custom Studio Theme';
+            const nextTheme: ThemePreset = {
+              id: `custom_${Date.now()}`,
+              name,
+              category: 'Custom',
+              description: `Custom theme "${name}"`,
+              keywords: ['custom', name.toLowerCase()],
+              bg1: customThemeBg1,
+              bg2: customThemeBg2,
+              surface: customThemeGlass ? 'rgba(18, 24, 44, 0.56)' : customThemeBg2,
+              primary: customThemePrimary,
+              accent: customThemeAccent,
+              text: customThemeText,
+              muted: '#94A3B8',
+              border: customThemeGlass ? 'rgba(255,255,255,0.22)' : `${customThemePrimary}55`,
+              frameGradient: `linear-gradient(150deg, ${customThemeBg1} 0%, ${customThemeBg2} 100%)`,
+              buttonGradient: `linear-gradient(90deg, ${customThemePrimary} 0%, ${customThemeAccent} 100%)`,
+              fontFamily: customThemeFont,
+              glassmorphism: customThemeGlass,
+              borderRadius: 16,
+            };
+            const nextSaved = saveCustomTheme(nextTheme);
+            setSavedThemes(nextSaved);
+            triggerThemeApply(nextTheme);
+            setShowCustomThemeCreator(false);
+          };
+
+          const handleAiThemeGenerate = async () => {
+            const prompt = aiThemePrompt.trim();
+            if (!prompt || generatingTheme) return;
+            setGeneratingTheme(true);
+            try {
+              if (onGenerateAITheme) {
+                await onGenerateAITheme(prompt);
+              } else {
+                const generated = buildDeterministicThemeFromPrompt(prompt);
+                const nextSaved = saveCustomTheme({ ...generated, category: 'Custom' });
+                setSavedThemes(nextSaved);
+                triggerThemeApply(generated);
+              }
+              setAiThemePrompt('');
+            } finally {
+              setGeneratingTheme(false);
+            }
+          };
+
+          return (
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* Mode Switch: Themes (100+) vs Screen Layouts */}
+              <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
                 <button
-                  key={tag}
                   type="button"
-                  onClick={() => setTemplateFilter(tag)}
-                  className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
-                    templateFilter === tag
-                      ? 'bg-violet-600 text-white'
-                      : 'bg-[#11172A] text-slate-400 hover:text-white border border-white/5'
+                  onClick={() => setTemplateMode('themes')}
+                  className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
+                    templateMode === 'themes'
+                      ? 'bg-violet-600/35 text-white border border-violet-500/45'
+                      : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  {tag}
+                  Themes ({allThemes.length})
                 </button>
-              ))}
-            </div>
-            <div className="space-y-2.5">
-              {TEMPLATE_CATALOG.filter(
-                (t) => templateFilter === 'All' || t.styleTag === templateFilter
-              ).map((tpl) => (
                 <button
-                  key={tpl.key}
                   type="button"
-                  onClick={() => onApplyTemplate(tpl.key)}
-                  className="w-full text-left rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-violet-500/60 transition-all group"
+                  onClick={() => setTemplateMode('layouts')}
+                  className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
+                    templateMode === 'layouts'
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
                 >
-                  {tpl.img ? (
-                    <div
-                      className="h-20 w-full overflow-hidden relative"
-                      style={{ background: tpl.accentGradient }}
-                    >
-                      <img
-                        src={tpl.img}
-                        alt={tpl.title}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-semibold text-cyan-200 backdrop-blur-sm">
-                        {tpl.styleTag}
+                  Layouts ({TEMPLATE_CATALOG.length})
+                </button>
+              </div>
+
+              {templateMode === 'themes' ? (
+                <>
+                  {/* AI Theme Generator Box */}
+                  <div className="p-2.5 rounded-xl bg-gradient-to-br from-[#131833] to-[#0D1426] border border-violet-500/35 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-cyan-300" />
+                        AI Theme Generator
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowCustomThemeCreator((v) => !v)}
+                        className="text-[10px] font-semibold text-violet-300 hover:text-white underline"
+                      >
+                        {showCustomThemeCreator ? 'Close Builder' : '+ Create Theme'}
+                      </button>
                     </div>
-                  ) : (
-                    <div
-                      className="h-14 w-full relative flex items-end p-2"
-                      style={{ background: tpl.accentGradient }}
-                    >
-                      <span className="px-1.5 py-0.5 rounded bg-black/55 text-[9px] font-semibold text-white backdrop-blur-sm">
-                        {tpl.styleTag}
-                      </span>
+                    <div className="flex gap-1.5">
+                      <input
+                        value={aiThemePrompt}
+                        onChange={(e) => setAiThemePrompt(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleAiThemeGenerate();
+                        }}
+                        placeholder="Spiderman, Ironman, Tree, Glass..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#080C17] border border-[#222D4F] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                      />
+                      <button
+                        type="button"
+                        disabled={!aiThemePrompt.trim() || generatingTheme}
+                        onClick={handleAiThemeGenerate}
+                        className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-[10px] font-bold disabled:opacity-45 shrink-0"
+                      >
+                        {generatingTheme ? '...' : 'Generate'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Custom Theme Creator */}
+                  {showCustomThemeCreator && (
+                    <div className="p-2.5 rounded-xl bg-[#10172B] border border-cyan-500/35 space-y-2">
+                      <div className="text-[11px] font-bold text-cyan-200">Create Custom Theme</div>
+                      <input
+                        value={customThemeName}
+                        onChange={(e) => setCustomThemeName(e.target.value)}
+                        placeholder="Theme Name"
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#080C17] border border-[#222D4F] text-[11px] text-white outline-none"
+                      />
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {[
+                          { label: 'BG1', val: customThemeBg1, set: setCustomThemeBg1 },
+                          { label: 'BG2', val: customThemeBg2, set: setCustomThemeBg2 },
+                          { label: 'Pri', val: customThemePrimary, set: setCustomThemePrimary },
+                          { label: 'Acc', val: customThemeAccent, set: setCustomThemeAccent },
+                          { label: 'Txt', val: customThemeText, set: setCustomThemeText },
+                        ].map((c) => (
+                          <label key={c.label} className="flex flex-col items-center gap-0.5 text-[9px] text-slate-400">
+                            <input
+                              type="color"
+                              value={c.val}
+                              onChange={(e) => c.set(e.target.value)}
+                              className="w-7 h-6 rounded border-0 bg-transparent cursor-pointer"
+                            />
+                            <span>{c.label}</span>
+                          </label>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={customThemeFont}
+                          onChange={(e) => setCustomThemeFont(e.target.value)}
+                          className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#080C17] border border-[#222D4F] text-[10px] text-slate-100 outline-none"
+                        >
+                          {EXTENDED_FONT_CATALOG.slice(0, 60).map((f) => (
+                            <option key={f.family} value={f.family} className="bg-[#080C17]">
+                              {f.family}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setCustomThemeGlass((v) => !v)}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-semibold border ${
+                            customThemeGlass
+                              ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                              : 'bg-[#080C17] border-white/10 text-slate-400'
+                          }`}
+                        >
+                          Glass
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleCreateCustomTheme}
+                        className="w-full py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/45 text-emerald-100 text-[11px] font-bold"
+                      >
+                        Save & Apply Theme
+                      </button>
                     </div>
                   )}
-                  <div className="p-2.5">
-                    <div className="text-xs font-semibold text-white">{tpl.title}</div>
-                    <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{tpl.desc}</div>
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
 
-        {activeTab === 'elements' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-4">
-            {(['Basic Geometric', 'Arrows & Callouts', 'Decorative & UI'] as const).map((family) => {
-              const shapes = SHAPES_FAMILY_CATALOG.filter((s) => s.family === family);
-              return (
-                <div key={family}>
-                  <div className="flex items-center justify-between mb-2">
-                    <h3 className="text-xs font-semibold text-white">{family}</h3>
-                    <span className="text-[10px] text-slate-500 tabular-nums">{shapes.length}</span>
+                  {/* Search + Category Filter */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={themeSearch}
+                      onChange={(e) => setThemeSearch(e.target.value)}
+                      placeholder="Search 100+ themes (Spiderman, Tree...)"
+                      className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-violet-500"
+                    />
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {shapes.map((shape) => (
+                  <div className="flex flex-wrap gap-1">
+                    {themeCategories.map((cat) => (
                       <button
-                        key={shape.type}
+                        key={cat}
                         type="button"
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData('application/designx-element', shape.type);
-                          e.dataTransfer.effectAllowed = 'copy';
-                        }}
-                        onClick={() => onAddElement(shape.type)}
-                        title={`Insert ${shape.label}`}
-                        className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/50 hover:bg-[#17203B] flex flex-col items-center gap-1.5 transition-all group"
+                        onClick={() => setThemeCategory(cat)}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition-colors ${
+                          themeCategory === cat
+                            ? 'bg-violet-600 text-white'
+                            : 'bg-[#11172A] text-slate-400 hover:text-white border border-white/5'
+                        }`}
                       >
-                        <svg
-                          viewBox="0 0 24 24"
-                          className="w-5 h-5 text-cyan-300 group-hover:text-violet-300 transition-colors"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Themes Grid */}
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredThemes.map((t) => (
+                      <div
+                        key={t.id}
+                        className="rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 transition-all group relative"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => triggerThemeApply(t)}
+                          className="w-full text-left"
                         >
-                          <path d={shape.previewPath} />
-                        </svg>
-                        <span className="text-[10px] text-slate-300 group-hover:text-white truncate max-w-full">
-                          {shape.label}
+                          <div
+                            className="h-12 w-full p-1.5 flex items-end justify-between relative"
+                            style={{ background: t.frameGradient }}
+                          >
+                            <div className="flex gap-1">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-white/30"
+                                style={{ background: t.primary }}
+                              />
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-white/30"
+                                style={{ background: t.accent }}
+                              />
+                            </div>
+                            <span className="px-1 py-0.5 rounded bg-black/55 text-[8px] font-semibold text-white">
+                              {t.glassmorphism ? 'Glass' : t.category.split(' ')[0]}
+                            </span>
+                          </div>
+                          <div className="p-2">
+                            <div className="text-[11px] font-semibold text-white truncate">{t.name}</div>
+                            <div className="text-[9px] text-slate-400 truncate">{t.fontFamily}</div>
+                          </div>
+                        </button>
+                        {t.category === 'Custom' && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSavedThemes(deleteCustomTheme(t.id));
+                            }}
+                            title="Delete custom theme"
+                            className="absolute top-1 right-1 p-0.5 rounded bg-black/60 text-slate-300 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition-opacity"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="flex flex-wrap gap-1">
+                    {(
+                      ['All', 'Glassmorphism', 'Neumorphism', 'SaaS & Bento', 'Mobile Apps', 'Editorial'] as const
+                    ).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setTemplateFilter(tag)}
+                        className={`px-2 py-1 rounded-md text-[10px] font-semibold transition-colors ${
+                          templateFilter === tag
+                            ? 'bg-violet-600 text-white'
+                            : 'bg-[#11172A] text-slate-400 hover:text-white border border-white/5'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-2.5">
+                    {TEMPLATE_CATALOG.filter(
+                      (t) => templateFilter === 'All' || t.styleTag === templateFilter
+                    ).map((tpl) => (
+                      <button
+                        key={tpl.key}
+                        type="button"
+                        onClick={() => onApplyTemplate(tpl.key)}
+                        className="w-full text-left rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-violet-500/60 transition-all group"
+                      >
+                        {tpl.img ? (
+                          <div
+                            className="h-20 w-full overflow-hidden relative"
+                            style={{ background: tpl.accentGradient }}
+                          >
+                            <img
+                              src={tpl.img}
+                              alt={tpl.title}
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.style.display = 'none';
+                              }}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                            />
+                            <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] font-semibold text-cyan-200 backdrop-blur-sm">
+                              {tpl.styleTag}
+                            </span>
+                          </div>
+                        ) : (
+                          <div
+                            className="h-14 w-full relative flex items-end p-2"
+                            style={{ background: tpl.accentGradient }}
+                          >
+                            <span className="px-1.5 py-0.5 rounded bg-black/55 text-[9px] font-semibold text-white backdrop-blur-sm">
+                              {tpl.styleTag}
+                            </span>
+                          </div>
+                        )}
+                        <div className="p-2.5">
+                          <div className="text-xs font-semibold text-white">{tpl.title}</div>
+                          <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{tpl.desc}</div>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {activeTab === 'elements' && (() => {
+          const socialCategories = [
+            'All',
+            'Social',
+            'Messaging',
+            'Video & Streaming',
+            'Developer & Tech',
+            'Creator & Design',
+            'Commerce & Payment',
+            'Community & Utility',
+          ];
+          const sq = socialSearch.trim().toLowerCase();
+          const filteredSocial = SOCIAL_MEDIA_ICONS.filter((ic) => {
+            const catOk = socialCat === 'All' || ic.category === socialCat;
+            const qOk = !sq || ic.name.toLowerCase().includes(sq) || ic.category.toLowerCase().includes(sq);
+            return catOk && qOk;
+          });
+
+          const handleColorPick = (hex: string) => {
+            if (onApplyCustomColor) {
+              onApplyCustomColor(hex);
+            } else {
+              onApplyFrameBackground({
+                backgroundType: 'gradient',
+                gradient: `linear-gradient(155deg, ${hex} 0%, #090D1A 100%)`,
+              });
+            }
+          };
+
+          return (
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* Sub-tabs inside Elements */}
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
+                <button
+                  type="button"
+                  onClick={() => setElementsSection('shapes')}
+                  className={`py-1 rounded-md text-[10px] font-semibold ${
+                    elementsSection === 'shapes'
+                      ? 'bg-violet-600/35 text-white border border-violet-500/45'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Shapes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setElementsSection('social')}
+                  className={`py-1 rounded-md text-[10px] font-semibold ${
+                    elementsSection === 'social'
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Social ({SOCIAL_MEDIA_ICONS.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setElementsSection('colors')}
+                  className={`py-1 rounded-md text-[10px] font-semibold ${
+                    elementsSection === 'colors'
+                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Colors ({COLOR_FAMILIES.length})
+                </button>
+              </div>
+
+              {elementsSection === 'shapes' && (
+                <div className="space-y-4">
+                  {(['Basic Geometric', 'Arrows & Callouts', 'Decorative & UI'] as const).map((family) => {
+                    const shapes = SHAPES_FAMILY_CATALOG.filter((s) => s.family === family);
+                    return (
+                      <div key={family}>
+                        <div className="flex items-center justify-between mb-2">
+                          <h3 className="text-xs font-semibold text-white">{family}</h3>
+                          <span className="text-[10px] text-slate-500 tabular-nums">{shapes.length}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {shapes.map((shape) => (
+                            <button
+                              key={shape.type}
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData('application/designx-element', shape.type);
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
+                              onClick={() => onAddElement(shape.type)}
+                              title={`Insert ${shape.label}`}
+                              className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/50 hover:bg-[#17203B] flex flex-col items-center gap-1.5 transition-all group"
+                            >
+                              <svg
+                                viewBox="0 0 24 24"
+                                className="w-5 h-5 text-cyan-300 group-hover:text-violet-300 transition-colors"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.8"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              >
+                                <path d={shape.previewPath} />
+                              </svg>
+                              <span className="text-[10px] text-slate-300 group-hover:text-white truncate max-w-full">
+                                {shape.label}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div>
+                    <h3 className="text-xs font-semibold text-white">Frame Gradients</h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Click to apply to active frame</p>
+                    <div className="grid grid-cols-2 gap-2 mt-2">
+                      {GRADIENT_PRESETS.map((g) => (
+                        <button
+                          key={g.name}
+                          type="button"
+                          onClick={() =>
+                            onApplyFrameBackground({ backgroundType: 'gradient', gradient: g.value })
+                          }
+                          className="h-12 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end"
+                          style={{ background: g.value }}
+                        >
+                          <span className="text-[10px] font-semibold text-white drop-shadow">{g.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {elementsSection === 'social' && (
+                <div className="space-y-2.5">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={socialSearch}
+                      onChange={(e) => setSocialSearch(e.target.value)}
+                      placeholder="Search 120+ social icons..."
+                      className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {socialCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setSocialCat(cat)}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                          socialCat === cat
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                            : 'bg-[#11172A] text-slate-400 hover:text-white border border-white/5'
+                        }`}
+                      >
+                        {cat.split(' ')[0]}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {filteredSocial.map((icon) => (
+                      <button
+                        key={icon.id}
+                        type="button"
+                        onClick={() => {
+                          if (onInsertSocialIcon) {
+                            onInsertSocialIcon(icon);
+                          } else {
+                            onAddElement('svg', {
+                              name: `${icon.name} Icon`,
+                              width: 56,
+                              height: 56,
+                              props: {
+                                svgMarkup: buildSocialIconSvgMarkup(icon),
+                                iconName: icon.name,
+                              },
+                            });
+                          }
+                        }}
+                        title={`Insert ${icon.name}`}
+                        className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group"
+                      >
+                        <div
+                          className="w-6 h-6 rounded-md flex items-center justify-center"
+                          style={{ background: `${icon.brandColor}22`, color: icon.brandColor }}
+                        >
+                          <svg viewBox={icon.viewBox || '0 0 24 24'} className="w-4 h-4 fill-current">
+                            <path d={icon.svgPath} />
+                          </svg>
+                        </div>
+                        <span className="text-[9px] text-slate-300 group-hover:text-white truncate max-w-full">
+                          {icon.name}
                         </span>
                       </button>
                     ))}
                   </div>
                 </div>
-              );
-            })}
+              )}
 
-            <div>
-              <h3 className="text-xs font-semibold text-white">Frame Gradients</h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">Click to apply to active frame</p>
-              <div className="grid grid-cols-2 gap-2 mt-2">
-                {GRADIENT_PRESETS.map((g) => (
-                  <button
-                    key={g.name}
-                    type="button"
-                    onClick={() =>
-                      onApplyFrameBackground({ backgroundType: 'gradient', gradient: g.value })
-                    }
-                    className="h-12 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end"
-                    style={{ background: g.value }}
-                  >
-                    <span className="text-[10px] font-semibold text-white drop-shadow">{g.name}</span>
-                  </button>
-                ))}
-              </div>
+              {elementsSection === 'colors' && (
+                <div className="space-y-3">
+                  {/* Create & Save Custom Color */}
+                  <div className="p-2.5 rounded-xl bg-[#10172B] border border-violet-500/35 space-y-2">
+                    <div className="text-[11px] font-bold text-white">Create & Save Custom Color</div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        value={newColorHex}
+                        onChange={(e) => setNewColorHex(e.target.value)}
+                        className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent shrink-0"
+                      />
+                      <input
+                        value={newColorName}
+                        onChange={(e) => setNewColorName(e.target.value)}
+                        placeholder="Color Name..."
+                        className="flex-1 min-w-0 px-2 py-1.5 rounded-lg bg-[#080C17] border border-[#222D4F] text-[11px] text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const entry: SavedCustomColor = {
+                            id: `col_${Date.now()}`,
+                            name: newColorName.trim() || newColorHex.toUpperCase(),
+                            value: newColorHex.toUpperCase(),
+                            createdAt: new Date().toISOString(),
+                          };
+                          setSavedColors(saveCustomColor(entry));
+                          onNotify(`Saved custom color "${entry.name}"`);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/45 text-emerald-100 text-[10px] font-bold shrink-0"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Saved Custom Colors */}
+                  {savedColors.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-semibold text-cyan-200">
+                        Saved Custom Colors ({savedColors.length})
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {savedColors.map((sc) => (
+                          <div
+                            key={sc.id}
+                            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg bg-[#11172A] border border-white/10 group"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleColorPick(sc.value)}
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                            >
+                              <span
+                                className="w-4 h-4 rounded-md border border-white/25 shrink-0"
+                                style={{ background: sc.value }}
+                              />
+                              <span className="text-[10px] text-slate-200 truncate">{sc.name}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSavedColors(deleteCustomColor(sc.id))}
+                              className="text-slate-500 hover:text-rose-400 opacity-0 group-hover:opacity-100"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 18 Curated Color Families */}
+                  <div className="space-y-2.5">
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      Color Families ({COLOR_FAMILIES.length})
+                    </div>
+                    {COLOR_FAMILIES.map((fam) => (
+                      <div key={fam.id} className="space-y-1">
+                        <div className="text-[10px] font-medium text-slate-400">{fam.name}</div>
+                        <div className="grid grid-cols-8 gap-1">
+                          {fam.colors.map((hex) => (
+                            <button
+                              key={`${fam.id}_${hex}`}
+                              type="button"
+                              onClick={() => handleColorPick(hex)}
+                              title={`${fam.name}: ${hex} (click to apply)`}
+                              className="h-5 rounded border border-white/15 hover:scale-110 hover:border-white transition-transform"
+                              style={{ background: hex }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {activeTab === 'uploads' && (
           <div className="flex-1 overflow-y-auto p-3 space-y-4">
@@ -989,6 +1566,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
             page={page}
             externalOpenFile={externalOpenFile}
             onOpenFolderImport={onOpenFolderImport}
+            onDeleteImportedFolder={onDeleteImportedFolder}
             onOpenTerminalAtPath={onOpenTerminalAtPath}
             onRunFileInTerminal={onRunFileInTerminal}
             onViewFileOnCanvas={onViewFileOnCanvas}
@@ -1069,8 +1647,34 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
               className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-600/25 hover:from-cyan-500/30 hover:to-violet-600/35 border border-cyan-400/35 text-cyan-100 text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               <FolderOpen className="w-3.5 h-3.5 text-cyan-300" />
-              <span>Import Folder (React / HTML)</span>
+              <span>{page.importedCode ? 'Import New Project Folder' : 'Import Folder (React / HTML)'}</span>
             </button>
+
+            {page.importedCode && (
+              <div className="p-2.5 rounded-xl bg-[#10172B] border border-cyan-500/30 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold text-white truncate">
+                      {page.importedCode.projectName}
+                    </div>
+                    <div className="text-[10px] text-cyan-300/80">
+                      Imported {page.importedCode.kind.toUpperCase()} · {page.importedCode.files.length} files
+                    </div>
+                  </div>
+                  {onDeleteImportedFolder && (
+                    <button
+                      type="button"
+                      onClick={onDeleteImportedFolder}
+                      title="Delete imported project folder"
+                      className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Delete</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-white/10 space-y-2">
               <div className="text-xs font-semibold text-slate-300">

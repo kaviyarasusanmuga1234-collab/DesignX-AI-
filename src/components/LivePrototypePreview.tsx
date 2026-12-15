@@ -12,11 +12,13 @@ import {
   Tablet,
   X,
 } from 'lucide-react';
-import { DesignPage, DeviceType, ImportedCodebaseMeta, PrototypeConnection } from '../types/design';
+import { DesignElement, DesignPage, DeviceType, ImportedCodebaseMeta, PrototypeConnection } from '../types/design';
 import { CanvasElementRenderer } from './CanvasElementRenderer';
 import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 import { reflowFrameToDevice } from '../utils/responsiveReflow';
+import { ensureGoogleFontLoaded } from '../data/themesAndCatalogs';
+import { executeElementCustomScript, validateInputValue } from '../utils/inputValidation';
 
 interface LivePrototypePreviewProps {
   isOpen: boolean;
@@ -71,6 +73,20 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 1200, height: 780 });
 
+  const [previewInputs, setPreviewInputs] = useState<Record<string, string>>({});
+  const [inputErrors, setInputErrors] = useState<Record<string, string>>({});
+  const [previewToasts, setPreviewToasts] = useState<
+    { id: string; text: string; tone: 'info' | 'success' | 'error' }[]
+  >([]);
+
+  const pushPreviewToast = (text: string, tone: 'info' | 'success' | 'error' = 'info') => {
+    const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setPreviewToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    setTimeout(() => {
+      setPreviewToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3400);
+  };
+
   useEffect(() => {
     if (!isOpen) return;
     const startId = initialFrameId || page.frames[0]?.id || '';
@@ -79,6 +95,7 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
     setResponsiveMode(mapDeviceToMode(initialDevice || startFrame?.device));
     setTransitionTick((t) => t + 1);
     setPreviewScrollTop(0);
+    setInputErrors({});
   }, [isOpen, initialFrameId, initialDevice, page.id]);
 
   useEffect(() => {
@@ -111,6 +128,13 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
     return reflowFrameToDevice(rawActiveFrame, responsiveMode);
   }, [rawActiveFrame, isLiveImportedCode, responsiveMode]);
 
+  useEffect(() => {
+    if (!isOpen || !activeFrame) return;
+    activeFrame.elements.forEach((el) => {
+      if (el.style.fontFamily) ensureGoogleFontLoaded(el.style.fontFamily);
+    });
+  }, [isOpen, activeFrame]);
+
   if (!isOpen || !activeFrame) return null;
 
   const frameConns = page.connections.filter((c) => c.fromFrameId === activeFrame.id);
@@ -123,6 +147,117 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
       setHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev));
     } else if (conn.toFrameId) {
       setHistory((prev) => [...prev, conn.toFrameId]);
+    }
+  };
+
+  const navigateByTarget = (targetFrameNameOrId: string) => {
+    const found =
+      page.frames.find((f) => f.id === targetFrameNameOrId) ||
+      page.frames.find((f) => f.name.toLowerCase() === targetFrameNameOrId.toLowerCase());
+    if (found) {
+      setTransitionKind('dissolve');
+      setTransitionTick((t) => t + 1);
+      setPreviewScrollTop(0);
+      setHistory((prev) => [...prev, found.id]);
+    } else {
+      pushPreviewToast(`Target screen "${targetFrameNameOrId}" not found`, 'error');
+    }
+  };
+
+  const handleElementInputChange = (el: DesignElement, nextVal: string) => {
+    const key = `${activeFrame.id}:${el.id}`;
+    setPreviewInputs((prev) => ({ ...prev, [key]: nextVal }));
+    const res = validateInputValue(nextVal, el.props.inputValidation, {
+      requireNonEmptyOnSubmit: false,
+    });
+    setInputErrors((prev) => {
+      const next = { ...prev };
+      if (!res.valid && res.reason) {
+        next[key] = res.reason;
+      } else {
+        delete next[key];
+      }
+      return next;
+    });
+  };
+
+  const handlePreviewElementClick = (el: DesignElement) => {
+    const matchingConns = frameConns.filter((c) => c.fromElementId === el.id);
+    const isActionTrigger =
+      el.type === 'button' ||
+      Boolean(el.props.customScript) ||
+      Boolean(el.props.linkUrl) ||
+      matchingConns.length > 0;
+
+    if (isActionTrigger && (el.type === 'button' || el.props.customScript || matchingConns.length > 0)) {
+      const frameInputs = activeFrame.elements.filter(
+        (item) =>
+          item.visible &&
+          (item.type === 'input' || item.type === 'password' || item.type === 'searchbar')
+      );
+      const nextErrors: Record<string, string> = {};
+      let firstErrorMsg: string | null = null;
+
+      for (const inp of frameInputs) {
+        const key = `${activeFrame.id}:${inp.id}`;
+        const val = previewInputs[key] || '';
+        const rule =
+          inp.props.inputValidation && inp.props.inputValidation.mode !== 'any'
+            ? inp.props.inputValidation
+            : el.props.inputValidation && el.props.inputValidation.mode !== 'any'
+              ? el.props.inputValidation
+              : undefined;
+        if (rule) {
+          const check = validateInputValue(val, rule, { requireNonEmptyOnSubmit: true });
+          if (!check.valid && check.reason) {
+            nextErrors[key] = check.reason;
+            if (!firstErrorMsg) {
+              firstErrorMsg = `${inp.props.placeholder || inp.name}: ${check.reason}`;
+            }
+          }
+        }
+      }
+
+      if (firstErrorMsg) {
+        setInputErrors((prev) => ({ ...prev, ...nextErrors }));
+        pushPreviewToast(firstErrorMsg, 'error');
+        return;
+      }
+    }
+
+    if (el.props.customScript) {
+      const inputsSnapshot: Record<string, string> = {};
+      activeFrame.elements.forEach((item) => {
+        if (item.type === 'input' || item.type === 'password' || item.type === 'searchbar') {
+          const val = previewInputs[`${activeFrame.id}:${item.id}`] || '';
+          inputsSnapshot[item.id] = val;
+          inputsSnapshot[item.name] = val;
+          if (item.props.placeholder) inputsSnapshot[item.props.placeholder] = val;
+        }
+      });
+      const scriptRes = executeElementCustomScript(el.props.customScript, {
+        element: el,
+        frame: activeFrame,
+        inputs: inputsSnapshot,
+        toast: pushPreviewToast,
+        navigate: navigateByTarget,
+        goBack: () => setHistory((prev) => (prev.length > 1 ? prev.slice(0, -1) : prev)),
+      });
+      if (!scriptRes.ok) return;
+    }
+
+    if (el.props.linkUrl && /^https?:\/\//i.test(el.props.linkUrl)) {
+      const a = document.createElement('a');
+      a.href = el.props.linkUrl;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.click();
+      return;
+    }
+
+    const clickConn = matchingConns.find((c) => c.trigger === 'onClick');
+    if (clickConn) {
+      executeConnection(clickConn);
     }
   };
 
@@ -455,6 +590,10 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
                             element={el}
                             isPreview
                             animationTick={transitionTick}
+                            inputValue={previewInputs[`${activeFrame.id}:${el.id}`] ?? ''}
+                            onInputValueChange={(_, val) => handleElementInputChange(el, val)}
+                            validationError={inputErrors[`${activeFrame.id}:${el.id}`] || null}
+                            onPreviewClick={(clickedEl) => handlePreviewElementClick(clickedEl)}
                             onTriggerInteraction={(trigger) => {
                               const match = matchingConns.find((c) => c.trigger === trigger);
                               if (match) executeConnection(match);
@@ -484,6 +623,26 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Live Preview Toasts for Input Validation & Custom Scripts */}
+      {previewToasts.length > 0 && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] flex flex-col items-center gap-2 pointer-events-none">
+          {previewToasts.map((t) => (
+            <div
+              key={t.id}
+              className={`px-4 py-2 rounded-xl border text-xs font-medium shadow-2xl backdrop-blur-md ${
+                t.tone === 'error'
+                  ? 'bg-rose-950/95 border-rose-500/60 text-rose-200'
+                  : t.tone === 'success'
+                    ? 'bg-emerald-950/95 border-emerald-500/60 text-emerald-200'
+                    : 'bg-[#0D1326]/95 border-cyan-400/50 text-cyan-100'
+              }`}
+            >
+              {t.text}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

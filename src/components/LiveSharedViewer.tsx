@@ -63,35 +63,65 @@ export const LiveSharedViewer: React.FC<LiveSharedViewerProps> = ({ shareId }) =
         setLoading(false);
       });
 
+    const applyShareUpdate = (msg: {
+      projectName?: string;
+      page?: DesignPage;
+      singleFrameOnly?: boolean;
+      activeFrameId?: string | null;
+    }) => {
+      if (!msg.page) return;
+      setProjectName(msg.projectName || 'Live Site');
+      setPage(msg.page);
+      if (typeof msg.singleFrameOnly === 'boolean') {
+        setSingleFrameOnly(msg.singleFrameOnly);
+      }
+      setAnimationTick((t) => t + 1);
+      const frames = msg.page.frames || [];
+      setHistory((prev) => {
+        if (
+          msg.singleFrameOnly !== false &&
+          msg.activeFrameId &&
+          frames.some((f) => f.id === msg.activeFrameId)
+        ) {
+          return [msg.activeFrameId];
+        }
+        if (prev.length && frames.some((f) => f.id === prev[prev.length - 1])) {
+          return prev;
+        }
+        const nextId =
+          msg.activeFrameId && frames.some((f) => f.id === msg.activeFrameId)
+            ? msg.activeFrameId
+            : frames[0]?.id;
+        return nextId ? [nextId] : [];
+      });
+    };
+
+    const isLocalNode =
+      typeof window !== 'undefined' &&
+      /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
+    if (!isLocalNode) {
+      const pollId = window.setInterval(() => {
+        fetchLiveShare(shareId)
+          .then((data) => {
+            if (active && data?.page) applyShareUpdate(data);
+          })
+          .catch(() => {
+            // ignore transient poll failures
+          });
+      }, 6000);
+      return () => {
+        active = false;
+        window.clearInterval(pollId);
+      };
+    }
+
     const es = new EventSource(`/api/shares/${encodeURIComponent(shareId)}/events`);
     es.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
         if (msg.type === 'update' && msg.page) {
-          setProjectName(msg.projectName || 'Live Site');
-          setPage(msg.page as DesignPage);
-          if (typeof msg.singleFrameOnly === 'boolean') {
-            setSingleFrameOnly(msg.singleFrameOnly);
-          }
-          setAnimationTick((t) => t + 1);
-          const frames = (msg.page as DesignPage).frames || [];
-          setHistory((prev) => {
-            if (
-              msg.singleFrameOnly !== false &&
-              msg.activeFrameId &&
-              frames.some((f) => f.id === msg.activeFrameId)
-            ) {
-              return [msg.activeFrameId];
-            }
-            if (prev.length && frames.some((f) => f.id === prev[prev.length - 1])) {
-              return prev;
-            }
-            const nextId =
-              msg.activeFrameId && frames.some((f) => f.id === msg.activeFrameId)
-                ? msg.activeFrameId
-                : frames[0]?.id;
-            return nextId ? [nextId] : [];
-          });
+          applyShareUpdate(msg);
         }
       } catch {
         // ignore malformed live event

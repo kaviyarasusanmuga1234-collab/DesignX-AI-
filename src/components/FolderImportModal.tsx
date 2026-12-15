@@ -8,6 +8,7 @@ import {
   Download,
   FileCode2,
   FolderOpen,
+  FolderPlus,
   Globe,
   HardDrive,
   Loader2,
@@ -17,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -47,6 +49,7 @@ interface FolderImportModalProps {
   onClose: () => void;
   onImportToCanvas: (page: DesignPage) => void;
   onUpdatePageImportedCode?: (meta: ImportedCodebaseMeta) => void;
+  onDeleteImportedFolder?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -133,6 +136,7 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
   onClose,
   onImportToCanvas,
   onUpdatePageImportedCode,
+  onDeleteImportedFolder,
   onNotify,
 }) => {
   const folderInputRef = useRef<HTMLInputElement>(null);
@@ -179,9 +183,10 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
     [projectName, files, assets]
   );
 
-  // Sync whenever initialImported changes on open
+  // Sync whenever initialImported changes on open (and reset cleanly if deleted)
   React.useEffect(() => {
-    if (open && initialImported && initialImported.files.length > 0) {
+    if (!open) return;
+    if (initialImported && initialImported.files.length > 0) {
       setProjectName(initialImported.projectName);
       setKind(initialImported.kind);
       setEntryFile(initialImported.entryFile);
@@ -196,6 +201,16 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       );
       setIdxSessionId(initialImported.idxSessionId);
       setIdxPreviewUrl(initialImported.idxPreviewUrl);
+    } else {
+      setProjectName('Imported Project');
+      setKind('react');
+      setEntryFile('');
+      setFiles([]);
+      setAssets({});
+      setActiveFilePath('');
+      setAuditFixSummary(null);
+      setIdxSessionId(undefined);
+      setIdxPreviewUrl(undefined);
     }
   }, [open, initialImported]);
 
@@ -488,6 +503,34 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 >
                   <Download className="w-3.5 h-3.5 text-cyan-300" />
                   <span>{kind === 'react' ? '.tsx' : '.html'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  title="Import a new project folder"
+                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-xs font-semibold text-cyan-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>New Folder</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFiles([]);
+                    setAssets({});
+                    setEntryFile('');
+                    setActiveFilePath('');
+                    setProjectName('Imported Project');
+                    setAuditFixSummary(null);
+                    setIdxSessionId(undefined);
+                    setIdxPreviewUrl(undefined);
+                    onDeleteImportedFolder?.();
+                  }}
+                  title="Delete imported project folder"
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-xs font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Folder</span>
                 </button>
                 <button
                   type="button"

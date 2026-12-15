@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   Check,
   Code2,
   Columns2,
   Eye,
   FileCode2,
   FolderOpen,
+  FolderPlus,
   Laptop,
   Loader2,
   Monitor,
@@ -51,6 +53,8 @@ interface BuildStudioPreviewWorkspaceProps {
   onUpdatePageImportedCode: (meta: ImportedCodebaseMeta) => void;
   onClearViewingFile: () => void;
   onOpenFolderImport: () => void;
+  onDeleteImportedFolder?: () => void;
+  onOpenCodeStudio?: () => void;
   onOpenTerminal: () => void;
   onOpenFileInSidebar: (filePath: string) => void;
   onSwitchToCanvas: () => void;
@@ -75,6 +79,8 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
   onUpdatePageImportedCode,
   onClearViewingFile,
   onOpenFolderImport,
+  onDeleteImportedFolder,
+  onOpenCodeStudio,
   onOpenTerminal,
   onOpenFileInSidebar,
   onSwitchToCanvas,
@@ -135,7 +141,7 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
       files: generated,
       liveRevision: 1,
     };
-  }, [page, project]);
+  }, [page.id, page.name, page.frames, page.connections, page.importedCode, project.id, project.name]);
 
   const [activeFilePath, setActiveFilePath] = useState<string>(effectiveCodebase.entryFile);
   const [codeDraft, setCodeDraft] = useState<string>('');
@@ -278,10 +284,20 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
         const merged = effectiveCodebase.files.map((f) =>
           patchedMap.has(f.path) ? { ...f, content: patchedMap.get(f.path)! } : f
         );
-        setOrigText(trimmedNew || trimmedOld);
-        commitFilesUpdate(merged, `Saved visual edits for <${selectedEl.tagName}> into React code!`);
+        const changedCount = merged.filter(
+          (f, idx) => f.content !== effectiveCodebase.files[idx]?.content
+        ).length;
+        if (changedCount > 0) {
+          setOrigText(trimmedNew || trimmedOld);
+          commitFilesUpdate(
+            merged,
+            `Verified: saved edits for <${selectedEl.tagName}> across ${changedCount} file(s)!`
+          );
+        } else {
+          onNotify('No source code differences were detected — file unchanged.');
+        }
       } else {
-        onNotify('Applied live preview styles.');
+        onNotify('No source code changes were generated.');
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to sync style into React code');
@@ -323,9 +339,19 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
         const merged = effectiveCodebase.files.map((f) =>
           patchedMap.has(f.path) ? { ...f, content: patchedMap.get(f.path)! } : f
         );
-        commitFilesUpdate(merged, res.summary || 'Updated React app & refreshed live preview!');
-        setAiPrompt('');
-        setAiElementPrompt('');
+        const changedCount = merged.filter(
+          (f, idx) => f.content !== effectiveCodebase.files[idx]?.content
+        ).length;
+        if (changedCount > 0) {
+          commitFilesUpdate(
+            merged,
+            `Verified (${changedCount} file changed): ${res.summary || 'Updated React app & refreshed live preview!'}`
+          );
+          setAiPrompt('');
+          setAiElementPrompt('');
+        } else {
+          onNotify('No code changes were applied — preview source is unchanged.');
+        }
       } else {
         onNotify('No source code changes were needed.');
       }
@@ -411,7 +437,7 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
           ))}
         </div>
 
-        {/* Right: Refresh, Import React Folder, Terminal, Canvas */}
+        {/* Right: Refresh, Import/Delete Folder, Export ZIP, Terminal, Canvas */}
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
@@ -424,12 +450,34 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
           <button
             type="button"
             onClick={onOpenFolderImport}
-            title="Import React project folder"
+            title={page.importedCode ? 'Import new project folder' : 'Import React project folder'}
             className="px-2 py-1 rounded-lg bg-[#10172B] hover:bg-[#182240] border border-[#243154] text-[11px] font-semibold text-emerald-300 flex items-center gap-1 cursor-pointer"
           >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Import React</span>
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{page.importedCode ? 'New Folder' : 'Import Folder'}</span>
           </button>
+          {page.importedCode && onDeleteImportedFolder && (
+            <button
+              type="button"
+              onClick={onDeleteImportedFolder}
+              title="Delete imported project folder"
+              className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-[11px] font-semibold text-rose-200 flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Delete Folder</span>
+            </button>
+          )}
+          {onOpenCodeStudio && (
+            <button
+              type="button"
+              onClick={onOpenCodeStudio}
+              title="Choose language and download structured ZIP"
+              className="px-2 py-1 rounded-lg bg-gradient-to-r from-violet-600/80 to-cyan-600/80 hover:brightness-110 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Export ZIP</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenTerminal}
@@ -702,9 +750,12 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
                 liveEditActive={liveEditActive}
                 reloadNonce={reloadNonce}
                 iframeCommand={iframeCommand}
-                onUpdateImportedMeta={(patch) =>
-                  onUpdatePageImportedCode({ ...effectiveCodebase, ...patch })
-                }
+                onUpdateImportedMeta={(patch) => {
+                  const isOnlySessionMeta =
+                    Object.keys(patch).every((k) => k === 'idxSessionId' || k === 'idxPreviewUrl');
+                  if (!page.importedCode && isOnlySessionMeta) return;
+                  onUpdatePageImportedCode({ ...effectiveCodebase, ...patch });
+                }}
                 onClearViewingFile={onClearViewingFile}
                 onToggleLiveEdit={onToggleLiveEdit}
                 onOpenCodeFile={(fp) => {

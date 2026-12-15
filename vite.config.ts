@@ -12,6 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: [
           'icon.svg',
           'apple-touch-icon.png',
@@ -94,6 +95,16 @@ export default defineConfig(() => {
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
+      {
+        name: 'manifest-crossorigin-use-credentials',
+        transformIndexHtml(html: string): string {
+          return html.replace(
+            /<link([^>]*\brel=["']manifest["'][^>]*)>/gi,
+            (tag, attrs: string) =>
+              /\bcrossorigin=/i.test(attrs) ? tag : `<link${attrs} crossorigin="use-credentials">`
+          );
+        },
+      },
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

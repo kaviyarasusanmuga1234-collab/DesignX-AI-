@@ -1,5 +1,6 @@
 import { authFetch } from '../lib/firebase';
-import { AICommandResponse, DesignPage, DesignProject, DeviceType } from '../types/design';
+import { buildDeterministicThemeFromPrompt, resolveThemeFromPrompt } from '../data/themesAndCatalogs';
+import { AICommandResponse, DesignPage, DesignProject, DeviceType, ThemePreset } from '../types/design';
 import {
   buildInstantSiteBlueprint,
   detectBlueprintCategory,
@@ -8,6 +9,7 @@ import {
   generateOfflineArtSvg,
   generateOfflineSiteBlueprint,
   isOfflineAiPreferred,
+  parseDeterministicStyleCommand,
   queryLocalLlamafile,
   runOfflineCommand,
 } from './offlineAiEngine';
@@ -75,23 +77,21 @@ function tryInstantCommandFastPath(payload: {
     };
   }
 
-  // 3. Instant theme switch
-  if (/(theme|dark\s*neon|glassmorphism|minimal\s*light|off-?green|off-?red|pastel)/i.test(lower) && cmd.length < 70) {
-    const theme = /light|white/i.test(lower)
-      ? 'minimal-light'
-      : /glass|frost/i.test(lower)
-        ? 'glassmorphism'
-        : /green|emerald/i.test(lower)
-          ? 'off-green'
-          : /red|crimson/i.test(lower)
-            ? 'off-red'
-            : /pastel/i.test(lower)
-              ? 'pastel'
-              : 'neon-cyber';
+  // 3. Instant theme switch (matches Spiderman, Ironman, Tree, Glassmorphism, 100+ themes)
+  if (/(theme|தீம்|spiderman|iron\s*man|glassmorphism|minimal\s*light|off-?green|off-?red|pastel)/i.test(lower) && cmd.length < 95 && !isCreationIntent) {
+    const matchedTheme = resolveThemeFromPrompt(cmd);
+    if (matchedTheme) {
+      return {
+        summary: `Applied ${matchedTheme.name} theme`,
+        spokenReply: `Applied the ${matchedTheme.name} theme.`,
+        actions: [{ type: 'apply_theme', payload: { theme: matchedTheme.id, prompt: cmd } }],
+      };
+    }
+    const fallbackTheme = buildDeterministicThemeFromPrompt(cmd);
     return {
-      summary: `Applied ${theme} theme`,
-      spokenReply: `Applied the ${theme} theme.`,
-      actions: [{ type: 'apply_theme', payload: { theme } }],
+      summary: `Generated ${fallbackTheme.name} theme`,
+      spokenReply: `Generated and applied the ${fallbackTheme.name} theme.`,
+      actions: [{ type: 'generate_theme', payload: { prompt: cmd } }],
     };
   }
 
@@ -113,6 +113,21 @@ function tryInstantCommandFastPath(payload: {
         },
       ],
     };
+  }
+
+  // 5. Instant deterministic style mutation (background color, text color, corners, text glow)
+  const strippedCmd = cmd.includes('Request:')
+    ? cmd.slice(cmd.lastIndexOf('Request:') + 'Request:'.length).trim()
+    : cmd;
+  if (
+    strippedCmd.length > 0 &&
+    strippedCmd.length < 90 &&
+    !/(redesign|modern|professional|aesthetic|vision|like\s+apple|rebuild|animate)/i.test(strippedCmd)
+  ) {
+    const quickStyle = parseDeterministicStyleCommand(payload);
+    if (quickStyle && quickStyle.actions.length > 0) {
+      return quickStyle;
+    }
   }
 
   return null;
@@ -143,6 +158,8 @@ export async function runAICommand(payload: {
       device: f.device,
       width: f.width,
       height: f.height,
+      backgroundType: f.backgroundType,
+      backgroundColor: f.backgroundColor,
       elements: f.elements.map((e) => ({
         id: e.id,
         name: e.name,
@@ -152,7 +169,15 @@ export async function runAICommand(payload: {
         width: e.width,
         height: e.height,
         text: e.props.text || e.props.placeholder || '',
+        fillType: e.style.fillType,
+        backgroundColor: e.style.backgroundColor,
+        color: e.style.color,
+        fontSize: e.style.fontSize,
         borderRadius: e.style.borderRadius,
+        useIndividualRadius: e.style.useIndividualRadius,
+        corners: e.style.corners,
+        textGlowColor: e.style.textGlowColor,
+        textGlowIntensity: e.style.textGlowIntensity,
       })),
     })),
     connections: payload.page.connections,
@@ -174,11 +199,16 @@ export async function runAICommand(payload: {
       }),
     });
     window.clearTimeout(timer);
-    const data = await res.json();
+    const data = (await res.json()) as AICommandResponse & { fallback?: boolean };
     if (!res.ok) {
-      throw new Error(data.error || 'AI design command failed');
+      throw new Error((data as { error?: string }).error || 'AI design command failed');
     }
-    return data as AICommandResponse;
+    if (data.fallback || !Array.isArray(data.actions) || data.actions.length === 0) {
+      const localFallback = parseDeterministicStyleCommand(payload);
+      if (localFallback) return localFallback;
+      if (data.fallback) return runOfflineCommand(payload);
+    }
+    return data;
   } catch {
     return runOfflineCommand(payload);
   }
@@ -207,8 +237,8 @@ export async function generateAISite(
     });
     window.clearTimeout(timer);
     const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || 'AI website generation failed');
+    if (!res.ok || data?.fallback || !Array.isArray(data?.frames)) {
+      return generateOfflineSiteBlueprint(prompt, device);
     }
     return data;
   } catch {
@@ -670,6 +700,33 @@ export async function runAISecurityCommand(payload: {
     throw new Error(data.error || 'Failed to execute AI security hardening');
   }
   return data;
+}
+
+export async function generateAIThemeWithServer(prompt: string): Promise<ThemePreset> {
+  const matched = resolveThemeFromPrompt(prompt);
+  if (matched) return matched;
+  if (isOfflineAiPreferred()) {
+    return buildDeterministicThemeFromPrompt(prompt);
+  }
+  try {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 7000);
+    const res = await authFetch('/api/ai/generate-theme', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({ prompt }),
+    });
+    window.clearTimeout(timer);
+    if (!res.ok) throw new Error('Theme API unavailable');
+    const data = (await res.json()) as { theme?: ThemePreset };
+    if (data?.theme?.frameGradient && data?.theme?.buttonGradient) {
+      return data.theme;
+    }
+  } catch {
+    // fallback gracefully to deterministic theme generator
+  }
+  return buildDeterministicThemeFromPrompt(prompt);
 }
 
 export async function runRedTeamAuditWithAI(payload: {

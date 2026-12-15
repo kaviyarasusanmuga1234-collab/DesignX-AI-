@@ -40,8 +40,13 @@ export interface StudioVoiceContext {
   selectedElementType?: string;
 }
 
+export interface ToolCallExecutionResult {
+  verified?: boolean;
+  message?: string;
+}
+
 interface FloatingLiveVoiceMicProps {
-  onLiveToolCall: (call: LiveToolCall) => void;
+  onLiveToolCall: (call: LiveToolCall) => void | Promise<ToolCallExecutionResult | void>;
   onNotify: (msg: string) => void;
   isProcessing?: boolean;
   aiStage?: AIBuildStage;
@@ -480,11 +485,25 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
               toolCalls?: LiveToolCall[];
             };
             if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
+              const verifiedMessages: string[] = [];
+              let anyUnverified = false;
               for (const tc of data.toolCalls) {
-                onToolCallRef.current(tc);
+                const execRes = await onToolCallRef.current(tc);
+                if (execRes && execRes.verified === false) {
+                  anyUnverified = true;
+                  if (execRes.message) verifiedMessages.push(execRes.message);
+                } else if (execRes?.message) {
+                  verifiedMessages.push(execRes.message);
+                }
               }
-              if (data.spokenReply && !mutedOutputRef.current) {
-                speakWithVibeVoice(data.spokenReply);
+              const spoken =
+                verifiedMessages.length > 0
+                  ? verifiedMessages[verifiedMessages.length - 1]
+                  : anyUnverified
+                    ? 'No visual changes were applied to the canvas.'
+                    : data.spokenReply;
+              if (spoken && !mutedOutputRef.current) {
+                speakWithVibeVoice(spoken);
               }
               return;
             }
@@ -507,6 +526,47 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
             speakReply: !mutedOutputRef.current,
           },
         });
+      } else if (/(?:change|convert|turn|make).*\b(?:into|to|as)\s+button\b|பட்டனாக\s*மாத்து/i.test(clean)) {
+        onToolCallRef.current({
+          name: 'convert_to_button',
+          args: { elementNameMatch: studioContextRef.current?.selectedElementName || '' },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Converted the selected component into an interactive button.');
+        }
+      } else if (/(?:write|add|set)\s*(?:js|javascript|script|code)/i.test(clean) && /[:=]/.test(clean)) {
+        const scriptBody = clean.slice(clean.search(/[:=]/) + 1).trim();
+        onToolCallRef.current({
+          name: 'set_element_script',
+          args: {
+            elementNameMatch: studioContextRef.current?.selectedElementName || '',
+            script: scriptBody,
+          },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Attached custom JavaScript to your component.');
+        }
+      } else if (/(?:only\s+numbers|numbers\s+only|letters\s+only|text\s+only|require\s+@|must\s+include\s+@)/i.test(clean)) {
+        const mode = /numbers/i.test(clean)
+          ? 'numbers'
+          : /letters|text/i.test(clean)
+            ? 'text'
+            : 'email-at';
+        onToolCallRef.current({
+          name: 'set_input_validation',
+          args: { elementNameMatch: studioContextRef.current?.selectedElementName || '', mode },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice(`Applied ${mode} input rule.`);
+        }
+      } else if (/(theme|தீம்|spiderman|iron\s*man|tree\s*theme|forest\s*theme|glassmorphism)/i.test(lower) && !/(create|build)\s+(website|app|login)/i.test(lower)) {
+        onToolCallRef.current({
+          name: 'apply_design_theme',
+          args: { theme: clean, prompt: clean },
+        });
+        if (!mutedOutputRef.current) {
+          speakWithVibeVoice('Applied your requested theme across the design.');
+        }
       } else if (/(fix error|clear error|bug|எரர்|கிளியர்)/i.test(clean)) {
         onToolCallRef.current({
           name: 'run_project_in_studio',
@@ -564,12 +624,14 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
           speakWithVibeVoice('Planning and building your requested design.');
         }
       } else {
-        onToolCallRef.current({
+        const execRes = await onToolCallRef.current({
           name: 'update_selected_component_ai',
           args: { instruction: clean },
         });
         if (!mutedOutputRef.current) {
-          speakWithVibeVoice('Applying your voice update now.');
+          speakWithVibeVoice(
+            execRes?.message || 'Checked your voice request on the active element.'
+          );
         }
       }
     },

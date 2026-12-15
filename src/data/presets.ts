@@ -10,6 +10,11 @@ import {
   UploadedAsset,
 } from '../types/design';
 
+import {
+  COLOR_FAMILIES,
+  EXTENDED_FONT_CATALOG,
+} from './themesAndCatalogs';
+
 export const STUDIO_ASSETS = {
   avatar: '/src/assets/images/avatar_designer_profile_1797184837392.jpg',
   heroGlass: '/src/assets/images/hero_abstract_aurora_1797184839837.jpg',
@@ -29,13 +34,14 @@ export const DEVICE_PRESETS: Record<
   custom: { label: 'Custom', width: 640, height: 640, borderRadius: 16 },
 };
 
-export const COLOR_PALETTES = {
+export const COLOR_PALETTES: Record<string, string[]> = {
   'Off-Red': ['#3B151A', '#5E1E26', '#8C2D38', '#C94A57', '#E67A84', '#F5B8BE'],
   'Off-Green': ['#0F241D', '#183D31', '#225947', '#2E7D63', '#52A88B', '#98D4BE'],
   'Off-White': ['#F8FAFC', '#F4F4F0', '#EFECE6', '#E5E7EB', '#D8DEE9', '#CBD5E1'],
   'Off-Black': ['#05070E', '#0B0F1A', '#111827', '#161B26', '#1F2937', '#2A3142'],
   Pastel: ['#DDD6FE', '#BAE6FD', '#BBF7D0', '#FDE68A', '#FBCFE8', '#FED7AA'],
   Neon: ['#7C3AED', '#22D3EE', '#10B981', '#F43F5E', '#F59E0B', '#EC4899'],
+  ...Object.fromEntries(COLOR_FAMILIES.map((fam) => [fam.name, fam.colors])),
 };
 
 export const GRADIENT_PRESETS: { name: string; value: string; type: 'linear-gradient' | 'radial-gradient' }[] = [
@@ -79,31 +85,72 @@ export const GRADIENT_PRESETS: { name: string; value: string; type: 'linear-grad
     value: 'linear-gradient(135deg, #F43F5E 0%, #F59E0B 100%)',
     type: 'linear-gradient',
   },
+  {
+    name: 'Spider-Man Web',
+    value: 'linear-gradient(135deg, #E11D48 0%, #991B1B 48%, #1D4ED8 100%)',
+    type: 'linear-gradient',
+  },
+  {
+    name: 'Iron Man Arc',
+    value: 'linear-gradient(135deg, #991B1B 0%, #DC2626 52%, #FACC15 100%)',
+    type: 'linear-gradient',
+  },
+  {
+    name: 'Forest Canopy',
+    value: 'linear-gradient(145deg, #052E16 0%, #15803D 55%, #4ADE80 100%)',
+    type: 'linear-gradient',
+  },
 ];
 
-export const FONT_FAMILIES = [
-  'Plus Jakarta Sans',
-  'Inter',
-  'Outfit',
-  'DM Sans',
-  'Space Grotesk',
-  'Poppins',
-  'Montserrat',
-  'Syne',
-  'Unbounded',
-  'Bebas Neue',
-  'Playfair Display',
-  'Cormorant Garamond',
-  'Lora',
-  'Merriweather',
-  'Nunito',
-  'Quicksand',
-  'Fredoka',
-  'Caveat',
-  'Pacifico',
-  'JetBrains Mono',
-  'Fira Code',
-  'IBM Plex Mono',
+export const FONT_FAMILIES: string[] = Array.from(
+  new Set([
+    'Plus Jakarta Sans',
+    'Inter',
+    'Outfit',
+    'DM Sans',
+    'Space Grotesk',
+    'Poppins',
+    'Montserrat',
+    'Syne',
+    'Unbounded',
+    'Bebas Neue',
+    'Playfair Display',
+    'Cormorant Garamond',
+    'Lora',
+    'Merriweather',
+    'Nunito',
+    'Quicksand',
+    'Fredoka',
+    'Caveat',
+    'Pacifico',
+    'JetBrains Mono',
+    'Fira Code',
+    'IBM Plex Mono',
+    ...EXTENDED_FONT_CATALOG.map((f) => f.family),
+  ])
+);
+
+export const TEXT_GRADIENT_PRESETS: { name: string; value: string }[] = [
+  { name: 'Cyber Neon', value: 'linear-gradient(90deg, #22D3EE 0%, #8B5CF6 50%, #EC4899 100%)' },
+  { name: 'Sunset Gold', value: 'linear-gradient(90deg, #FDE047 0%, #F97316 55%, #F43F5E 100%)' },
+  { name: 'Aurora Mint', value: 'linear-gradient(90deg, #34D399 0%, #22D3EE 55%, #60A5FA 100%)' },
+  { name: 'Chrome Pearl', value: 'linear-gradient(180deg, #FFFFFF 0%, #CBD5E1 48%, #64748B 100%)' },
+  { name: 'Royal Rose', value: 'linear-gradient(90deg, #F472B6 0%, #A855F7 100%)' },
+];
+
+export const SAMPLE_VIDEO_CLIPS: { name: string; url: string }[] = [
+  {
+    name: 'Neon Waves',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-ink-swirling-in-water-231-large.mp4',
+  },
+  {
+    name: 'Abstract Glow',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-colorful-abstract-waves-flowing-4382-large.mp4',
+  },
+  {
+    name: 'Cyber Particles',
+    url: 'https://assets.mixkit.co/videos/preview/mixkit-purple-and-blue-abstract-particles-1869-large.mp4',
+  },
 ];
 
 export function createDefaultStyle(overrides: Partial<ElementStyle> = {}): ElementStyle {
@@ -133,6 +180,10 @@ export function createDefaultStyle(overrides: Partial<ElementStyle> = {}): Eleme
     letterSpacing: 0,
     color: '#F8FAFC',
     textDecoration: 'none',
+    textFillMode: 'solid',
+    textGlowIntensity: 0,
+    textStrokeWidth: 0,
+    textTransform: 'none',
     ...overrides,
   };
 }

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  Archive,
   BookOpen,
   Bug,
   Check,
@@ -49,18 +50,29 @@ import {
   DeviceType,
   ElementType,
   ImportedCodebaseMeta,
+  InputValidationMode,
   LeftSidebarTab,
   PageTransitionType,
   PrototypeConnection,
   RightInspectorTab,
+  SocialMediaIconEntry,
   TemplateKey,
+  ThemePreset,
   UploadedAsset,
   WorkspaceMode,
 } from './types/design';
 import {
+  applyThemePresetToPage,
+  buildDeterministicThemeFromPrompt,
+  buildSocialIconSvgMarkup,
+  ensureGoogleFontLoaded,
+  resolveThemeFromPrompt,
+} from './data/themesAndCatalogs';
+import {
   deleteServerProject,
   fetchServerProjects,
   generateAISite,
+  generateAIThemeWithServer,
   generateBgImage,
   generateCustomAIAnimation,
   publishLiveShare,
@@ -97,7 +109,7 @@ import {
   runBackgroundAiSkill,
   type BackgroundAiSkill,
 } from './utils/backgroundAiOrchestrator';
-import { speakWithVibeVoice } from './utils/offlineAiEngine';
+import { parseDeterministicStyleCommand, speakWithVibeVoice } from './utils/offlineAiEngine';
 import {
   completeGoogleRedirectSignIn,
   GoogleAuthError,
@@ -114,7 +126,11 @@ import {
   EntranceTimelineDrawer,
   type StaggerPresetConfig,
 } from './components/EntranceTimelineDrawer';
-import { FindReplaceModal, type FindReplaceOptions } from './components/FindReplaceModal';
+import {
+  FindReplaceModal,
+  type ColorReplaceOptions,
+  type FindReplaceOptions,
+} from './components/FindReplaceModal';
 import {
   FloatingLiveVoiceMic,
   type AIBuildStage,
@@ -123,6 +139,7 @@ import {
 } from './components/FloatingLiveVoiceMic';
 import { FolderImportModal } from './components/FolderImportModal';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
+import { MovableContextPopup } from './components/MovableContextPopup';
 import { LeftStudioSidebar } from './components/LeftStudioSidebar';
 import { LivePrototypePreview } from './components/LivePrototypePreview';
 import { LiveSharedViewer } from './components/LiveSharedViewer';
@@ -443,6 +460,17 @@ function JarvisStudioWorkspace() {
       }
     });
   }, []);
+
+  // Dynamically load any extended Google Fonts (Tamil, 3D, Neon, etc.) used on the active page
+  useEffect(() => {
+    for (const fr of activePage.frames) {
+      for (const el of fr.elements) {
+        if (el.style?.fontFamily) {
+          ensureGoogleFontLoaded(el.style.fontFamily);
+        }
+      }
+    }
+  }, [activePage]);
 
   const commitProject = useCallback(
     (updater: (prev: DesignProject) => DesignProject, recordHistory = true) => {
@@ -1676,26 +1704,44 @@ function JarvisStudioWorkspace() {
     [activePage.frames, notify]
   );
 
-  // Scoped AI Edit strictly for the selected element ONLY (triggered from right-click menu)
-  const handleScopedElementAIEdit = useCallback(
-    async (frameId: string, elementId: string, prompt: string) => {
+  const isBgImagePrompt = (text: string) => {
+    const hasColorIntent =
+      /\b(color|colour|red|blue|green|yellow|pink|purple|orange|black|white|dark|light|solid|gradient)\b|#[0-9a-f]{3,6}|கலர்|நிறம்|சிவப்ப|நீல|பச்ச|மஞ்சள|கருப்ப|வெள்ள|ரெட்|ப்ளூ|க்ரீன்/i.test(
+        text
+      );
+    if (hasColorIntent) return false;
+    return /(bg|background)\s*(img|image|photo|pic|art|wallpaper)|பேக்ரவுண்ட.*\s*(இமேஜ்|படம்|போட்டோ|ஆர்ட்)/i.test(
+      text
+    );
+  };
+
+  // Verified scoped element AI edit helper (checks actual output mutation before reporting!)
+  const executeVerifiedScopedElementEdit = useCallback(
+    async (
+      frameId: string,
+      elementId: string,
+      prompt: string
+    ): Promise<{ verified: boolean; message: string }> => {
       const frame = activePage.frames.find((f) => f.id === frameId);
       const el = frame?.elements.find((e) => e.id === elementId);
-      if (!frame || !el) return;
-
-      // If prompt asks to create/set a background image inside this element, generate BG image directly!
-      if (/(bg|background)\s*(img|image|photo|pic|art)|பேக்ரவுண்ட்/i.test(prompt)) {
-        await handleGenerateElementBgImage(frameId, elementId, prompt);
-        return;
+      if (!frame || !el) {
+        return { verified: false, message: 'No matching target element found on the canvas.' };
       }
 
-      // Silently trigger any matching background AI engine (AI Text Detector, UI/UX Pro Max, Claude Coder, Layered SVG, etc.)
+      // Generate BG image ONLY when explicitly requesting an image/photo/wallpaper, never for color edits!
+      if (isBgImagePrompt(prompt)) {
+        await handleGenerateElementBgImage(frameId, elementId, prompt);
+        return { verified: true, message: `Verified: applied AI background image to "${el.name}".` };
+      }
+
       if (detectBackgroundSkill(prompt) && backgroundAiExecRef.current) {
         const bgRes = await backgroundAiExecRef.current(prompt);
-        if (bgRes.handled) return;
+        if (bgRes.handled) {
+          return { verified: true, message: bgRes.output || `Updated "${el.name}".` };
+        }
       }
 
-      notify(`Updating ONLY "${el.name}" with AI...`);
+      notify(`Applying & verifying "${el.name}"...`);
       try {
         const scopedInstruction = `Modify ONLY the single selected element "${el.name}" (id: ${el.id}, type: ${el.type}). Do NOT modify any other elements or frames. Request: ${prompt}`;
         const res = await runAICommand({
@@ -1705,23 +1751,64 @@ function JarvisStudioWorkspace() {
           selectedElementId: elementId,
           confirmed: true,
         });
-        // Apply strictly to the selected element only
-        const safeActions = (res.actions || []).filter(
-          (a) => a.type === 'update_element' || a.type === 'add_animation'
-        );
-        if (safeActions.length > 0) {
-          recordElementHistory(elementId, el);
-          const applied = applyAIActionsToPage(activePage, safeActions, frameId, elementId);
-          updateActivePage(() => applied.nextPage, true);
-          notify(res.spokenReply || res.summary || `Updated "${el.name}"`);
-        } else {
-          notify(res.spokenReply || res.summary || `No direct style changes returned for "${el.name}"`);
+
+        const safeActions = (res.actions || [])
+          .filter(
+            (a) =>
+              a.type === 'update_element' ||
+              a.type === 'add_animation' ||
+              a.type === 'bulk_update_elements'
+          )
+          .map((a) =>
+            a.type === 'bulk_update_elements'
+              ? {
+                  ...a,
+                  payload: { ...a.payload, onlySelected: true, textMatch: '', typeMatch: '' },
+                }
+              : a
+          );
+
+        let applied = applyAIActionsToPage(activePage, safeActions, frameId, elementId);
+
+        // If AI returned empty or no-op actions, run deterministic parser on the target element
+        if (!applied.verified) {
+          const fallbackRes = parseDeterministicStyleCommand({
+            command: prompt,
+            page: activePage,
+            selectedFrameId: frameId,
+            selectedElementId: elementId,
+          });
+          if (fallbackRes?.actions?.length) {
+            applied = applyAIActionsToPage(activePage, fallbackRes.actions, frameId, elementId);
+          }
         }
+
+        if (applied.verified) {
+          recordElementHistory(elementId, el);
+          updateActivePage(() => applied.nextPage, true);
+          const msg = `Verified: ${applied.changes.join('; ')}`;
+          notify(msg);
+          return { verified: true, message: msg };
+        }
+
+        const unappliedMsg = `No visual changes were applied to "${el.name}". Try specifying an exact color, corner curve, or style.`;
+        notify(unappliedMsg);
+        return { verified: false, message: unappliedMsg };
       } catch (err) {
-        notify(err instanceof Error ? err.message : 'Scoped AI edit failed');
+        const errMsg = err instanceof Error ? err.message : 'Scoped AI edit failed';
+        notify(errMsg);
+        return { verified: false, message: errMsg };
       }
     },
     [activePage, handleGenerateElementBgImage, recordElementHistory, updateActivePage, notify]
+  );
+
+  // Scoped AI Edit strictly for the selected element ONLY (triggered from right-click menu)
+  const handleScopedElementAIEdit = useCallback(
+    async (frameId: string, elementId: string, prompt: string) => {
+      await executeVerifiedScopedElementEdit(frameId, elementId, prompt);
+    },
+    [executeVerifiedScopedElementEdit]
   );
 
   // AI Generate Background Image for an Index / Frame directly from Right-Click Editor
@@ -1740,7 +1827,7 @@ function JarvisStudioWorkspace() {
           },
           true
         );
-        notify(`Applied AI background to "${frame.name}"`);
+        notify(`Verified: applied AI background image to "${frame.name}"`);
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Failed to generate frame background image');
       }
@@ -1774,8 +1861,8 @@ function JarvisStudioWorkspace() {
         }
       }
 
-      // 2. Check if user requested a Frame/Index Background Image
-      if (/(bg|background)\s*(img|image|photo|pic|art|wallpaper)|பேக்ரவுண்ட்/i.test(prompt)) {
+      // 2. Check if user requested a Frame/Index Background Image (never intercept color commands!)
+      if (isBgImagePrompt(prompt)) {
         await handleGenerateFrameBgImage(frameId, prompt);
         return;
       }
@@ -1786,10 +1873,9 @@ function JarvisStudioWorkspace() {
         if (bgRes.handled) return;
       }
 
-      // 3. Otherwise execute general Jarvis AI canvas command targeting this Frame/Index
-      notify(`Jarvis editing "${frame.name}"...`);
+      // 3. Otherwise execute general Jarvis AI canvas command targeting this Frame/Index with output verification
+      notify(`Jarvis editing & verifying "${frame.name}"...`);
       try {
-        recordFrameHistory(frame.id, frame);
         const res = await runAICommand({
           command: `Edit frame "${frame.name}" (id: ${frame.id}). Request: ${prompt}`,
           page: activePage,
@@ -1797,18 +1883,32 @@ function JarvisStudioWorkspace() {
           selectedElementId: null,
           confirmed: true,
         });
-        if (res.actions?.length) {
-          const reflowAction = res.actions.find((a) => a.type === 'reflow_device');
-          if (reflowAction && reflowAction.payload?.scope === 'project') {
-            const dev = String(reflowAction.payload.device || 'desktop').toLowerCase() as DeviceType;
-            handleReflowDevice(DEVICE_PRESETS[dev] ? dev : 'desktop', 'project');
-            return;
+        const reflowAction = (res.actions || []).find((a) => a.type === 'reflow_device');
+        if (reflowAction && reflowAction.payload?.scope === 'project') {
+          const dev = String(reflowAction.payload.device || 'desktop').toLowerCase() as DeviceType;
+          handleReflowDevice(DEVICE_PRESETS[dev] ? dev : 'desktop', 'project');
+          return;
+        }
+
+        let applied = applyAIActionsToPage(activePage, res.actions || [], frameId, null);
+        if (!applied.verified) {
+          const fallbackRes = parseDeterministicStyleCommand({
+            command: prompt,
+            page: activePage,
+            selectedFrameId: frameId,
+            selectedElementId: null,
+          });
+          if (fallbackRes?.actions?.length) {
+            applied = applyAIActionsToPage(activePage, fallbackRes.actions, frameId, null);
           }
-          const applied = applyAIActionsToPage(activePage, res.actions, frameId, null);
+        }
+
+        if (applied.verified) {
+          recordFrameHistory(frame.id, frame);
           updateActivePage(() => applied.nextPage, true);
-          notify(res.spokenReply || res.summary || `Updated "${frame.name}"`);
+          notify(`Verified: ${applied.changes.join('; ')}`);
         } else {
-          notify(res.spokenReply || res.summary || `Finished checking "${frame.name}"`);
+          notify(`No changes were applied to "${frame.name}". Try a more specific element or color.`);
         }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'Frame AI edit failed');
@@ -2199,6 +2299,235 @@ function JarvisStudioWorkspace() {
       return replacedCount;
     },
     [commitProject, selectedFrameId, notify]
+  );
+
+  // Apply ANY catalog, custom, or AI-generated ThemePreset cleanly to active frame/page
+  const handleApplyThemePreset = useCallback(
+    (theme: ThemePreset) => {
+      if (theme.fontFamily) ensureGoogleFontLoaded(theme.fontFamily);
+      const targetFrameId = selectedFrameId || activePage.frames[0]?.id || null;
+      updateActivePage((p) => applyThemePresetToPage(p, theme, targetFrameId), true);
+      notify(`Applied "${theme.name}" theme`);
+    },
+    [selectedFrameId, activePage.frames, updateActivePage, notify]
+  );
+
+  const handleGenerateAITheme = useCallback(
+    async (prompt: string) => {
+      const clean = prompt.trim();
+      if (!clean) return;
+      notify(`Generating "${clean}" theme...`);
+      const theme = await generateAIThemeWithServer(clean);
+      handleApplyThemePreset(theme);
+    },
+    [handleApplyThemePreset, notify]
+  );
+
+  const handleInsertSocialIcon = useCallback(
+    (icon: SocialMediaIconEntry) => {
+      const targetFrame = selectedFrame || activePage.frames[0];
+      if (!targetFrame) return;
+      const offset = (targetFrame.elements.length % 6) * 18;
+      const el = createElementFromType(
+        'svg',
+        Math.min(targetFrame.width - 72, 36 + offset),
+        Math.min(targetFrame.height - 72, 110 + offset),
+        targetFrame.elements.length + 2,
+        {
+          name: icon.name,
+          width: 48,
+          height: 48,
+          props: {
+            svgMarkup: buildSocialIconSvgMarkup(icon),
+            text: icon.name,
+          },
+        }
+      );
+      el.style = {
+        ...el.style,
+        fillType: 'none',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 6,
+        color: icon.brandColor || '#FFFFFF',
+      };
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === targetFrame.id ? { ...f, elements: [...f.elements, el] } : f
+          ),
+        }),
+        true
+      );
+      setSelectedFrameId(targetFrame.id);
+      setSelectedElementId(el.id);
+      setSelectedElementIds([el.id]);
+      notify(`Added ${icon.name} icon`);
+    },
+    [selectedFrame, activePage.frames, updateActivePage, notify]
+  );
+
+  const handleApplyCustomColor = useCallback(
+    (color: string) => {
+      const val = color.trim();
+      if (!val) return;
+      const isGrad = val.includes('gradient(');
+      if (selectedFrame && selectedElement) {
+        const isTextOrIcon =
+          selectedElement.type === 'text' ||
+          selectedElement.type === 'icon' ||
+          selectedElement.type === 'svg';
+        if (isTextOrIcon) {
+          handleUpdateElement(
+            selectedFrame.id,
+            selectedElement.id,
+            {
+              style: {
+                ...selectedElement.style,
+                ...(isGrad
+                  ? { textFillMode: 'gradient', textGradient: val }
+                  : { textFillMode: 'solid', color: val }),
+              },
+            },
+            true
+          );
+        } else {
+          handleUpdateElement(
+            selectedFrame.id,
+            selectedElement.id,
+            {
+              style: {
+                ...selectedElement.style,
+                ...(isGrad
+                  ? { fillType: 'linear-gradient', gradient: val }
+                  : { fillType: 'solid', backgroundColor: val }),
+              },
+            },
+            true
+          );
+        }
+        notify(`Applied color to "${selectedElement.name}"`);
+        return;
+      }
+      const targetFrame = selectedFrame || activePage.frames[0];
+      if (!targetFrame) return;
+      handleUpdateFrame(
+        targetFrame.id,
+        isGrad
+          ? { backgroundType: 'gradient', gradient: val }
+          : { backgroundType: 'solid', backgroundColor: val },
+        true
+      );
+      notify(`Applied color to "${targetFrame.name}"`);
+    },
+    [selectedFrame, selectedElement, activePage.frames, handleUpdateElement, handleUpdateFrame, notify]
+  );
+
+  const handleReplaceColorInProject = useCallback(
+    (opts: ColorReplaceOptions): number => {
+      const normalizeHex = (c: string): string => {
+        const s = String(c || '').trim().toLowerCase();
+        const short = s.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+        if (short) {
+          return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
+        }
+        return s;
+      };
+      const targetNorm = normalizeHex(opts.findColor);
+      const nextVal = opts.replaceColor.trim();
+      if (!targetNorm || !nextVal) return 0;
+
+      const escapedRaw = opts.findColor.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const hexRx = new RegExp(escapedRaw, 'gi');
+      let replacedCount = 0;
+
+      const swapValue = (current?: string): { next?: string; count: number } => {
+        if (!current) return { next: current, count: 0 };
+        if (normalizeHex(current) === targetNorm) {
+          return { next: nextVal, count: 1 };
+        }
+        if (current.includes('gradient(') && hexRx.test(current)) {
+          hexRx.lastIndex = 0;
+          const m = current.match(hexRx);
+          return { next: current.replace(hexRx, nextVal), count: m ? m.length : 1 };
+        }
+        return { next: current, count: 0 };
+      };
+
+      commitProject((prev) => {
+        const nextPages = prev.pages.map((pg) => {
+          if (opts.scope !== 'project' && pg.id !== prev.activePageId) return pg;
+          return {
+            ...pg,
+            frames: pg.frames.map((fr) => {
+              const bgSwap = swapValue(fr.backgroundColor);
+              const gradSwap = swapValue(fr.gradient);
+              replacedCount += bgSwap.count + gradSwap.count;
+              const nextElements = fr.elements.map((el) => {
+                const s = { ...el.style };
+                let changed = false;
+                const keys: Array<
+                  | 'backgroundColor'
+                  | 'color'
+                  | 'borderColor'
+                  | 'gradient'
+                  | 'textGlowColor'
+                  | 'textShadowColor'
+                  | 'textGradient'
+                  | 'textStrokeColor'
+                > = [
+                  'backgroundColor',
+                  'color',
+                  'borderColor',
+                  'gradient',
+                  'textGlowColor',
+                  'textShadowColor',
+                  'textGradient',
+                  'textStrokeColor',
+                ];
+                for (const k of keys) {
+                  const res = swapValue(s[k]);
+                  if (res.count > 0 && res.next !== undefined) {
+                    s[k] = res.next;
+                    replacedCount += res.count;
+                    changed = true;
+                  }
+                }
+                if (
+                  el.style.fillType === 'linear-gradient' &&
+                  nextVal.startsWith('#') &&
+                  swapValue(el.style.backgroundColor).count > 0 &&
+                  !nextVal.includes('gradient')
+                ) {
+                  s.fillType = 'solid';
+                }
+                return changed ? { ...el, style: s } : el;
+              });
+              return {
+                ...fr,
+                backgroundColor: bgSwap.next || fr.backgroundColor,
+                gradient: gradSwap.next || fr.gradient,
+                elements: nextElements,
+              };
+            }),
+          };
+        });
+        return { ...prev, pages: nextPages };
+      }, true);
+
+      if (replacedCount > 0) {
+        notify(
+          `Replaced ${replacedCount} color instance${replacedCount === 1 ? '' : 's'} (${
+            opts.scope === 'project' ? 'Full UI' : 'Current Page'
+          })`
+        );
+      } else {
+        notify(`No elements matched color ${opts.findColor}`);
+      }
+      return replacedCount;
+    },
+    [commitProject, notify]
   );
 
   // Scrollable Single-Page & Multi-Page Section Extender (+520px + optional E-Commerce/Web section)
@@ -2780,6 +3109,66 @@ function JarvisStudioWorkspace() {
     notify(`Returned to live app (${entryShort})`);
   }, [activePage.importedCode, updateActivePage, notify]);
 
+  const handleDeleteImportedFolder = useCallback(() => {
+    if (!activePage.importedCode) return;
+    const removedName = activePage.importedCode.projectName;
+    let fallbackFrameId: string | null = null;
+    updateActivePage((p) => {
+      const remainingFrames = p.frames.filter(
+        (f) => !(f.liveCodePreview && f.elements.length === 0)
+      );
+      const nextFrames =
+        remainingFrames.length > 0
+          ? remainingFrames
+          : [
+              {
+                id: uid('frame'),
+                name: 'Desktop · 1440',
+                device: 'desktop' as const,
+                x: 60,
+                y: 60,
+                width: 1440,
+                height: 900,
+                backgroundType: 'solid' as const,
+                backgroundColor: '#0A0E1C',
+                gradient: 'linear-gradient(135deg, #0A0E1C 0%, #131B36 100%)',
+                backgroundBlur: 0,
+                backgroundOpacity: 1,
+                overlayColor: '#000000',
+                overlayOpacity: 0,
+                animatedBackground: false,
+                clipContent: true,
+                locked: false,
+                borderRadius: 16,
+                autoLayout: {
+                  enabled: false,
+                  mode: 'flex-col' as const,
+                  gap: 16,
+                  paddingX: 24,
+                  paddingY: 24,
+                  align: 'stretch' as const,
+                  justify: 'start' as const,
+                },
+                elements: [],
+              },
+            ];
+      fallbackFrameId = nextFrames[0]?.id || null;
+      return {
+        ...p,
+        importedCode: undefined,
+        frames: nextFrames,
+      };
+    }, true);
+    setFolderSimMeta(null);
+    setSelectedElementId(null);
+    setSelectedElementIds([]);
+    if (fallbackFrameId) {
+      setSelectedFrameId(fallbackFrameId);
+    }
+    setStudioView('canvas');
+    notify(`Deleted imported folder "${removedName}" — ready to import a new project folder.`);
+  }, [activePage.importedCode, updateActivePage, notify]);
+
   const handleGenerateEditableUiFromImported = useCallback(() => {
     const baseFiles =
       activePage.importedCode && activePage.importedCode.files.length > 0
@@ -2898,33 +3287,61 @@ function JarvisStudioWorkspace() {
         if (name === 'run_background_ai_skill') {
           const prompt = String(args.prompt || args.instruction || '');
           const explicitSkill = args.skill ? (String(args.skill) as BackgroundAiSkill) : undefined;
-          if (!prompt) return;
+          if (!prompt) return { verified: false, message: 'No instruction provided.' };
+          let verifiedOutcome: { verified: boolean; message: string } = {
+            verified: false,
+            message: 'No canvas changes were applied.',
+          };
           await runWithPipelineStages(async () => {
             const bgRes = await executeBackgroundAiPrompt(prompt, {
               explicitSkill,
               speak: Boolean(args.speakReply),
             });
-            if (!bgRes.handled) {
-              const res = await runAICommand({
+            if (bgRes.handled) {
+              verifiedOutcome = { verified: true, message: bgRes.output || 'Completed AI skill.' };
+              return;
+            }
+            const res = await runAICommand({
+              command: prompt,
+              page: activePage,
+              selectedFrameId,
+              selectedElementId,
+              confirmed: true,
+            });
+            let applied = applyAIActionsToPage(
+              activePage,
+              res.actions || [],
+              selectedFrameId,
+              selectedElementId
+            );
+            if (!applied.verified) {
+              const fallbackRes = parseDeterministicStyleCommand({
                 command: prompt,
                 page: activePage,
                 selectedFrameId,
                 selectedElementId,
-                confirmed: true,
               });
-              if (res.actions?.length) {
-                const applied = applyAIActionsToPage(
+              if (fallbackRes?.actions?.length) {
+                applied = applyAIActionsToPage(
                   activePage,
-                  res.actions,
+                  fallbackRes.actions,
                   selectedFrameId,
                   selectedElementId
                 );
-                updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
-                notify(res.spokenReply || res.summary || 'Jarvis updated canvas');
               }
             }
+            if (applied.verified) {
+              updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
+              const msg = `Verified: ${applied.changes.join('; ')}`;
+              notify(msg);
+              verifiedOutcome = { verified: true, message: msg };
+            } else {
+              const msg = 'No visual changes matched your command.';
+              notify(msg);
+              verifiedOutcome = { verified: false, message: msg };
+            }
           });
-          return;
+          return verifiedOutcome;
         }
 
         // 1. Original Custom Multi-Screen Design Generation (Strictly Matches Active Selected Device!)
@@ -2982,14 +3399,34 @@ function JarvisStudioWorkspace() {
           return;
         }
 
-        // 4. Strictly Edit ONLY the Currently Selected Component
+        // 4. Strictly Edit ONLY the Currently Selected or Keyword-Matched Component
         if (name === 'update_selected_component_ai') {
           const instruction = String(args.instruction || args.prompt || '');
           const targetFrame = selectedFrame || activePage.frames[0];
-          const targetEl = selectedElement || targetFrame?.elements[targetFrame.elements.length - 1];
-          if (!targetFrame || !targetEl || !instruction) return;
-          await handleScopedElementAIEdit(targetFrame.id, targetEl.id, instruction);
-          return;
+          if (!targetFrame || !instruction) {
+            return { verified: false, message: 'No active frame or instruction provided.' };
+          }
+          // Match explicit keyword in instruction when no element is selected instead of blindly grabbing last element
+          const wantsBtn = /\b(btn|button|cta)\b|பட்டன்|பட்டன/i.test(instruction);
+          const wantsCard = /\b(card|panel|box)\b|கார்டு|கார்ட/i.test(instruction);
+          const wantsText = /\b(text|heading|title)\b|டெக்ஸ்ட்|டெக்ஸ்ட|எழுத்த/i.test(instruction);
+          const targetEl =
+            selectedElement ||
+            (wantsBtn
+              ? targetFrame.elements.find((e) => e.type === 'button')
+              : wantsCard
+                ? targetFrame.elements.find((e) =>
+                    ['card', 'pricing-card', 'product-card', 'profile-card', 'container'].includes(e.type)
+                  )
+                : wantsText
+                  ? targetFrame.elements.find((e) => e.type === 'text')
+                  : undefined) ||
+            targetFrame.elements.find((e) => e.type === 'button') ||
+            targetFrame.elements[targetFrame.elements.length - 1];
+          if (!targetEl) {
+            return { verified: false, message: 'No matching element found to update.' };
+          }
+          return executeVerifiedScopedElementEdit(targetFrame.id, targetEl.id, instruction);
         }
 
         // 5. Bulk or Single Matching Elements Update (Titles, "Login", Buttons across Project/Page/Selected)
@@ -3091,15 +3528,15 @@ function JarvisStudioWorkspace() {
           return;
         }
 
-        // 8. Full-Potential Self-Update Canvas via Gemini AI Command Engine + Background Skills
+        // 8. Full-Potential Self-Update Canvas via Gemini AI Command Engine + Verified Output
         if (name === 'self_update_canvas') {
           const instruction = String(args.instruction || '');
-          if (!instruction) return;
+          if (!instruction) return { verified: false, message: 'Empty instruction.' };
           if (detectBackgroundSkill(instruction)) {
-            await executeBackgroundAiPrompt(instruction);
-            return;
+            const bgRes = await executeBackgroundAiPrompt(instruction);
+            return { verified: bgRes.handled, message: bgRes.output };
           }
-          notify(`Jarvis updating canvas...`);
+          notify(`Jarvis updating & verifying canvas...`);
           try {
             const res = await runAICommand({
               command: instruction,
@@ -3108,20 +3545,42 @@ function JarvisStudioWorkspace() {
               selectedElementId,
               confirmed: true,
             });
-            if (res.actions?.length) {
-              const applied = applyAIActionsToPage(
-                activePage,
-                res.actions,
+            let applied = applyAIActionsToPage(
+              activePage,
+              res.actions || [],
+              selectedFrameId,
+              selectedElementId
+            );
+            if (!applied.verified) {
+              const fallbackRes = parseDeterministicStyleCommand({
+                command: instruction,
+                page: activePage,
                 selectedFrameId,
-                selectedElementId
-              );
-              updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
-              notify(res.spokenReply || res.summary || 'Jarvis updated canvas');
+                selectedElementId,
+              });
+              if (fallbackRes?.actions?.length) {
+                applied = applyAIActionsToPage(
+                  activePage,
+                  fallbackRes.actions,
+                  selectedFrameId,
+                  selectedElementId
+                );
+              }
             }
+            if (applied.verified) {
+              updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
+              const msg = `Verified: ${applied.changes.join('; ')}`;
+              notify(msg);
+              return { verified: true, message: msg };
+            }
+            const msg = 'No visual changes were applied to the canvas.';
+            notify(msg);
+            return { verified: false, message: msg };
           } catch (err) {
-            notify(err instanceof Error ? err.message : 'Canvas self-update failed');
+            const msg = err instanceof Error ? err.message : 'Canvas self-update failed';
+            notify(msg);
+            return { verified: false, message: msg };
           }
-          return;
         }
 
         // 9. Delete Page Tab, Frame, or Element by Voice
@@ -3219,8 +3678,13 @@ function JarvisStudioWorkspace() {
 
         if (name === 'update_selected_style') {
           const targetFrame = selectedFrame || activePage.frames[0];
-          const targetEl = selectedElement || targetFrame?.elements[targetFrame.elements.length - 1];
-          if (!targetFrame || !targetEl) return;
+          const targetEl =
+            selectedElement ||
+            targetFrame?.elements.find((e) => e.type === 'button') ||
+            targetFrame?.elements[targetFrame.elements.length - 1];
+          if (!targetFrame || !targetEl) {
+            return { verified: false, message: 'No target element selected.' };
+          }
           const stylePatch: Partial<DesignElement['style']> = {};
           const propsPatch: Partial<DesignElement['props']> = {};
           if (args.backgroundColor) {
@@ -3228,7 +3692,20 @@ function JarvisStudioWorkspace() {
             stylePatch.backgroundColor = String(args.backgroundColor);
           }
           if (args.color) stylePatch.color = String(args.color);
-          if (typeof args.borderRadius === 'number') stylePatch.borderRadius = args.borderRadius;
+          if (typeof args.borderRadius === 'number') {
+            stylePatch.useIndividualRadius = false;
+            stylePatch.borderRadius = args.borderRadius;
+            stylePatch.corners = {
+              tl: args.borderRadius,
+              tr: args.borderRadius,
+              bl: args.borderRadius,
+              br: args.borderRadius,
+            };
+          }
+          if (args.textGlowColor) stylePatch.textGlowColor = String(args.textGlowColor);
+          if (typeof args.textGlowIntensity === 'number') {
+            stylePatch.textGlowIntensity = args.textGlowIntensity;
+          }
           if (typeof args.fontSize === 'number') stylePatch.fontSize = args.fontSize;
           if (args.fontFamily) stylePatch.fontFamily = String(args.fontFamily);
           if (typeof args.glassmorphism === 'boolean') {
@@ -3237,30 +3714,44 @@ function JarvisStudioWorkspace() {
           }
           if (typeof args.neumorphism === 'boolean') stylePatch.neumorphism = args.neumorphism;
           if (args.text) propsPatch.text = String(args.text);
-          handleUpdateElement(
+
+          const applied = applyAIActionsToPage(
+            activePage,
+            [
+              {
+                type: 'update_element',
+                payload: {
+                  elementId: targetEl.id,
+                  style: stylePatch,
+                  props: propsPatch,
+                },
+              },
+            ],
             targetFrame.id,
-            targetEl.id,
-            {
-              style: { ...targetEl.style, ...stylePatch },
-              props: { ...targetEl.props, ...propsPatch },
-            },
-            true
+            targetEl.id
           );
-          notify(`Updated ${targetEl.name}`);
-          return;
+          if (applied.verified) {
+            updateActivePage(() => applied.nextPage, true);
+            const msg = `Verified: ${applied.changes.join('; ')}`;
+            notify(msg);
+            return { verified: true, message: msg };
+          }
+          notify(`No style differences detected on "${targetEl.name}".`);
+          return { verified: false, message: `No style changes detected on "${targetEl.name}".` };
         }
 
         if (name === 'apply_design_theme') {
-          const theme = String(args.theme || 'midnight-blue');
-          const res = applyAIActionsToPage(
-            activePage,
-            [{ type: 'apply_theme', payload: { theme, targetFrameId: selectedFrameId } }],
-            selectedFrameId,
-            selectedElementId
-          );
-          updateActivePage(() => res.nextPage, true);
-          notify(`Applied ${theme} theme`);
-          return;
+          const themeQuery = String(args.prompt || args.theme || 'midnight-blue').trim();
+          const matchedPreset =
+            resolveThemeFromPrompt(themeQuery) || buildDeterministicThemeFromPrompt(themeQuery);
+          if (matchedPreset.fontFamily) ensureGoogleFontLoaded(matchedPreset.fontFamily);
+          const targetFrameId = selectedFrameId || activePage.frames[0]?.id || null;
+          updateActivePage((p) => applyThemePresetToPage(p, matchedPreset, targetFrameId), true);
+          notify(`Applied "${matchedPreset.name}" theme`);
+          return {
+            verified: true,
+            message: `Applied "${matchedPreset.name}" theme to active frame.`,
+          };
         }
 
         if (name === 'toggle_auto_layout') {
@@ -3390,6 +3881,92 @@ function JarvisStudioWorkspace() {
               wholeWord: false,
             });
           }
+        } else if (name === 'convert_to_button') {
+          const res = applyAIActionsToPage(
+            activePage,
+            [
+              {
+                type: 'convert_to_button',
+                payload: {
+                  elementId: selectedElementId || undefined,
+                  elementNameMatch: args.elementNameMatch ? String(args.elementNameMatch) : undefined,
+                  text: args.text ? String(args.text) : undefined,
+                },
+              },
+            ],
+            selectedFrameId,
+            selectedElementId
+          );
+          if (res.verified) {
+            updateActivePage(() => res.nextPage, true);
+            const msg = `Verified: ${res.changes.join('; ')}`;
+            notify(msg);
+            return { verified: true, message: msg };
+          }
+          return { verified: false, message: 'No element matched to convert into a button.' };
+        } else if (name === 'set_element_script') {
+          const script = String(args.script || '').trim();
+          if (!script) return { verified: false, message: 'No JavaScript script provided.' };
+          const res = applyAIActionsToPage(
+            activePage,
+            [
+              {
+                type: 'set_element_script',
+                payload: {
+                  elementId: selectedElementId || undefined,
+                  elementNameMatch: args.elementNameMatch ? String(args.elementNameMatch) : undefined,
+                  script,
+                },
+              },
+            ],
+            selectedFrameId,
+            selectedElementId
+          );
+          if (res.verified) {
+            updateActivePage(() => res.nextPage, true);
+            const msg = `Verified: ${res.changes.join('; ')}`;
+            notify(msg);
+            return { verified: true, message: msg };
+          }
+          return { verified: false, message: 'Could not attach script to target element.' };
+        } else if (name === 'set_input_validation') {
+          const mode = (String(args.mode || 'any').toLowerCase() as InputValidationMode);
+          const res = applyAIActionsToPage(
+            activePage,
+            [
+              {
+                type: 'set_input_validation',
+                payload: {
+                  elementId: selectedElementId || undefined,
+                  elementNameMatch: args.elementNameMatch ? String(args.elementNameMatch) : undefined,
+                  mode,
+                  requiredChars: args.requiredChars ? String(args.requiredChars) : undefined,
+                  customRegex: args.customRegex ? String(args.customRegex) : undefined,
+                  minLength: typeof args.minLength === 'number' ? args.minLength : undefined,
+                  errorMessage: args.errorMessage ? String(args.errorMessage) : undefined,
+                },
+              },
+            ],
+            selectedFrameId,
+            selectedElementId
+          );
+          if (res.verified) {
+            updateActivePage(() => res.nextPage, true);
+            const msg = `Verified: ${res.changes.join('; ')}`;
+            notify(msg);
+            return { verified: true, message: msg };
+          }
+          return { verified: false, message: 'No input element matched for validation rule.' };
+        } else if (name === 'replace_color') {
+          const findColor = String(args.findColor || '').trim();
+          const replaceColor = String(args.replaceColor || '').trim();
+          const scopeRaw = String(args.scope || 'project').toLowerCase();
+          const scope: 'page' | 'project' = scopeRaw === 'page' ? 'page' : 'project';
+          const count = handleReplaceColorInProject({ findColor, replaceColor, scope });
+          return {
+            verified: count > 0,
+            message: count > 0 ? `Replaced ${count} color occurrences.` : `No color ${findColor} found.`,
+          };
         }
       } finally {
         setVoiceProcessingCount((c) => Math.max(0, c - 1));
@@ -3407,13 +3984,14 @@ function JarvisStudioWorkspace() {
       updateActivePage,
       handleGenerateElementBgImage,
       handleGenerateElementAIAnimation,
-      handleScopedElementAIEdit,
+      executeVerifiedScopedElementEdit,
       handleReverseEngineerUrl,
       handleRedesignPage,
       handleBulkUpdateElements,
       handleReflowDevice,
       handleRunFullSecurityUpgrade,
       handleFindAndReplace,
+      handleReplaceColorInProject,
       handleViewFileOnCanvas,
       handleClearViewingFile,
       handleGenerateEditableUiFromImported,
@@ -3430,6 +4008,21 @@ function JarvisStudioWorkspace() {
   }, [handleLiveToolCall]);
 
   useEffect(() => {
+    const isLocalNode =
+      typeof window !== 'undefined' &&
+      /^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
+    if (!isLocalNode) {
+      fetch('/api/mcp/info')
+        .then((r) => {
+          if (r.ok) setMcpConnected(true);
+        })
+        .catch(() => {
+          setMcpConnected(false);
+        });
+      return;
+    }
+
     const es = new EventSource('/api/mcp/events');
     es.onopen = () => setMcpConnected(true);
     es.onerror = () => setMcpConnected(false);
@@ -3968,6 +4561,16 @@ function JarvisStudioWorkspace() {
           </TopIconButton>
 
           <TopIconButton
+            title="Choose Language & Export Structured ZIP"
+            definition="Pick your output language (React TS/JS, HTML, Next.js, Vue) and download a clean ZIP with used components and all imported images/videos (no .env)."
+            variant="cyan"
+            tooltipAlign="right"
+            onClick={() => setCodeStudioOpen(true)}
+          >
+            <Archive className="w-3.5 h-3.5 text-cyan-200" />
+          </TopIconButton>
+
+          <TopIconButton
             title="Live QR & Link Share"
             definition="Show a scannable QR code & live link to experience your UI live on mobile, tablet, or laptop."
             variant="accent"
@@ -4057,6 +4660,10 @@ function JarvisStudioWorkspace() {
           onDuplicateElement={handleDuplicateElement}
           onMoveLayer={handleMoveLayer}
           onApplyTemplate={handleApplyTemplate}
+          onApplyThemePreset={handleApplyThemePreset}
+          onGenerateAITheme={handleGenerateAITheme}
+          onInsertSocialIcon={handleInsertSocialIcon}
+          onApplyCustomColor={handleApplyCustomColor}
           onAddUploadedAsset={(asset: UploadedAsset) =>
             commitProject((prev) => ({ ...prev, assets: [asset, ...prev.assets] }))
           }
@@ -4096,6 +4703,7 @@ function JarvisStudioWorkspace() {
             setFolderSimMeta(activePage.importedCode || null);
             setFolderImportOpen(true);
           }}
+          onDeleteImportedFolder={handleDeleteImportedFolder}
           onUpdatePageImportedCode={(meta) => {
             updateActivePage((p) => ({ ...p, importedCode: meta }), false);
           }}
@@ -4255,17 +4863,21 @@ function JarvisStudioWorkspace() {
                 onClick={() => setTabContextMenu(null)}
                 className="fixed inset-0 z-50"
               >
-                <div
-                  style={{
-                    left: Math.min(tabContextMenu.x, window.innerWidth - 260),
-                    top: Math.min(tabContextMenu.y, window.innerHeight - 170),
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                  className="fixed w-64 rounded-xl bg-[#0D1428]/98 border border-sky-500/45 shadow-[0_18px_50px_rgba(0,0,0,0.88)] backdrop-blur-xl p-1.5 text-xs space-y-0.5"
+                <MovableContextPopup
+                  initialX={tabContextMenu.x}
+                  initialY={tabContextMenu.y}
+                  storageKey="designx_tab_ctx_popup_pos_v1"
+                  compactHeader
+                  headerIcon={<Terminal className="w-3 h-3 text-sky-400 shrink-0" />}
+                  headerTitle={targetPage.name}
+                  onClose={() => setTabContextMenu(null)}
+                  headerClassName="bg-[#121B36]"
+                  className="w-68 rounded-xl bg-[#0D1428]/98 border border-sky-500/45 shadow-[0_18px_50px_rgba(0,0,0,0.88)] backdrop-blur-xl text-xs overflow-hidden"
                 >
-                  <div className="px-2 py-1 text-[10px] font-mono text-slate-400 truncate border-b border-white/10 mb-1">
-                    {displayPath}
-                  </div>
+                  <div className="p-1.5 space-y-0.5">
+                    <div className="px-2 py-1 text-[10px] font-mono text-slate-400 truncate border-b border-white/10 mb-1">
+                      {displayPath}
+                    </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -4304,7 +4916,8 @@ function JarvisStudioWorkspace() {
                     <X className="w-3.5 h-3.5 shrink-0" />
                     <span>Close Tab</span>
                   </button>
-                </div>
+                  </div>
+                </MovableContextPopup>
               </div>
             );
           })()}
@@ -4325,6 +4938,8 @@ function JarvisStudioWorkspace() {
                 setFolderSimMeta(activePage.importedCode || null);
                 setFolderImportOpen(true);
               }}
+              onDeleteImportedFolder={handleDeleteImportedFolder}
+              onOpenCodeStudio={() => setCodeStudioOpen(true)}
               onOpenTerminal={() => setTerminalOpen(true)}
               onOpenFileInSidebar={(filePath) => {
                 setLeftTab('files');
@@ -4548,6 +5163,7 @@ function JarvisStudioWorkspace() {
         onUpdatePageImportedCode={(meta) => {
           updateActivePage((p) => ({ ...p, importedCode: meta }), false);
         }}
+        onDeleteImportedFolder={handleDeleteImportedFolder}
         onNotify={notify}
       />
 
@@ -4655,6 +5271,7 @@ function JarvisStudioWorkspace() {
           setSelectedElementIds([elementId]);
         }}
         onReplaceAll={handleFindAndReplace}
+        onReplaceColor={handleReplaceColorInProject}
       />
 
       {/* Interactive Searchable User Guide Modal */}
@@ -4935,7 +5552,7 @@ function JarvisStudioWorkspace() {
             return bgRes.output;
           }
 
-          // 2. Otherwise execute live canvas design edits via Jarvis AI + silent background polish
+          // 2. Otherwise execute live canvas design edits via Jarvis AI + output verification
           const res = await runAICommand({
             command: prompt,
             page: activePage,
@@ -4943,20 +5560,36 @@ function JarvisStudioWorkspace() {
             selectedElementId,
             confirmed: true,
           });
-          if (res.actions?.length) {
-            const applied = applyAIActionsToPage(
-              activePage,
-              res.actions,
+          let applied = applyAIActionsToPage(
+            activePage,
+            res.actions || [],
+            selectedFrameId,
+            selectedElementId
+          );
+          if (!applied.verified) {
+            const fallbackRes = parseDeterministicStyleCommand({
+              command: prompt,
+              page: activePage,
               selectedFrameId,
-              selectedElementId
-            );
+              selectedElementId,
+            });
+            if (fallbackRes?.actions?.length) {
+              applied = applyAIActionsToPage(
+                activePage,
+                fallbackRes.actions,
+                selectedFrameId,
+                selectedElementId
+              );
+            }
+          }
+          if (applied.verified) {
             updateActivePage(() => applySilentBackgroundPolish(applied.nextPage), true);
-            return res.spokenReply || res.summary || `Updated "${activePage.name}" cleanly.`;
+            return `Verified: ${applied.changes.join('; ')}`;
           }
           const newPage = applySilentBackgroundPolish(
             hydrateGeneratedPage(res as unknown as Record<string, unknown>)
           );
-          if (newPage.frames.length > 0) {
+          if (Array.isArray((res as unknown as { frames?: unknown[] }).frames) && newPage.frames.length > 0) {
             commitProject((prev) => ({
               ...prev,
               activePageId: newPage.id,
@@ -4967,9 +5600,9 @@ function JarvisStudioWorkspace() {
             if (firstFrameId) {
               setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
             }
-            return `AI created "${newPage.name}" with ${newPage.frames.length} frame(s).`;
+            return `Verified: created "${newPage.name}" with ${newPage.frames.length} frame(s).`;
           }
-          return res.spokenReply || res.summary || 'AI command completed.';
+          return 'No visual changes were applied. Please specify the element, color, or style.';
         }}
         onNotify={notify}
       />

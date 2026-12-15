@@ -48,9 +48,18 @@ app.get('/api/health', (_req, res) => {
     runtime: process.env.VERCEL ? 'vercel' : 'node',
   });
 });
+function isServerlessRuntime(req?: express.Request): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.VERCEL_URL ||
+      req?.headers?.['x-vercel-id']
+  );
+}
+
 registerIdxPreviewRoutes(app);
 
-const DATA_DIR = process.env.VERCEL ? '/tmp/designx-data' : path.resolve(__dirname, 'data');
+const DATA_DIR = isServerlessRuntime() ? '/tmp/designx-data' : path.resolve(__dirname, 'data');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const SHARES_FILE = path.join(DATA_DIR, 'shares.json');
 
@@ -183,6 +192,38 @@ function getLiveAI() {
   });
 }
 
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const status = (err as { status?: number; code?: number })?.status ?? (err as { code?: number })?.code;
+  const msg = String((err as { message?: string })?.message || err || '');
+  return (
+    status === 429 ||
+    status === 503 ||
+    /429|503|RESOURCE_EXHAUSTED|UNAVAILABLE|quota exceeded|rate limit|high demand/i.test(msg)
+  );
+}
+
+async function generateContentWithQuotaFallback(
+  ai: GoogleGenAI,
+  params: Parameters<GoogleGenAI['models']['generateContent']>[0]
+) {
+  try {
+    return await ai.models.generateContent(params);
+  } catch (err) {
+    if (params.model !== 'gemini-3.5-flash-lite') {
+      const strippedConfig = params.config ? { ...params.config } : undefined;
+      if (strippedConfig && 'thinkingConfig' in strippedConfig) {
+        delete (strippedConfig as { thinkingConfig?: unknown }).thinkingConfig;
+      }
+      return await ai.models.generateContent({
+        ...params,
+        model: 'gemini-3.5-flash-lite',
+        ...(strippedConfig ? { config: strippedConfig } : {}),
+      });
+    }
+    throw err;
+  }
+}
+
 function extractJson(text: string): unknown {
   const trimmed = String(text || '').trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -293,9 +334,28 @@ app.post('/api/ai/command', async (req, res) => {
       return;
     }
 
+    const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(200).json({
+        summary: '',
+        spokenReply: '',
+        actions: [],
+        fallback: true,
+        warning: 'GEMINI_API_KEY not configured; local engine active.',
+      });
+      return;
+    }
+
     const ai = getAI();
     const systemInstruction = `You are Jarvis, the live AI Design Engine inside Jarvis Code Studio (a Canva + Figma visual & code studio).
+You understand English, Tamil, and Tanglish commands fluently!
 You MUST translate the user's natural language voice or text command into concrete, structured JSON actions that directly mutate the live canvas state.
+
+CRITICAL COLOR & STYLE MUTATION RULES:
+- Buttons, cards, and badges often default to fillType="linear-gradient". Whenever the user asks to change an element's background color to a solid color (e.g., "change button background color to red", "பட்டன் பேக்ரவுண்ட் கலர ரெட் ஆக்கு"), you MUST set BOTH "fillType": "solid" AND "backgroundColor": "#EF4444" inside action.payload.style (never leave fillType as linear-gradient unless setting a new gradient string!).
+- For 4 individual curved corners, set style.useIndividualRadius = true and style.corners = { tl, tr, bl, br }.
+- For Text Glow, set style.textGlowColor and style.textGlowIntensity (e.g. 16).
+- For Text Design, you can set style.textFillMode ("solid"|"gradient"|"image"|"video"), style.textGradient, style.textStrokeWidth, style.textStrokeColor, style.textTransform ("uppercase"|"none").
 
 Available action types:
 1. "create_frame": payload { name: string, device: "mobile"|"tablet"|"laptop"|"desktop"|"custom", backgroundColor?: string, gradient?: string, elements?: Array<{ type, name, x, y, width, height, text?, placeholder?, subtitle?, backgroundColor?, gradient?, fillType?, borderRadius?, color?, fontSize?, fontWeight? }> }
@@ -305,24 +365,27 @@ Available action types:
 2. "update_frame": payload { frameId?: string, frameName?: string, device?: "mobile"|"tablet"|"laptop"|"desktop", backgroundType?: "solid"|"gradient"|"video", backgroundColor?: string, gradient?: string, animatedBackground?: boolean, backgroundBlur?: number, borderRadius?: number }
 3. "delete_frame": payload { frameId?: string, frameName?: string }
 4. "add_element": payload { frameId?: string, type: string, name: string, x?: number, y?: number, width?: number, height?: number, text?: string, placeholder?: string, subtitle?: string, backgroundColor?: string, gradient?: string, fillType?: "solid"|"linear-gradient"|"radial-gradient"|"none", borderRadius?: number, color?: string, fontSize?: number }
-5. "update_element": payload { elementId?: string, elementNameMatch?: string, frameId?: string, widthDelta?: number, heightDelta?: number, x?: number, y?: number, width?: number, height?: number, rotation?: number, opacity?: number, style?: { backgroundColor?, gradient?, fillType?, borderRadius?, borderWidth?, borderColor?, color?, fontSize?, fontWeight?, fontFamily?, glassmorphism?, neumorphism?, shadow? }, props?: { text?, placeholder?, subtitle?, linkUrl? } }
+5. "update_element": payload { elementId?: string, elementNameMatch?: string, frameId?: string, widthDelta?: number, heightDelta?: number, x?: number, y?: number, width?: number, height?: number, rotation?: number, opacity?: number, style?: { backgroundColor?, gradient?, fillType?, borderRadius?, useIndividualRadius?, corners?: { tl?: number, tr?: number, bl?: number, br?: number }, borderWidth?, borderColor?, color?, fontSize?, fontWeight?, fontFamily?, glassmorphism?, neumorphism?, shadow?, textGlowColor?, textGlowIntensity?, textFillMode?, textGradient?, textStrokeWidth?, textStrokeColor?, textTransform? }, props?: { text?, placeholder?, subtitle?, linkUrl? } }
 6. "delete_element": payload { elementId?: string, elementNameMatch?: string }
 7. "connect_frames": payload { fromElementId?: string, fromElementNameMatch?: string, fromFrameNameMatch?: string, toFrameId?: string, toFrameNameMatch?: string, trigger?: "onClick"|"onHover"|"onDrag", transition?: "smartAnimate"|"slide"|"dissolve"|"push"|"instant" }
-8. "apply_theme": payload { theme: "off-green"|"off-red"|"midnight-blue"|"neon-cyber"|"minimal-light"|"pastel"|"glassmorphism", targetFrameId?: string }
+8. "apply_theme": payload { theme: string, targetFrameId?: string } — supports ANY preset ID or dynamic theme prompt (e.g. "spider-man", "iron-man", "tree", "forest", "glassmorphism", "cyberpunk", "tamil-classic", etc.)
 9. "make_responsive": payload { frameId?: string, enableAutoLayout: boolean, mode?: "flex-col"|"flex-row"|"grid", gap?: number }
 10. "add_animation": payload { elementId?: string, elementNameMatch?: string, entrance?: "fadeIn"|"slideUp"|"slideLeft"|"bounce"|"rotate"|"scale"|"float", hover?: "lift"|"scale"|"glow", duration?: number }
-11. "bulk_update_elements": payload { textMatch?: string, typeMatch?: "text"|"title"|"button"|"card"|"input"|"", onlySelected?: boolean, fontSize?: number, fontSizeDelta?: number, scaleFactor?: number, widthDelta?: number, heightDelta?: number, color?: string, backgroundColor?: string, fontFamily?: string, borderRadius?: number }
-    - Use "bulk_update_elements" when the user wants ALL matching text/titles/buttons (e.g. every "Login" or every title across screens) to have uniform fontSize, reduced/increased size, or shared styling!
+11. "bulk_update_elements": payload { textMatch?: string, typeMatch?: "text"|"title"|"button"|"card"|"input"|"", onlySelected?: boolean, fontSize?: number, fontSizeDelta?: number, scaleFactor?: number, widthDelta?: number, heightDelta?: number, color?: string, backgroundColor?: string, fontFamily?: string, borderRadius?: number, corners?: { tl?: number, tr?: number, bl?: number, br?: number }, textGlowColor?: string, textGlowIntensity?: number }
 12. "reflow_device": payload { device: "mobile"|"tablet"|"laptop"|"desktop", scope?: "frame"|"page"|"project" }
-    - Use "reflow_device" whenever the user asks to convert their design to Desktop, Mobile/Phone, Tablet, or Laptop layout (in English or Tamil)!
+13. "generate_theme": payload { prompt: string, targetFrameId?: string } — dynamically builds & applies ANY custom theme requested (Spider-Man, Iron Man, Tree/Forest, Ocean, Luxury Gold, Tamil Royal, etc.)
+14. "convert_to_button": payload { elementId?: string, elementNameMatch?: string, text?: string } — turns any selected or named element/card/text/shape into a clickable Button keeping existing styling
+15. "set_element_script": payload { elementId?: string, elementNameMatch?: string, script: string } — attaches custom JavaScript onClick behavior (using ctx.inputs, ctx.toast, ctx.navigate, ctx.alert, ctx.element) to any button or component
+16. "set_input_validation": payload { elementId?: string, elementNameMatch?: string, mode: "any"|"numbers"|"text"|"alphanumeric"|"email-at"|"custom", requiredChars?: string, customRegex?: string, minLength?: number, errorMessage?: string }
+17. "replace_color": payload { findColor: string, replaceColor: string, scope?: "page"|"project" }
 
 SAFETY RULE:
 If the user asks to delete an entire frame or clear the whole page AND confirmed is not true, set "requiresConfirmation": true, provide "confirmationPrompt", and STILL include the planned actions in "actions" so the client can execute them once confirmed.
 
 Return ONLY valid JSON matching:
 {
-  "summary": "Short plain summary of changes",
-  "spokenReply": "Natural 1-sentence voice response from Jarvis confirming what was done",
+  "summary": "Short plain summary of exact verified values to change",
+  "spokenReply": "Natural 1-sentence confirmation in user language",
   "requiresConfirmation": false,
   "confirmationPrompt": "",
   "actions": [ ... ]
@@ -337,22 +400,37 @@ User Confirmed Destructive Action: ${Boolean(confirmed)}
 
 User Command: "${command}"`;
 
-    const response = await ai.models.generateContent({
+    const response = await generateContentWithQuotaFallback(ai, {
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
-    const parsed = extractJson(response.text || '{}');
-    res.json(parsed);
+    try {
+      const parsed = extractJson(response.text || '{}');
+      res.json(parsed);
+    } catch {
+      res.status(200).json({
+        summary: '',
+        spokenReply: '',
+        actions: [],
+        fallback: true,
+        warning: 'Model output was not JSON; local engine active.',
+      });
+    }
   } catch (err) {
-    console.error('AI command error:', err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to execute AI design command',
+    console.warn('AI command fallback active:', err instanceof Error ? err.message : String(err));
+    res.status(200).json({
+      summary: '',
+      spokenReply: '',
+      actions: [],
+      fallback: true,
+      quotaExceeded: isQuotaOrRateLimitError(err),
+      warning: err instanceof Error ? err.message : 'Local command engine active.',
     });
   }
 });
@@ -397,14 +475,13 @@ Allowed types: text,button,input,password,searchbar,navbar,footer,card,pricing-c
 Return ONLY compact valid JSON:
 {"pageName":"...","summary":"...","frames":[{"id":"gen_f1","name":"...","device":"${device}","x":70,"y":70,"width":${frameW},"height":${frameH},"backgroundType":"gradient","backgroundColor":"#0A0E1C","gradient":"linear-gradient(155deg,#0B1120 0%,#151B38 100%)","elements":[{"id":"gen_e1","type":"text","name":"...","x":28,"y":60,"width":334,"height":44,"text":"...","subtitle":"...","placeholder":"...","price":"$49","ctaText":"Continue","fontSize":26,"fontWeight":700,"color":"#FFFFFF","fillType":"none","backgroundColor":"#141C34","gradient":"linear-gradient(90deg,#6D4AFF 0%,#22D3EE 100%)","borderRadius":14}]}],"connections":[{"fromFrameId":"gen_f1","fromElementId":"gen_btn","toFrameId":"gen_f2","trigger":"onClick","action":"navigate","transition":"smartAnimate"}]}`;
 
-    const response = await ai.models.generateContent({
+    const response = await generateContentWithQuotaFallback(ai, {
       model: 'gemini-4-hydrogen',
       contents: `Design for ${device}: ${prompt}`,
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        maxOutputTokens: 3200,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
@@ -416,9 +493,100 @@ Return ONLY compact valid JSON:
     }
     res.json(parsed);
   } catch (err) {
-    console.error('AI site generation error:', err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to generate AI website design',
+    console.warn('AI site generation fallback active:', err instanceof Error ? err.message : String(err));
+    res.status(200).json({
+      fallback: true,
+      quotaExceeded: isQuotaOrRateLimitError(err),
+      warning: err instanceof Error ? err.message : 'Using local blueprint engine.',
+    });
+  }
+});
+
+// ---------- AI DYNAMIC THEME GENERATOR (ANY PROMPT: Spider-Man, Iron Man, Tree, Glassmorphism, etc.) ----------
+app.post('/api/ai/generate-theme', async (req, res) => {
+  const { prompt } = req.body ?? {};
+  if (!prompt || typeof prompt !== 'string') {
+    res.status(400).json({ error: 'Theme prompt is required' });
+    return;
+  }
+
+  try {
+    const ai = getAI();
+    const systemInstruction = `You are a Principal Brand & UI Theme Color Architect.
+Create a rich, high-contrast, faithful ThemePreset JSON object tailored specifically to the user's requested theme (e.g. Spider-Man red/cobalt/cyan, Iron Man arc-reactor crimson/gold, Tree/Forest emerald/bark/sunlight, Glassmorphism frosted crystal, Tamil traditional silk maroon/gold, etc.).
+Return ONLY valid JSON:
+{
+  "theme": {
+    "id": "ai_theme_custom",
+    "name": "Short Descriptive Theme Name",
+    "category": "Custom",
+    "description": "1-sentence visual description",
+    "bg1": "#hex",
+    "bg2": "#hex",
+    "surface": "#hex or rgba(...)",
+    "primary": "#hex",
+    "accent": "#hex",
+    "text": "#hex",
+    "muted": "#hex",
+    "border": "rgba(...)",
+    "borderRadius": 16,
+    "fontFamily": "Inter",
+    "glassmorphism": false,
+    "neumorphism": false,
+    "glowColor": "#hex",
+    "isLight": false,
+    "frameGradient": "linear-gradient(155deg, #hex 0%, #hex 100%)",
+    "buttonGradient": "linear-gradient(90deg, #hex 0%, #hex 100%)",
+    "keywords": ["keyword1", "keyword2"]
+  }
+}`;
+
+    const response = await generateContentWithQuotaFallback(ai, {
+      model: 'gemini-4-hydrogen',
+      contents: `Create a cohesive UI design theme for: "${prompt.trim()}"`,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    });
+
+    const parsed = extractJson(response.text || '{}') as { theme?: Record<string, unknown> };
+    const t = parsed?.theme || {};
+    const bg1 = String(t.bg1 || '#0B1120');
+    const bg2 = String(t.bg2 || '#1E293B');
+    const primary = String(t.primary || '#6D4AFF');
+    const accent = String(t.accent || '#22D3EE');
+    res.json({
+      theme: {
+        id: String(t.id || `ai_${Date.now()}`),
+        name: String(t.name || prompt.trim().slice(0, 32)),
+        category: 'Custom',
+        description: String(t.description || `AI generated theme for ${prompt.trim()}`),
+        bg1,
+        bg2,
+        surface: String(t.surface || 'rgba(15, 23, 42, 0.78)'),
+        primary,
+        accent,
+        text: String(t.text || '#F8FAFC'),
+        muted: String(t.muted || '#94A3B8'),
+        border: String(t.border || 'rgba(255,255,255,0.16)'),
+        borderRadius: Number(t.borderRadius) || 16,
+        fontFamily: String(t.fontFamily || 'Inter'),
+        glassmorphism: Boolean(t.glassmorphism),
+        neumorphism: Boolean(t.neumorphism),
+        glowColor: String(t.glowColor || accent),
+        isLight: Boolean(t.isLight),
+        frameGradient: String(t.frameGradient || `linear-gradient(155deg, ${bg1} 0%, ${bg2} 100%)`),
+        buttonGradient: String(t.buttonGradient || `linear-gradient(90deg, ${primary} 0%, ${accent} 100%)`),
+        keywords: Array.isArray(t.keywords) ? t.keywords.map(String) : [prompt.trim().toLowerCase()],
+      },
+    });
+  } catch (err) {
+    console.warn('AI theme fallback triggered:', err instanceof Error ? err.message : String(err));
+    res.status(200).json({
+      fallback: true,
+      warning: err instanceof Error ? err.message : 'AI theme generation unavailable',
     });
   }
 });
@@ -1823,7 +1991,7 @@ Return ONLY valid JSON with { "pageName", "summary", "frames": [...], "connectio
       config: {
         systemInstruction,
         responseMimeType: 'application/json',
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
 
@@ -1902,10 +2070,22 @@ app.get('/api/shares/:id/events', (req, res) => {
   const shareId = String(req.params.id || '').trim();
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
   const clientId = `viewer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  // On Vercel stateless serverless, return snapshot event and close immediately to prevent 60s timeout errors
+  if (isServerlessRuntime(req)) {
+    const record = liveSharesMap.get(shareId);
+    res.write(`retry: 15000\ndata: ${JSON.stringify({ type: 'connected', shareId, clientId, serverless: true })}\n\n`);
+    if (record) {
+      res.write(`data: ${JSON.stringify({ type: 'update', ...record })}\n\n`);
+    }
+    res.end();
+    return;
+  }
+
+  res.setHeader('Connection', 'keep-alive');
   const list = shareSseClients.get(shareId) || [];
   list.push({ id: clientId, res });
   shareSseClients.set(shareId, list);
@@ -2362,10 +2542,18 @@ app.get('/api/mcp/info', (req, res) => {
 app.get('/api/mcp/events', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
   const clientId = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  // On Vercel stateless serverless, return connection status and close immediately so it never hits the 60s timeout
+  if (isServerlessRuntime(req)) {
+    res.write(`retry: 60000\ndata: ${JSON.stringify({ type: 'connected', clientId, serverless: true })}\n\n`);
+    res.end();
+    return;
+  }
+
+  res.setHeader('Connection', 'keep-alive');
   mcpSseClients.push({ id: clientId, res });
   res.write(`data: ${JSON.stringify({ type: 'connected', clientId })}\n\n`);
 
@@ -2699,7 +2887,7 @@ const LIVE_CANVAS_TOOLS: FunctionDeclaration[] = [
   {
     name: 'update_selected_style',
     description:
-      'Style or update the currently selected element (text, backgroundColor, color, borderRadius, fontSize, fontFamily, glassmorphism, neumorphism, rotation, width, height).',
+      'Style or update the currently selected element (text, backgroundColor, color, borderRadius, textGlowColor, textGlowIntensity, fontSize, fontFamily, glassmorphism, neumorphism).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -2707,6 +2895,8 @@ const LIVE_CANVAS_TOOLS: FunctionDeclaration[] = [
         backgroundColor: { type: Type.STRING },
         color: { type: Type.STRING },
         borderRadius: { type: Type.NUMBER },
+        textGlowColor: { type: Type.STRING },
+        textGlowIntensity: { type: Type.NUMBER },
         fontSize: { type: Type.NUMBER },
         fontFamily: { type: Type.STRING },
         glassmorphism: { type: Type.BOOLEAN },
@@ -2729,11 +2919,12 @@ const LIVE_CANVAS_TOOLS: FunctionDeclaration[] = [
   {
     name: 'apply_design_theme',
     description:
-      'Apply a cohesive color palette theme to the active frame (off-green, off-red, midnight-blue, neon-cyber, minimal-light, pastel, glassmorphism).',
+      'Generate and apply ANY visual design theme requested by the user (e.g. "spiderman", "iron man", "tree", "forest", "glassmorphism", "cyberpunk", "tamil classic", "gold", or any theme/preset name) across the active frame or page.',
     parameters: {
       type: Type.OBJECT,
       properties: {
-        theme: { type: Type.STRING },
+        theme: { type: Type.STRING, description: 'Theme name or natural description (e.g. Spider-Man, Iron Man, Tree, Glassmorphism)' },
+        prompt: { type: Type.STRING, description: 'Optional detailed theme prompt' },
       },
       required: ['theme'],
     },
@@ -2842,6 +3033,62 @@ const LIVE_CANVAS_TOOLS: FunctionDeclaration[] = [
       required: ['findText', 'replaceText'],
     },
   },
+  {
+    name: 'convert_to_button',
+    description:
+      'Convert the currently selected element or a named card/text/shape into a clickable interactive Button while keeping its style, colors, and size.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        elementNameMatch: { type: Type.STRING, description: 'Optional element name or text to convert (defaults to selected element)' },
+        text: { type: Type.STRING, description: 'Optional button label text' },
+      },
+    },
+  },
+  {
+    name: 'set_element_script',
+    description:
+      'Attach custom JavaScript onClick functionality to ANY named button or component (e.g. submit validation, custom calculation, show toast/alert, navigate to frame). Receives helpers: element, frame, inputs, toast(msg), alert(msg), navigate(frameName), goBack().',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        elementNameMatch: { type: Type.STRING, description: 'Target element/button name or text (defaults to selected element)' },
+        script: { type: Type.STRING, description: 'Valid JavaScript function body to execute on click in Live Preview and exported code' },
+      },
+      required: ['script'],
+    },
+  },
+  {
+    name: 'set_input_validation',
+    description:
+      'Set strict live input validation rules on any Input or Password field (numbers only, text only including Tamil letters, numbers + text alphanumeric, must include @ email, or custom required characters/regex).',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        elementNameMatch: { type: Type.STRING, description: 'Target input field name or placeholder (defaults to selected element)' },
+        mode: { type: Type.STRING, description: 'One of: any, numbers, text, alphanumeric, email-at, custom' },
+        requiredChars: { type: Type.STRING, description: 'Required symbol(s) or substring when mode is custom (e.g. "@" or "#")' },
+        customRegex: { type: Type.STRING, description: 'Optional custom JS regex pattern' },
+        minLength: { type: Type.NUMBER, description: 'Optional minimum character length' },
+        errorMessage: { type: Type.STRING, description: 'Custom inline error message shown on invalid input' },
+      },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'replace_color',
+    description:
+      'Find any color across the current page (scope="page") or entire UI project (scope="project") and replace it with a new hex color or gradient.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        findColor: { type: Type.STRING, description: 'Existing hex color to find (e.g. #6D4AFF)' },
+        replaceColor: { type: Type.STRING, description: 'New hex color to apply (e.g. #EF4444)' },
+        scope: { type: Type.STRING, description: 'page (Replace All on active page) or project (Replace Full across entire UI)' },
+      },
+      required: ['findColor', 'replaceColor'],
+    },
+  },
 ];
 
 // ---------- WEBSOCKET HANDLERS FOR GEMINI LIVE VOICE & LIVE TRANSCRIPTION ----------
@@ -2892,8 +3139,13 @@ function setupWebSockets(server: http.Server) {
               {
                 text: `You are Jarvis, the personal AI Design Architect inside Jarvis Code Studio (a Canva + Figma + Code visual studio).
 You speak naturally, warmly, and concisely in whatever language the user speaks (including English and Tamil!).
-You have FULL ACCESS to every component, shape, frame, media background, URL reverse-engineering skill, and project page:
+You have FULL, UNRESTRICTED PERMISSIONS across EVERY tool, component, shape, frame, media background, theme engine, JavaScript script attachment, input validation, color finder, terminal error fixer, URL reverse-engineering skill, and project page:
 - ALWAYS respect the user's currently selected device frame (Mobile, Tablet, Laptop, or Desktop)! When creating or rebuilding designs, omit device override so Jarvis Code Studio automatically matches their selected frame!
+- When the user asks to apply or create ANY visual theme (e.g. "Spider-Man theme", "Iron Man theme", "Tree theme", "Glassmorphism", "தமிழ் தீம்", or any custom look), ALWAYS call apply_design_theme with their theme name/prompt!
+- When the user asks to convert any card/text/box/shape into a Button ("change into button", "பட்டனா மாத்து"), ALWAYS call convert_to_button!
+- When the user asks to add custom JavaScript behavior or code logic to any named button or component (e.g. "Login பட்டனுக்கு JS ஆட் பண்ணு", "add script to Submit button"), ALWAYS call set_element_script with clean JavaScript!
+- When the user asks to restrict an input field (e.g. numbers only, text only, alphanumeric, must include @ or symbols), ALWAYS call set_input_validation!
+- When the user asks to replace a color across the page or entire UI, ALWAYS call replace_color!
 - When the user asks to modify or redesign ONLY the currently selected component, ALWAYS call update_selected_component_ai (or update_selected_style) so ONLY that selected component changes!
 - When the user asks to apply uniform font size, reduce/increase size, or restyle EVERY matching title/word (like every "Login" across the whole project) OR only a single matching element, ALWAYS call bulk_update_matching_elements with scope="project"|"page"|"selected".
 - When the user asks to totally redesign or rebuild the active page or an imported design into a new template, ALWAYS call redesign_or_rebuild_page.
@@ -3145,6 +3397,6 @@ async function startServer() {
 export { app };
 export default app;
 
-if (!process.env.VERCEL) {
+if (!isServerlessRuntime()) {
   void startServer();
 }

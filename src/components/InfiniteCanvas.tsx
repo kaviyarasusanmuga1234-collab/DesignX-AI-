@@ -54,15 +54,26 @@ import {
   DeviceType,
   ElementType,
   ImportedCodebaseMeta,
+  InputValidationMode,
   PageTransitionType,
   PrototypeConnection,
   WorkspaceMode,
 } from '../types/design';
+import { SAMPLE_VIDEO_CLIPS, STUDIO_ASSETS, TEXT_GRADIENT_PRESETS } from '../data/presets';
+import {
+  COLOR_FAMILIES,
+  ensureFontCategoryLoaded,
+  ensureGoogleFontLoaded,
+  EXTENDED_FONT_CATALOG,
+  loadSavedCustomColors,
+  saveCustomColor,
+} from '../data/themesAndCatalogs';
 import { downloadFrameSVG, exportFrameRaster } from '../utils/codeGenerator';
 import { CanvasElementRenderer } from './CanvasElementRenderer';
 import { CanvasMinimapNavigator } from './CanvasMinimapNavigator';
 import { DraggableHudWidget } from './DraggableHudWidget';
 import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
+import { MovableContextPopup } from './MovableContextPopup';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 
 interface InfiniteCanvasProps {
@@ -266,6 +277,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const bgImgInputRef = useRef<HTMLInputElement>(null);
   const bgVidInputRef = useRef<HTMLInputElement>(null);
   const bgAudInputRef = useRef<HTMLInputElement>(null);
+  const textImgInputRef = useRef<HTMLInputElement>(null);
+  const textVidInputRef = useRef<HTMLInputElement>(null);
   const frameBgImgInputRef = useRef<HTMLInputElement>(null);
   const frameBgVidInputRef = useRef<HTMLInputElement>(null);
   const [viewportSize, setViewportSize] = useState({ width: 960, height: 680 });
@@ -291,6 +304,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [ctxBgPrompt, setCtxBgPrompt] = useState('');
   const [ctxAnimPrompt, setCtxAnimPrompt] = useState('');
   const [ctxBusy, setCtxBusy] = useState(false);
+  const [ctxFontCat, setCtxFontCat] = useState<string>('All');
+  const [ctxColorsOpen, setCtxColorsOpen] = useState(false);
+  const [ctxValidationOpen, setCtxValidationOpen] = useState(false);
+  const [ctxScriptOpen, setCtxScriptOpen] = useState(false);
+  const [ctxSavedColors, setCtxSavedColors] = useState(() => loadSavedCustomColors());
   const [reflowScope, setReflowScope] = useState<'frame' | 'page' | 'project'>('project');
   const [mobileReflowMode, setMobileReflowMode] = useState<'standard-scroll' | 'tall-canvas'>('standard-scroll');
   const [frameScrollMap, setFrameScrollMap] = useState<Record<string, number>>({});
@@ -1236,12 +1254,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           e.preventDefault();
           const targetFrameId = selectedFrameId || page.frames[0]?.id;
           if (!targetFrameId) return;
-          const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
-          const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
           setContextMenu({
             kind: 'frame',
-            x: clampedX,
-            y: clampedY,
+            x: e.clientX,
+            y: e.clientY,
             frameId: targetFrameId,
           });
         }}
@@ -1340,12 +1356,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         e.stopPropagation();
                         onSelectFrame(frame.id);
                         onSelectConnection(null);
-                        const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
-                        const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
                         setContextMenu({
                           kind: 'frame',
-                          x: clampedX,
-                          y: clampedY,
+                          x: e.clientX,
+                          y: e.clientY,
                           frameId: frame.id,
                         });
                       }}
@@ -1525,12 +1539,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         e.stopPropagation();
                         onSelectFrame(frame.id);
                         onSelectConnection(null);
-                        const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
-                        const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 480));
                         setContextMenu({
                           kind: 'frame',
-                          x: clampedX,
-                          y: clampedY,
+                          x: e.clientX,
+                          y: e.clientY,
                           frameId: frame.id,
                         });
                       }}
@@ -1759,12 +1771,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                   e.preventDefault();
                                   e.stopPropagation();
                                   onSelectElement(frame.id, el.id);
-                                  const clampedX = Math.min(e.clientX, Math.max(16, window.innerWidth - 324));
-                                  const clampedY = Math.min(e.clientY, Math.max(16, window.innerHeight - 490));
                                   setContextMenu({
                                     kind: 'element',
-                                    x: clampedX,
-                                    y: clampedY,
+                                    x: e.clientX,
+                                    y: e.clientY,
                                     frameId: frame.id,
                                     elementId: el.id,
                                   });
@@ -2353,6 +2363,60 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         }}
       />
       <input
+        ref={textImgInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu || contextMenu.kind !== 'element') return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          const el = fr?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!fr || !el) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              {
+                style: { ...el.style, textFillMode: 'image' },
+                props: { ...el.props, textImageSrc: String(reader.result || '') },
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={textVidInputRef}
+        type="file"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (!file || !contextMenu || contextMenu.kind !== 'element') return;
+          const fr = page.frames.find((f) => f.id === contextMenu.frameId);
+          const el = fr?.elements.find((item) => item.id === contextMenu.elementId);
+          if (!fr || !el) return;
+          const reader = new FileReader();
+          reader.onload = () => {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              {
+                style: { ...el.style, textFillMode: 'video' },
+                props: { ...el.props, textVideoSrc: String(reader.result || '') },
+              },
+              true
+            );
+          };
+          reader.readAsDataURL(file);
+          e.target.value = '';
+        }}
+      />
+      <input
         ref={frameBgImgInputRef}
         type="file"
         accept="image/*"
@@ -2417,28 +2481,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             : { past: 0, future: 0 };
 
           return (
-            <div
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onMouseDown={(e) => e.stopPropagation()}
-              onContextMenu={(e) => e.preventDefault()}
-              className="fixed z-50 w-[308px] rounded-2xl bg-[#0D1326]/98 border border-[#2B3966] shadow-[0_24px_70px_rgba(0,0,0,0.85)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
+            <MovableContextPopup
+              initialX={contextMenu.x}
+              initialY={contextMenu.y}
+              storageKey="designx_element_ctx_popup_pos_v1"
+              headerIcon={<Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+              headerTitle={`Jarvis · Selected Only: ${ctxEl.name}`}
+              onClose={() => setContextMenu(null)}
+              headerClassName="bg-[#121A34]"
+              className="w-[308px] rounded-2xl bg-[#0D1326]/98 border border-[#2B3966] shadow-[0_24px_70px_rgba(0,0,0,0.85)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
             >
-              {/* Popover Header */}
-              <div className="px-3 py-2 border-b border-white/10 bg-[#121A34] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  <span className="font-bold text-[11px] text-white truncate">
-                    Jarvis · Selected Only: {ctxEl.name}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setContextMenu(null)}
-                  className="p-0.5 rounded text-slate-400 hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
 
               <div className="p-3 space-y-2.5 max-h-[78vh] overflow-y-auto">
                 {/* Isolated Per-Component Undo / Redo Bar (NEVER affects any other component!) */}
@@ -2552,6 +2604,43 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </div>
                 )}
 
+                {/* Change ANY non-button shape/component into a clickable Button */}
+                {ctxEl.type !== 'button' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateElement(
+                        ctxFrame.id,
+                        ctxEl.id,
+                        {
+                          type: 'button',
+                          name: ctxEl.name.toLowerCase().includes('button')
+                            ? ctxEl.name
+                            : `${ctxEl.name} Button`,
+                          style: {
+                            ...ctxEl.style,
+                            textAlign: 'center',
+                            fontWeight: Math.max(600, ctxEl.style.fontWeight || 600),
+                          },
+                          props: {
+                            ...ctxEl.props,
+                            text: ctxEl.props.text || ctxEl.name || 'Action Button',
+                          },
+                          animation: {
+                            ...ctxEl.animation,
+                            hover: ctxEl.animation.hover === 'none' ? 'lift' : ctxEl.animation.hover,
+                          },
+                        },
+                        true
+                      )
+                    }
+                    className="w-full py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-emerald-500/20 to-cyan-500/20 hover:from-emerald-500/35 hover:to-cyan-500/35 border border-emerald-400/45 text-emerald-100 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Change into Button</span>
+                  </button>
+                )}
+
                 {/* Quick Label & Fill Color */}
                 {ctxEl.props.text !== undefined && (
                   <input
@@ -2606,78 +2695,328 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       className="w-5 h-5 rounded bg-transparent cursor-pointer"
                       title="Custom Fill Color"
                     />
+                    <button
+                      type="button"
+                      onClick={() => setCtxColorsOpen((v) => !v)}
+                      title="Color Families & Save Custom Color"
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
+                        ctxColorsOpen
+                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Families
+                    </button>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] text-slate-400">R</span>
                     <input
                       type="range"
                       min={0}
-                      max={48}
+                      max={64}
                       value={ctxEl.style.borderRadius}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const r = Number(e.target.value);
                         onUpdateElement(
                           ctxFrame.id,
                           ctxEl.id,
-                          { style: { ...ctxEl.style, borderRadius: Number(e.target.value) } },
+                          {
+                            style: {
+                              ...ctxEl.style,
+                              useIndividualRadius: false,
+                              borderRadius: r,
+                              corners: { tl: r, tr: r, bl: r, br: r },
+                            },
+                          },
                           true
-                        )
-                      }
+                        );
+                      }}
                       className="w-16 accent-violet-500"
                     />
                   </div>
                 </div>
 
-                {/* Typography: Multi-Font Family & Text Shadow + Shadow Color */}
-                {(ctxEl.type === 'text' || ctxEl.type === 'button' || ctxEl.props.text !== undefined) && (
+                {ctxColorsOpen && (
+                  <div className="p-2 rounded-xl bg-[#090F22] border border-cyan-500/25 space-y-2 max-h-40 overflow-y-auto">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[9px] font-semibold text-cyan-200 uppercase">
+                        Color Families &amp; Saved
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const hex = ctxEl.style.backgroundColor.startsWith('#')
+                            ? ctxEl.style.backgroundColor.toUpperCase()
+                            : '#6D4AFF';
+                          const next = saveCustomColor({
+                            id: `col_${Date.now()}`,
+                            name: `${ctxEl.name.slice(0, 14)} ${hex}`,
+                            value: hex,
+                            createdAt: new Date().toISOString(),
+                          });
+                          setCtxSavedColors(next);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-semibold text-emerald-200"
+                      >
+                        + Save Fill
+                      </button>
+                    </div>
+                    {ctxSavedColors.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {ctxSavedColors.map((sc) => (
+                          <button
+                            key={sc.id}
+                            type="button"
+                            title={sc.name}
+                            onClick={() =>
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: sc.value } },
+                                true
+                              )
+                            }
+                            style={{ backgroundColor: sc.value }}
+                            className="w-5 h-5 rounded border border-white/30 hover:scale-110 transition-transform"
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {COLOR_FAMILIES.slice(0, 8).map((fam) => (
+                      <div key={fam.id} className="space-y-0.5">
+                        <div className="text-[9px] text-slate-400">{fam.name}</div>
+                        <div className="grid grid-cols-8 gap-1">
+                          {fam.colors.map((hex) => (
+                            <button
+                              key={`${fam.id}_${hex}`}
+                              type="button"
+                              onClick={() =>
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: hex } },
+                                  true
+                                )
+                              }
+                              style={{ backgroundColor: hex }}
+                              className="h-4 rounded border border-white/15 hover:scale-110 transition-transform"
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Individual 4-Corner Curve Controls (Top-Left, Top-Right, Bottom-Left, Bottom-Right) */}
+                <div className="space-y-1.5 p-2 rounded-xl bg-[#090F22] border border-violet-500/25">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-violet-300">
+                      4 Corners Curve
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          {
+                            style: {
+                              ...ctxEl.style,
+                              useIndividualRadius: !ctxEl.style.useIndividualRadius,
+                            },
+                          },
+                          true
+                        )
+                      }
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border transition-colors ${
+                        ctxEl.style.useIndividualRadius
+                          ? 'bg-violet-600/35 border-violet-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {ctxEl.style.useIndividualRadius ? 'Individual: ON' : 'Customize 4 Corners'}
+                    </button>
+                  </div>
+
+                  {/* Quick 4-Corner Shape Presets */}
+                  <div className="grid grid-cols-5 gap-1">
+                    {(
+                      [
+                        { label: 'Leaf', tl: 26, tr: 4, br: 26, bl: 4 },
+                        { label: 'Ticket', tl: 22, tr: 22, br: 0, bl: 0 },
+                        { label: 'Drop', tl: 26, tr: 26, br: 26, bl: 4 },
+                        { label: 'Pill', tl: 40, tr: 40, br: 40, bl: 40 },
+                        { label: 'Sharp', tl: 0, tr: 0, br: 0, bl: 0 },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                useIndividualRadius: true,
+                                corners: {
+                                  tl: preset.tl,
+                                  tr: preset.tr,
+                                  br: preset.br,
+                                  bl: preset.bl,
+                                },
+                              },
+                            },
+                            true
+                          )
+                        }
+                        className="py-1 rounded-md bg-white/6 hover:bg-violet-600/30 border border-white/10 text-[9px] font-semibold text-slate-200"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Individual TL / TR / BL / BR Sliders + Numbers */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        ['TL ⌜', 'tl'],
+                        ['TR ⌝', 'tr'],
+                        ['BL ⌞', 'bl'],
+                        ['BR ⌟', 'br'],
+                      ] as const
+                    ).map(([label, cornerKey]) => (
+                      <div
+                        key={cornerKey}
+                        className="px-1.5 py-1 rounded-lg bg-[#0D1429] border border-[#232F54] space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between text-[9px]">
+                          <span className="font-mono text-slate-400">{label}</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={120}
+                            value={ctxEl.style.corners[cornerKey]}
+                            onChange={(e) => {
+                              const nextVal = Math.max(0, Math.min(120, Number(e.target.value) || 0));
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    useIndividualRadius: true,
+                                    corners: { ...ctxEl.style.corners, [cornerKey]: nextVal },
+                                  },
+                                },
+                                true
+                              );
+                            }}
+                            className="w-10 bg-transparent text-right font-mono text-cyan-200 outline-none"
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={80}
+                          value={ctxEl.style.corners[cornerKey]}
+                          onChange={(e) => {
+                            const nextVal = Number(e.target.value);
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  useIndividualRadius: true,
+                                  corners: { ...ctxEl.style.corners, [cornerKey]: nextVal },
+                                },
+                              },
+                              true
+                            );
+                          }}
+                          className="w-full accent-violet-500 h-1"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Typography: 120+ Google Fonts (incl. Tamil, 3D, Neon, Video-Text) & Text Shadow */}
+                {(ctxEl.type === 'text' || ctxEl.type === 'button' || ctxEl.props.text !== undefined) && (() => {
+                  const fontCategories = [
+                    'All',
+                    'Tamil',
+                    '3D & Extruded',
+                    'Neon & Glowing',
+                    'Video & Image Text',
+                    'Geometric Sans',
+                    'Editorial Serif',
+                    'Rounded',
+                    'Script',
+                    'Monospace',
+                  ] as const;
+                  const visibleFonts = EXTENDED_FONT_CATALOG.filter(
+                    (f) => ctxFontCat === 'All' || f.category === ctxFontCat
+                  );
+                  return (
                   <div className="space-y-1.5 pt-1.5 border-t border-white/10">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
-                        Fonts & Text Shadow
+                        Fonts &amp; Styles
                       </span>
-                      <span className="text-[9px] text-slate-400">22 Google Fonts</span>
+                      <span className="text-[9px] text-slate-400">
+                        {EXTENDED_FONT_CATALOG.length}+ Fonts
+                      </span>
+                    </div>
+
+                    {/* Font Category Chips */}
+                    <div className="flex flex-wrap gap-1">
+                      {fontCategories.map((cat) => (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => {
+                            setCtxFontCat(cat);
+                            if (cat !== 'All') ensureFontCategoryLoaded(cat);
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[8px] font-semibold border ${
+                            ctxFontCat === cat
+                              ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                              : 'bg-white/5 border-white/10 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {cat.split(' ')[0]}
+                        </button>
+                      ))}
                     </div>
 
                     {/* Multi-Font Family Dropdown + Color */}
                     <div className="flex items-center gap-1.5">
                       <select
                         value={ctxEl.style.fontFamily}
-                        onChange={(e) =>
+                        onChange={(e) => {
+                          const fam = e.target.value;
+                          ensureGoogleFontLoaded(fam);
                           onUpdateElement(
                             ctxFrame.id,
                             ctxEl.id,
-                            { style: { ...ctxEl.style, fontFamily: e.target.value } },
+                            { style: { ...ctxEl.style, fontFamily: fam } },
                             true
-                          )
-                        }
+                          );
+                        }}
                         style={{ fontFamily: `'${ctxEl.style.fontFamily}', sans-serif` }}
                         className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white outline-none focus:border-cyan-400"
                       >
-                        {[
-                          'Plus Jakarta Sans',
-                          'Inter',
-                          'Outfit',
-                          'Space Grotesk',
-                          'Syne',
-                          'Poppins',
-                          'Montserrat',
-                          'DM Sans',
-                          'Sora',
-                          'Playfair Display',
-                          'Merriweather',
-                          'Lora',
-                          'Bebas Neue',
-                          'Oswald',
-                          'Raleway',
-                          'Orbitron',
-                          'Cinzel',
-                          'JetBrains Mono',
-                          'Fira Code',
-                          'Pacifico',
-                          'Caveat',
-                          'Dancing Script',
-                        ].map((font) => (
-                          <option key={font} value={font}>
-                            {font}
+                        {!visibleFonts.some((f) => f.family === ctxEl.style.fontFamily) && (
+                          <option value={ctxEl.style.fontFamily}>{ctxEl.style.fontFamily}</option>
+                        )}
+                        {visibleFonts.map((font) => (
+                          <option key={font.family} value={font.family}>
+                            {font.family} {font.previewTag ? `(${font.previewTag})` : ''}
                           </option>
                         ))}
                       </select>
@@ -2697,32 +3036,102 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       />
                     </div>
 
-                    {/* Quick Multi-Font Preview Chips */}
-                    <div className="grid grid-cols-3 gap-1">
-                      {['Outfit', 'Playfair Display', 'Orbitron', 'Space Grotesk', 'Pacifico', 'JetBrains Mono'].map(
-                        (f) => (
-                          <button
-                            key={f}
-                            type="button"
-                            onClick={() =>
-                              onUpdateElement(
-                                ctxFrame.id,
-                                ctxEl.id,
-                                { style: { ...ctxEl.style, fontFamily: f } },
-                                true
-                              )
-                            }
-                            style={{ fontFamily: `'${f}', sans-serif` }}
-                            className={`py-1 px-1.5 rounded-md text-[10px] truncate border transition-colors ${
-                              ctxEl.style.fontFamily === f
-                                ? 'bg-cyan-500/25 border-cyan-400 text-white'
-                                : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                            }`}
-                          >
-                            {f.split(' ')[0]}
-                          </button>
-                        )
-                      )}
+                    {/* Quick Special Font Presets: 3D, Glowing, Video-Text, Tamil */}
+                    <div className="grid grid-cols-4 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureGoogleFontLoaded('Bungee Shade');
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                fontFamily: 'Bungee Shade',
+                                fontWeight: 700,
+                                textShadow: '4px 4px 0px #6D4AFF, 7px 7px 0px #090D1A',
+                                textShadowX: 4,
+                                textShadowY: 4,
+                                textShadowBlur: 0,
+                                textShadowColor: '#6D4AFF',
+                              },
+                            },
+                            true
+                          );
+                        }}
+                        className="py-1 px-1 rounded-md text-[9px] font-bold bg-violet-600/25 border border-violet-400/40 text-violet-100"
+                      >
+                        3D Font
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureGoogleFontLoaded('Orbitron');
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                fontFamily: 'Orbitron',
+                                textGlowColor: '#22D3EE',
+                                textGlowIntensity: 18,
+                              },
+                            },
+                            true
+                          );
+                        }}
+                        className="py-1 px-1 rounded-md text-[9px] font-bold bg-cyan-500/20 border border-cyan-400/40 text-cyan-100"
+                      >
+                        Glow Font
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureGoogleFontLoaded('Anton');
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                fontFamily: 'Anton',
+                                fontWeight: 800,
+                                textFillMode: 'video',
+                              },
+                              props: {
+                                ...ctxEl.props,
+                                textVideoSrc: ctxEl.props.textVideoSrc || SAMPLE_VIDEO_CLIPS[0].url,
+                              },
+                            },
+                            true
+                          );
+                        }}
+                        className="py-1 px-1 rounded-md text-[9px] font-bold bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-100"
+                      >
+                        Vid Text
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          ensureGoogleFontLoaded('Noto Sans Tamil');
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                fontFamily: 'Noto Sans Tamil',
+                              },
+                            },
+                            true
+                          );
+                        }}
+                        className="py-1 px-1 rounded-md text-[9px] font-bold bg-emerald-500/20 border border-emerald-400/40 text-emerald-100"
+                      >
+                        தமிழ்
+                      </button>
                     </div>
 
                     {/* Text Shadow Presets */}
@@ -2853,8 +3262,317 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         />
                       </label>
                     </div>
+
+                    {/* Text Glow, Text Design & Media ON Text (Image/Video Inside Text) */}
+                    <div className="p-2 rounded-xl bg-[#090F22] border border-cyan-500/25 space-y-2 mt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-300">
+                          Text Glow &amp; Design Studio
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textTransform:
+                                    ctxEl.style.textTransform === 'uppercase' ? 'none' : 'uppercase',
+                                },
+                              },
+                              true
+                            )
+                          }
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                            ctxEl.style.textTransform === 'uppercase'
+                              ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                              : 'bg-white/5 border-white/10 text-slate-400'
+                          }`}
+                        >
+                          AA
+                        </button>
+                      </div>
+
+                      {/* Text Glow Controls */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[9px] text-slate-300">Glow</span>
+                          <div className="flex items-center gap-1">
+                            {[
+                              { label: 'Off', color: '#22D3EE', val: 0 },
+                              { label: 'Cyan', color: '#22D3EE', val: 14 },
+                              { label: 'Violet', color: '#8B5CF6', val: 16 },
+                              { label: 'Gold', color: '#FACC15', val: 14 },
+                              { label: 'Rose', color: '#F43F5E', val: 16 },
+                            ].map((g) => (
+                              <button
+                                key={g.label}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        textGlowColor: g.color,
+                                        textGlowIntensity: g.val,
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
+                                  (ctxEl.style.textGlowIntensity ?? 0) === g.val &&
+                                  (g.val === 0 || ctxEl.style.textGlowColor === g.color)
+                                    ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                                    : 'bg-white/5 border-white/10 text-slate-300'
+                                }`}
+                              >
+                                {g.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="color"
+                            value={ctxEl.style.textGlowColor || '#22D3EE'}
+                            onChange={(e) =>
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    textGlowColor: e.target.value,
+                                    textGlowIntensity: ctxEl.style.textGlowIntensity || 14,
+                                  },
+                                },
+                                true
+                              )
+                            }
+                            title="Text Glow Color"
+                            className="w-5 h-5 rounded bg-transparent cursor-pointer shrink-0"
+                          />
+                          <input
+                            type="range"
+                            min={0}
+                            max={36}
+                            value={ctxEl.style.textGlowIntensity ?? 0}
+                            onChange={(e) =>
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    textGlowColor: ctxEl.style.textGlowColor || '#22D3EE',
+                                    textGlowIntensity: Number(e.target.value),
+                                  },
+                                },
+                                true
+                              )
+                            }
+                            className="flex-1 accent-cyan-400 h-1"
+                          />
+                          <span className="text-[9px] font-mono text-cyan-200 w-7 text-right">
+                            {ctxEl.style.textGlowIntensity ?? 0}px
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Text Fill Mode: Solid / Gradient / Image ON Text / Video ON Text */}
+                      <div className="grid grid-cols-4 gap-1">
+                        {(
+                          [
+                            ['solid', 'Solid'],
+                            ['gradient', 'Gradient'],
+                            ['image', 'Img Text'],
+                            ['video', 'Vid Text'],
+                          ] as const
+                        ).map(([mode, lbl]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              if (mode === 'image' && !ctxEl.props.textImageSrc) {
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: { ...ctxEl.style, textFillMode: 'image' },
+                                    props: { ...ctxEl.props, textImageSrc: STUDIO_ASSETS.heroGlass },
+                                  },
+                                  true
+                                );
+                              } else if (mode === 'video' && !ctxEl.props.textVideoSrc) {
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: { ...ctxEl.style, textFillMode: 'video' },
+                                    props: { ...ctxEl.props, textVideoSrc: SAMPLE_VIDEO_CLIPS[0].url },
+                                  },
+                                  true
+                                );
+                              } else {
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: {
+                                      ...ctxEl.style,
+                                      textFillMode: mode,
+                                      ...(mode === 'gradient' && !ctxEl.style.textGradient
+                                        ? { textGradient: TEXT_GRADIENT_PRESETS[0].value }
+                                        : {}),
+                                    },
+                                  },
+                                  true
+                                );
+                              }
+                            }}
+                            className={`py-1 rounded text-[9px] font-semibold border ${
+                              (ctxEl.style.textFillMode || 'solid') === mode
+                                ? 'bg-violet-600/35 border-violet-400 text-white'
+                                : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Text Gradient Presets */}
+                      {ctxEl.style.textFillMode === 'gradient' && (
+                        <div className="flex items-center gap-1">
+                          {TEXT_GRADIENT_PRESETS.map((g) => (
+                            <button
+                              key={g.name}
+                              type="button"
+                              title={g.name}
+                              onClick={() =>
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: {
+                                      ...ctxEl.style,
+                                      textFillMode: 'gradient',
+                                      textGradient: g.value,
+                                    },
+                                  },
+                                  true
+                                )
+                              }
+                              style={{ background: g.value }}
+                              className="flex-1 h-4 rounded border border-white/25 hover:scale-105 transition-transform"
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Media ON Text (Inside Letters): Upload Image or Video */}
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => textImgInputRef.current?.click()}
+                          className={`py-1 px-1.5 rounded-md border text-[9px] font-semibold flex items-center justify-center gap-1 ${
+                            ctxEl.style.textFillMode === 'image' && ctxEl.props.textImageSrc
+                              ? 'bg-cyan-500/30 border-cyan-400 text-white'
+                              : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-400/35 text-cyan-200'
+                          }`}
+                        >
+                          <ImageIcon className="w-2.5 h-2.5" />
+                          <span>Upload Img on Text</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => textVidInputRef.current?.click()}
+                          className={`py-1 px-1.5 rounded-md border text-[9px] font-semibold flex items-center justify-center gap-1 ${
+                            ctxEl.style.textFillMode === 'video' && ctxEl.props.textVideoSrc
+                              ? 'bg-fuchsia-500/30 border-fuchsia-400 text-white'
+                              : 'bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border-fuchsia-400/35 text-fuchsia-200'
+                          }`}
+                        >
+                          <Video className="w-2.5 h-2.5" />
+                          <span>Upload Vid on Text</span>
+                        </button>
+                      </div>
+                      {(ctxEl.props.textImageSrc || ctxEl.props.textVideoSrc || (ctxEl.style.textFillMode && ctxEl.style.textFillMode !== 'solid')) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: { ...ctxEl.style, textFillMode: 'solid' },
+                                props: { ...ctxEl.props, textImageSrc: undefined, textVideoSrc: undefined },
+                              },
+                              true
+                            )
+                          }
+                          className="w-full py-0.5 rounded text-[9px] font-medium text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25"
+                        >
+                          Clear ON-Text Media / Reset Text Fill
+                        </button>
+                      )}
+
+                      {/* Text Outline Stroke */}
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[9px] text-slate-400">Stroke</span>
+                        <input
+                          type="color"
+                          value={ctxEl.style.textStrokeColor || '#0F172A'}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textStrokeColor: e.target.value,
+                                  textStrokeWidth: ctxEl.style.textStrokeWidth || 1,
+                                },
+                              },
+                              true
+                            )
+                          }
+                          className="w-4 h-4 rounded bg-transparent cursor-pointer shrink-0"
+                        />
+                        <input
+                          type="range"
+                          min={0}
+                          max={4}
+                          step={0.5}
+                          value={ctxEl.style.textStrokeWidth ?? 0}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                style: {
+                                  ...ctxEl.style,
+                                  textStrokeWidth: Number(e.target.value),
+                                },
+                              },
+                              true
+                            )
+                          }
+                          className="flex-1 accent-violet-400 h-1"
+                        />
+                        <span className="text-[9px] font-mono text-slate-300 w-6 text-right">
+                          {ctxEl.style.textStrokeWidth ?? 0}px
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* AI Custom Animation & FX Studio (Works on Buttons, Images, Text, Cards — Everything!) */}
                 <div className="space-y-1.5 pt-1.5 border-t border-white/10">
@@ -3101,32 +3819,102 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </div>
                 )}
 
-                {/* Upload BG Image / Video / Audio + Link */}
-                <div className="grid grid-cols-3 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => bgImgInputRef.current?.click()}
-                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
-                  >
-                    <ImageIcon className="w-3 h-3 text-cyan-300" />
-                    <span>BG Img</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => bgVidInputRef.current?.click()}
-                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
-                  >
-                    <Video className="w-3 h-3 text-fuchsia-300" />
-                    <span>BG Vid</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => bgAudInputRef.current?.click()}
-                    className="py-1.5 px-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 border border-white/10 text-[10px] font-medium flex items-center justify-center gap-1"
-                  >
-                    <Music className="w-3 h-3 text-emerald-300" />
-                    <span>BG Aud</span>
-                  </button>
+                {/* Media BEHIND Text (Element Background Image / Video / Audio) */}
+                <div className="space-y-1.5 pt-1.5 border-t border-white/10">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                      Media BEHIND Text (BG)
+                    </span>
+                    {(ctxEl.props.backgroundImage || ctxEl.props.backgroundVideo || ctxEl.props.backgroundAudio) && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              props: {
+                                ...ctxEl.props,
+                                backgroundImage: undefined,
+                                backgroundVideo: undefined,
+                                backgroundAudio: undefined,
+                              },
+                            },
+                            true
+                          )
+                        }
+                        className="text-[9px] text-rose-300 hover:text-rose-200"
+                      >
+                        Clear BG
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => bgImgInputRef.current?.click()}
+                      className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-medium flex items-center justify-center gap-1 ${
+                        ctxEl.props.backgroundImage
+                          ? 'bg-cyan-500/25 border-cyan-400/60 text-cyan-100'
+                          : 'bg-white/5 hover:bg-violet-600/25 border-white/10 text-slate-200'
+                      }`}
+                    >
+                      <ImageIcon className="w-3 h-3 text-cyan-300" />
+                      <span>BG Img</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => bgVidInputRef.current?.click()}
+                      className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-medium flex items-center justify-center gap-1 ${
+                        ctxEl.props.backgroundVideo
+                          ? 'bg-fuchsia-500/25 border-fuchsia-400/60 text-fuchsia-100'
+                          : 'bg-white/5 hover:bg-violet-600/25 border-white/10 text-slate-200'
+                      }`}
+                    >
+                      <Video className="w-3 h-3 text-fuchsia-300" />
+                      <span>BG Vid</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => bgAudInputRef.current?.click()}
+                      className={`py-1.5 px-1.5 rounded-lg border text-[10px] font-medium flex items-center justify-center gap-1 ${
+                        ctxEl.props.backgroundAudio
+                          ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100'
+                          : 'bg-white/5 hover:bg-violet-600/25 border-white/10 text-slate-200'
+                      }`}
+                    >
+                      <Music className="w-3 h-3 text-emerald-300" />
+                      <span>BG Aud</span>
+                    </button>
+                  </div>
+                  {(ctxEl.props.backgroundImage || ctxEl.props.backgroundVideo) && (
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] text-slate-400">BG Dim</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={85}
+                        value={Math.round((ctxEl.props.backgroundOverlayOpacity ?? 0.35) * 100)}
+                        onChange={(e) =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              props: {
+                                ...ctxEl.props,
+                                backgroundOverlayOpacity: Number(e.target.value) / 100,
+                              },
+                            },
+                            true
+                          )
+                        }
+                        className="flex-1 accent-cyan-400 h-1"
+                      />
+                      <span className="text-[9px] font-mono text-slate-300 w-7 text-right">
+                        {Math.round((ctxEl.props.backgroundOverlayOpacity ?? 0.35) * 100)}%
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <input
@@ -3142,6 +3930,157 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   placeholder="Clickable Link URL (https://...)"
                   className="w-full px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-cyan-200 placeholder:text-slate-500 outline-none focus:border-cyan-400"
                 />
+
+                {/* Input Validation Rules & Custom JS Script Editors */}
+                <div className="space-y-1.5 pt-1 border-t border-white/10">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCtxValidationOpen((v) => !v)}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-semibold border ${
+                        ctxValidationOpen || (ctxEl.props.inputValidation && ctxEl.props.inputValidation.mode !== 'any')
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Input Rules
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCtxScriptOpen((v) => !v)}
+                      className={`py-1 px-2 rounded-lg text-[10px] font-semibold border ${
+                        ctxScriptOpen || ctxEl.props.customScript
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      JS Script
+                    </button>
+                  </div>
+
+                  {ctxValidationOpen && (
+                    <div className="p-2 rounded-xl bg-[#090F22] border border-amber-500/30 space-y-1.5">
+                      <div className="text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                        Input Validation Rule
+                      </div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            ['any', 'Any'],
+                            ['numbers', 'Numbers Only'],
+                            ['text', 'Text Only'],
+                            ['alphanumeric', 'Num + Text'],
+                            ['email-at', 'Must have @'],
+                            ['custom', 'Custom Symbol'],
+                          ] as Array<[InputValidationMode, string]>
+                        ).map(([mode, lbl]) => {
+                          const active = (ctxEl.props.inputValidation?.mode || 'any') === mode;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() =>
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    props: {
+                                      ...ctxEl.props,
+                                      inputValidation: {
+                                        ...ctxEl.props.inputValidation,
+                                        mode,
+                                      },
+                                    },
+                                  },
+                                  true
+                                )
+                              }
+                              className={`py-1 px-1 rounded text-[9px] font-semibold border ${
+                                active
+                                  ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                                  : 'bg-white/5 border-white/10 text-slate-300'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {ctxEl.props.inputValidation?.mode === 'custom' && (
+                        <input
+                          value={ctxEl.props.inputValidation.requiredChars || ''}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              {
+                                props: {
+                                  ...ctxEl.props,
+                                  inputValidation: {
+                                    ...ctxEl.props.inputValidation,
+                                    mode: 'custom',
+                                    requiredChars: e.target.value,
+                                  },
+                                },
+                              },
+                              true
+                            )
+                          }
+                          placeholder="Required symbols e.g. @#$ or ^[0-9]+$"
+                          className="w-full px-2 py-1 rounded bg-[#080C18] border border-amber-400/35 text-[10px] text-white outline-none"
+                        />
+                      )}
+                    </div>
+                  )}
+
+                  {ctxScriptOpen && (
+                    <div className="p-2 rounded-xl bg-[#090F22] border border-emerald-500/30 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                          Click JS Script
+                        </span>
+                        <span className="text-[8px] text-slate-400">Runs in Preview</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { label: 'Toast Alert', code: `ctx.toast('Submitted ' + (ctx.inputs[0]?.value || 'OK'));` },
+                          { label: 'Validate All', code: `if (!ctx.validateInputs()) return;\nctx.toast('All inputs valid!');` },
+                          { label: 'Redirect', code: `window.open('https://example.com', '_blank');` },
+                        ].map((snip) => (
+                          <button
+                            key={snip.label}
+                            type="button"
+                            onClick={() =>
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                { props: { ...ctxEl.props, customScript: snip.code } },
+                                true
+                              )
+                            }
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/30 text-[8px] font-semibold text-emerald-200"
+                          >
+                            {snip.label}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={ctxEl.props.customScript || ''}
+                        onChange={(e) =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { props: { ...ctxEl.props, customScript: e.target.value } },
+                            true
+                          )
+                        }
+                        placeholder="ctx.toast('Hello from ' + ctx.element.name);"
+                        className="w-full px-2 py-1.5 rounded bg-[#070B14] border border-emerald-400/35 text-[10px] font-mono text-emerald-100 outline-none resize-y"
+                      />
+                    </div>
+                  )}
+                </div>
 
                 {/* Actions Footer */}
                 <div className="pt-1.5 border-t border-white/10 grid grid-cols-3 gap-1 text-[11px]">
@@ -3226,7 +4165,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   Delete Selected Layer
                 </button>
               </div>
-            </div>
+            </MovableContextPopup>
           );
         })()}
 
@@ -3266,28 +4205,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             : { past: 0, future: 0 };
 
           return (
-            <div
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onMouseDown={(e) => e.stopPropagation()}
-              onContextMenu={(e) => e.preventDefault()}
-              className="fixed z-50 w-[312px] rounded-2xl bg-[#0D1326]/98 border border-cyan-500/35 shadow-[0_24px_70px_rgba(0,0,0,0.88)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
+            <MovableContextPopup
+              initialX={contextMenu.x}
+              initialY={contextMenu.y}
+              storageKey="designx_frame_ctx_popup_pos_v1"
+              headerIcon={<Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+              headerTitle={`Index / Frame Editor · ${ctxFrame.name}`}
+              onClose={() => setContextMenu(null)}
+              headerClassName="bg-[#121B36]"
+              className="w-[312px] rounded-2xl bg-[#0D1326]/98 border border-cyan-500/35 shadow-[0_24px_70px_rgba(0,0,0,0.88)] backdrop-blur-xl text-xs text-slate-200 overflow-hidden"
             >
-              {/* Header */}
-              <div className="px-3 py-2 border-b border-white/10 bg-[#121B36] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-                  <span className="font-bold text-[11px] text-white truncate">
-                    Index / Frame Editor · {ctxFrame.name}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setContextMenu(null)}
-                  className="p-0.5 rounded text-slate-400 hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
 
               <div className="p-3 space-y-2.5 max-h-[80vh] overflow-y-auto">
                 {/* Frame-Only Undo / Redo */}
@@ -3659,7 +4586,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
+            </MovableContextPopup>
           );
         })()}
     </div>

@@ -20,8 +20,18 @@ import {
   COLOR_PALETTES,
   DEVICE_PRESETS,
   GRADIENT_PRESETS,
+  SAMPLE_VIDEO_CLIPS,
+  STUDIO_ASSETS,
+  TEXT_GRADIENT_PRESETS,
 } from '../data/presets';
-import { FONT_CATALOG } from '../data/expandedTemplates';
+import {
+  COLOR_FAMILIES,
+  ensureFontCategoryLoaded,
+  ensureGoogleFontLoaded,
+  EXTENDED_FONT_CATALOG,
+  loadSavedCustomColors,
+  saveCustomColor,
+} from '../data/themesAndCatalogs';
 import {
   AnimationType,
   DesignElement,
@@ -29,6 +39,7 @@ import {
   DesignPage,
   DeviceType,
   HoverAnimationType,
+  InputValidationMode,
   PrototypeAction,
   PrototypeConnection,
   PrototypeTransition,
@@ -74,7 +85,9 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   isOpen,
   onClose,
 }) => {
-  const [paletteGroup, setPaletteGroup] = useState<keyof typeof COLOR_PALETTES>('Neon');
+  const [paletteGroup, setPaletteGroup] = useState<string>('Neon');
+  const [fontCategoryFilter, setFontCategoryFilter] = useState<string>('All');
+  const [savedColors, setSavedColors] = useState(() => loadSavedCustomColors());
   const [exportFormat, setExportFormat] = useState<'png' | 'jpg' | 'svg'>('png');
   const [exportScale, setExportScale] = useState<1 | 2 | 3 | 4>(3);
   const [bgAiPrompt, setBgAiPrompt] = useState('');
@@ -82,6 +95,8 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   const elBgImgRef = useRef<HTMLInputElement>(null);
   const elBgVidRef = useRef<HTMLInputElement>(null);
   const elBgAudRef = useRef<HTMLInputElement>(null);
+  const elTextImgRef = useRef<HTMLInputElement>(null);
+  const elTextVidRef = useRef<HTMLInputElement>(null);
 
   const updateElStyle = (stylePatch: Partial<DesignElement['style']>) => {
     if (!selectedFrame || !selectedElement) return;
@@ -184,6 +199,37 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   {selectedElement.type}
                 </span>
               </div>
+
+              {selectedElement.type !== 'button' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateElement(
+                      selectedFrame.id,
+                      selectedElement.id,
+                      {
+                        type: 'button',
+                        name: selectedElement.name.toLowerCase().includes('button')
+                          ? selectedElement.name
+                          : `${selectedElement.name} Button`,
+                        style: {
+                          ...selectedElement.style,
+                          textAlign: 'center',
+                          fontWeight: Math.max(600, selectedElement.style.fontWeight || 600),
+                        },
+                        props: {
+                          ...selectedElement.props,
+                          text: selectedElement.props.text || selectedElement.name || 'Action Button',
+                        },
+                      },
+                      true
+                    )
+                  }
+                  className="w-full py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-[11px] font-bold text-emerald-100 cursor-pointer"
+                >
+                  Change into Button
+                </button>
+              )}
 
               <div className="grid grid-cols-2 gap-2">
                 {(
@@ -295,11 +341,11 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               </div>
             )}
 
-            {/* Element Background Media (Image / Video / Audio / AI BG) & Clickable Link */}
+            {/* Element Background Media (BEHIND Text) & Clickable Link */}
             <div className="space-y-2.5 pb-3.5 border-b border-white/8">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-200">
-                  Background Media &amp; Link
+                  BG Media (Behind Text) &amp; Link
                 </span>
                 {(selectedElement.props.backgroundImage ||
                   selectedElement.props.backgroundVideo ||
@@ -522,37 +568,88 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   </span>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      ['TL', 'tl'],
-                      ['TR', 'tr'],
-                      ['BL', 'bl'],
-                      ['BR', 'br'],
-                    ] as const
-                  ).map(([lbl, key]) => (
-                    <label
-                      key={key}
-                      className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#11172A] border border-[#1E2744]"
-                    >
-                      <span className="text-[10px] font-mono text-slate-400">{lbl}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={120}
-                        value={selectedElement.style.corners[key]}
-                        onChange={(e) =>
+                <div className="space-y-2">
+                  <div className="grid grid-cols-5 gap-1">
+                    {(
+                      [
+                        { label: 'Leaf', tl: 26, tr: 4, br: 26, bl: 4 },
+                        { label: 'Ticket', tl: 22, tr: 22, br: 0, bl: 0 },
+                        { label: 'Drop', tl: 26, tr: 26, br: 26, bl: 4 },
+                        { label: 'Pill', tl: 40, tr: 40, br: 40, bl: 40 },
+                        { label: 'Sharp', tl: 0, tr: 0, br: 0, bl: 0 },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
                           updateElStyle({
+                            useIndividualRadius: true,
                             corners: {
-                              ...selectedElement.style.corners,
-                              [key]: Number(e.target.value),
+                              tl: preset.tl,
+                              tr: preset.tr,
+                              br: preset.br,
+                              bl: preset.bl,
                             },
                           })
                         }
-                        className="w-full bg-transparent text-xs font-mono tabular-nums text-white outline-none text-right"
-                      />
-                    </label>
-                  ))}
+                        className="py-1 rounded bg-[#11172A] hover:bg-violet-600/30 border border-[#1E2744] text-[10px] font-medium text-slate-200"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['TL ⌜', 'tl'],
+                        ['TR ⌝', 'tr'],
+                        ['BL ⌞', 'bl'],
+                        ['BR ⌟', 'br'],
+                      ] as const
+                    ).map(([lbl, key]) => {
+                      const val = selectedElement.style.corners[key];
+                      const updateCorner = (nextVal: number) =>
+                        updateElStyle({
+                          useIndividualRadius: true,
+                          corners: {
+                            ...selectedElement.style.corners,
+                            [key]: Math.max(0, Math.min(120, nextVal)),
+                          },
+                        });
+                      return (
+                        <div
+                          key={key}
+                          className="p-2 rounded-lg bg-[#11172A] border border-[#1E2744] space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] font-mono text-slate-300">{lbl}</span>
+                            <div className="flex items-center gap-0.5">
+                              <input
+                                type="number"
+                                min={0}
+                                max={120}
+                                value={val}
+                                aria-label={`${lbl} corner radius`}
+                                onChange={(e) => updateCorner(Number(e.target.value) || 0)}
+                                className="w-11 bg-[#0B1020] border border-[#243054] rounded px-1 py-0.5 text-[11px] font-mono tabular-nums text-white outline-none text-right focus:border-violet-400"
+                              />
+                              <span className="text-[9px] text-slate-500">px</span>
+                            </div>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={80}
+                            value={Math.min(80, val)}
+                            aria-label={`${lbl} corner curve slider`}
+                            onChange={(e) => updateCorner(Number(e.target.value))}
+                            className="w-full h-1.5 accent-violet-500 cursor-pointer"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </div>
@@ -595,14 +692,48 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       onChange={(e) => updateElStyle({ backgroundColor: e.target.value })}
                       className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs font-mono text-slate-200 outline-none"
                     />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const hex = selectedElement.style.backgroundColor.startsWith('#')
+                          ? selectedElement.style.backgroundColor.toUpperCase()
+                          : '#6D4AFF';
+                        setSavedColors(
+                          saveCustomColor({
+                            id: `col_${Date.now()}`,
+                            name: hex,
+                            value: hex,
+                            createdAt: new Date().toISOString(),
+                          })
+                        );
+                      }}
+                      title="Save custom color"
+                      className="px-2 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[10px] font-bold text-emerald-200 shrink-0"
+                    >
+                      Save
+                    </button>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {(Object.keys(COLOR_PALETTES) as (keyof typeof COLOR_PALETTES)[]).map((grp) => (
+                  {savedColors.length > 0 && (
+                    <div className="flex flex-wrap gap-1">
+                      {savedColors.map((sc) => (
+                        <button
+                          key={sc.id}
+                          type="button"
+                          onClick={() => updateElStyle({ fillType: 'solid', backgroundColor: sc.value })}
+                          title={`Saved: ${sc.name}`}
+                          style={{ backgroundColor: sc.value }}
+                          className="w-5 h-5 rounded border border-white/25 hover:scale-110 transition-transform"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
+                    {Object.keys(COLOR_PALETTES).map((grp) => (
                       <button
                         key={grp}
                         type="button"
                         onClick={() => setPaletteGroup(grp)}
-                        className={`px-2 py-0.5 rounded text-[10px] font-medium ${
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-medium ${
                           paletteGroup === grp
                             ? 'bg-violet-600 text-white'
                             : 'bg-white/5 text-slate-400 hover:text-white'
@@ -612,15 +743,15 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                       </button>
                     ))}
                   </div>
-                  <div className="grid grid-cols-6 gap-1.5">
-                    {COLOR_PALETTES[paletteGroup].map((hex) => (
+                  <div className="grid grid-cols-8 gap-1">
+                    {(COLOR_PALETTES[paletteGroup] || COLOR_FAMILIES[0].colors).map((hex) => (
                       <button
                         key={hex}
                         type="button"
                         onClick={() => updateElStyle({ fillType: 'solid', backgroundColor: hex })}
                         title={hex}
                         style={{ backgroundColor: hex }}
-                        className="h-6 rounded-md border border-white/15 hover:scale-110 transition-transform"
+                        className="h-5 rounded border border-white/15 hover:scale-110 transition-transform"
                       />
                     ))}
                   </div>
@@ -682,29 +813,72 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               </div>
             </div>
 
-            {/* Typography */}
+            {/* Typography (120+ Google Fonts incl. Tamil, 3D, Neon, Video-Text) */}
             <div className="space-y-2.5 pb-3.5 border-b border-white/8">
-              <div className="text-xs font-semibold text-slate-200">Typography</div>
-              <select
-                value={selectedElement.style.fontFamily}
-                onChange={(e) => updateElStyle({ fontFamily: e.target.value })}
-                style={{ fontFamily: `'${selectedElement.style.fontFamily}', sans-serif` }}
-                className="w-full px-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs text-white outline-none"
-              >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">Typography</span>
+                <span className="text-[10px] text-cyan-300">{EXTENDED_FONT_CATALOG.length}+ Fonts</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
                 {(
                   [
+                    'All',
+                    'Tamil',
+                    '3D & Extruded',
+                    'Neon & Glowing',
+                    'Video & Image Text',
                     'Geometric Sans',
-                    'Display',
                     'Editorial Serif',
                     'Rounded',
                     'Script',
                     'Monospace',
                   ] as const
                 ).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setFontCategoryFilter(cat);
+                      if (cat !== 'All') ensureFontCategoryLoaded(cat);
+                    }}
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
+                      fontCategoryFilter === cat
+                        ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                        : 'bg-[#11172A] border-[#1E2744] text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {cat.split(' ')[0]}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={selectedElement.style.fontFamily}
+                onChange={(e) => {
+                  ensureGoogleFontLoaded(e.target.value);
+                  updateElStyle({ fontFamily: e.target.value });
+                }}
+                style={{ fontFamily: `'${selectedElement.style.fontFamily}', sans-serif` }}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs text-white outline-none"
+              >
+                {(
+                  fontCategoryFilter === 'All'
+                    ? ([
+                        'Tamil',
+                        '3D & Extruded',
+                        'Neon & Glowing',
+                        'Video & Image Text',
+                        'Geometric Sans',
+                        'Editorial Serif',
+                        'Rounded',
+                        'Script',
+                        'Monospace',
+                      ] as const)
+                    : ([fontCategoryFilter] as const)
+                ).map((cat) => (
                   <optgroup key={cat} label={cat} className="bg-[#0B0F1C] text-slate-400">
-                    {FONT_CATALOG.filter((f) => f.category === cat).map((f) => (
+                    {EXTENDED_FONT_CATALOG.filter((f) => f.category === cat).map((f) => (
                       <option key={f.family} value={f.family} className="text-white bg-[#11172A]">
-                        {f.family}
+                        {f.family} {f.previewTag ? `(${f.previewTag})` : ''}
                       </option>
                     ))}
                   </optgroup>
@@ -761,6 +935,254 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                     <Icon className="w-3.5 h-3.5" />
                   </button>
                 ))}
+              </div>
+            </div>
+
+            {/* Text Glow, Text Design & Media ON Text (Image/Video Clipped Inside Letters) */}
+            <div className="space-y-2.5 pb-3.5 border-b border-white/8">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-cyan-200">
+                  Text Glow &amp; Design (On Text)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateElStyle({
+                      textTransform:
+                        selectedElement.style.textTransform === 'uppercase' ? 'none' : 'uppercase',
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    selectedElement.style.textTransform === 'uppercase'
+                      ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                      : 'bg-[#11172A] border-[#1E2744] text-slate-400 hover:text-white'
+                  }`}
+                >
+                  AA
+                </button>
+              </div>
+
+              <input
+                ref={elTextImgRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    onUpdateElement(
+                      selectedFrame.id,
+                      selectedElement.id,
+                      {
+                        style: { ...selectedElement.style, textFillMode: 'image' },
+                        props: { ...selectedElement.props, textImageSrc: String(reader.result || '') },
+                      },
+                      true
+                    );
+                  };
+                  reader.readAsDataURL(file);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                ref={elTextVidRef}
+                type="file"
+                accept="video/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    onUpdateElement(
+                      selectedFrame.id,
+                      selectedElement.id,
+                      {
+                        style: { ...selectedElement.style, textFillMode: 'video' },
+                        props: { ...selectedElement.props, textVideoSrc: String(reader.result || '') },
+                      },
+                      true
+                    );
+                  };
+                  reader.readAsDataURL(file);
+                  e.target.value = '';
+                }}
+              />
+
+              {/* Text Glow Presets + Spread */}
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-5 gap-1">
+                  {[
+                    { label: 'Off', color: '#22D3EE', val: 0 },
+                    { label: 'Cyan', color: '#22D3EE', val: 14 },
+                    { label: 'Violet', color: '#8B5CF6', val: 16 },
+                    { label: 'Gold', color: '#FACC15', val: 14 },
+                    { label: 'Rose', color: '#F43F5E', val: 16 },
+                  ].map((g) => (
+                    <button
+                      key={g.label}
+                      type="button"
+                      onClick={() =>
+                        updateElStyle({ textGlowColor: g.color, textGlowIntensity: g.val })
+                      }
+                      className={`py-1 rounded text-[10px] font-semibold border ${
+                        (selectedElement.style.textGlowIntensity ?? 0) === g.val &&
+                        (g.val === 0 || selectedElement.style.textGlowColor === g.color)
+                          ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                          : 'bg-[#11172A] border-[#1E2744] text-slate-300'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={selectedElement.style.textGlowColor || '#22D3EE'}
+                    onChange={(e) =>
+                      updateElStyle({
+                        textGlowColor: e.target.value,
+                        textGlowIntensity: selectedElement.style.textGlowIntensity || 14,
+                      })
+                    }
+                    className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={36}
+                    value={selectedElement.style.textGlowIntensity ?? 0}
+                    onChange={(e) =>
+                      updateElStyle({
+                        textGlowColor: selectedElement.style.textGlowColor || '#22D3EE',
+                        textGlowIntensity: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 accent-cyan-400"
+                  />
+                  <span className="text-[10px] font-mono text-cyan-200 w-8 text-right">
+                    {selectedElement.style.textGlowIntensity ?? 0}px
+                  </span>
+                </div>
+              </div>
+
+              {/* Text Fill Mode: Solid / Gradient / Img ON Text / Vid ON Text */}
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    ['solid', 'Solid'],
+                    ['gradient', 'Gradient'],
+                    ['image', 'Img Text'],
+                    ['video', 'Vid Text'],
+                  ] as const
+                ).map(([mode, lbl]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'image' && !selectedElement.props.textImageSrc) {
+                        onUpdateElement(
+                          selectedFrame.id,
+                          selectedElement.id,
+                          {
+                            style: { ...selectedElement.style, textFillMode: 'image' },
+                            props: { ...selectedElement.props, textImageSrc: STUDIO_ASSETS.heroGlass },
+                          },
+                          true
+                        );
+                      } else if (mode === 'video' && !selectedElement.props.textVideoSrc) {
+                        onUpdateElement(
+                          selectedFrame.id,
+                          selectedElement.id,
+                          {
+                            style: { ...selectedElement.style, textFillMode: 'video' },
+                            props: { ...selectedElement.props, textVideoSrc: SAMPLE_VIDEO_CLIPS[0].url },
+                          },
+                          true
+                        );
+                      } else {
+                        updateElStyle({
+                          textFillMode: mode,
+                          ...(mode === 'gradient' && !selectedElement.style.textGradient
+                            ? { textGradient: TEXT_GRADIENT_PRESETS[0].value }
+                            : {}),
+                        });
+                      }
+                    }}
+                    className={`py-1 rounded text-[10px] font-semibold border ${
+                      (selectedElement.style.textFillMode || 'solid') === mode
+                        ? 'bg-violet-600/35 border-violet-400 text-white'
+                        : 'bg-[#11172A] border-[#1E2744] text-slate-300'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+
+              {selectedElement.style.textFillMode === 'gradient' && (
+                <div className="grid grid-cols-6 gap-1">
+                  {TEXT_GRADIENT_PRESETS.map((g) => (
+                    <button
+                      key={g.name}
+                      type="button"
+                      title={g.name}
+                      onClick={() => updateElStyle({ textFillMode: 'gradient', textGradient: g.value })}
+                      style={{ background: g.value }}
+                      className="h-5 rounded border border-white/25 hover:scale-105 transition-transform"
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => elTextImgRef.current?.click()}
+                  className="py-1.5 px-2 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-[10px] font-semibold text-cyan-200 flex items-center justify-center gap-1"
+                >
+                  <ImageIcon className="w-3 h-3" />
+                  <span>Img on Text</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => elTextVidRef.current?.click()}
+                  className="py-1.5 px-2 rounded-lg bg-fuchsia-500/15 hover:bg-fuchsia-500/25 border border-fuchsia-400/35 text-[10px] font-semibold text-fuchsia-200 flex items-center justify-center gap-1"
+                >
+                  <Video className="w-3 h-3" />
+                  <span>Vid on Text</span>
+                </button>
+              </div>
+
+              {/* Text Outline Stroke */}
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-slate-400">Stroke</span>
+                <input
+                  type="color"
+                  value={selectedElement.style.textStrokeColor || '#0F172A'}
+                  onChange={(e) =>
+                    updateElStyle({
+                      textStrokeColor: e.target.value,
+                      textStrokeWidth: selectedElement.style.textStrokeWidth || 1,
+                    })
+                  }
+                  className="w-6 h-6 rounded bg-transparent cursor-pointer shrink-0"
+                />
+                <input
+                  type="range"
+                  min={0}
+                  max={4}
+                  step={0.5}
+                  value={selectedElement.style.textStrokeWidth ?? 0}
+                  onChange={(e) => updateElStyle({ textStrokeWidth: Number(e.target.value) })}
+                  className="flex-1 accent-violet-400"
+                />
+                <span className="text-[10px] font-mono text-slate-300 w-7 text-right">
+                  {selectedElement.style.textStrokeWidth ?? 0}px
+                </span>
               </div>
             </div>
 
@@ -892,6 +1314,73 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   />
                 </label>
               </div>
+            </div>
+
+            {/* Input Validation Rules & Custom JavaScript Script */}
+            <div className="space-y-2.5 pt-3.5 border-t border-white/8">
+              <div className="text-xs font-semibold text-amber-200">Input Validation Rules</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    ['any', 'Any'],
+                    ['numbers', 'Numbers Only'],
+                    ['text', 'Text Only'],
+                    ['alphanumeric', 'Num + Text'],
+                    ['email-at', 'Must have @'],
+                    ['custom', 'Custom Symbol'],
+                  ] as Array<[InputValidationMode, string]>
+                ).map(([mode, lbl]) => {
+                  const active = (selectedElement.props.inputValidation?.mode || 'any') === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() =>
+                        updateElProps({
+                          inputValidation: {
+                            ...selectedElement.props.inputValidation,
+                            mode,
+                          },
+                        })
+                      }
+                      className={`py-1 px-1 rounded-lg text-[10px] font-semibold border ${
+                        active
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-100'
+                          : 'bg-[#11172A] border-[#1E2744] text-slate-300'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedElement.props.inputValidation?.mode === 'custom' && (
+                <input
+                  value={selectedElement.props.inputValidation.requiredChars || ''}
+                  onChange={(e) =>
+                    updateElProps({
+                      inputValidation: {
+                        ...selectedElement.props.inputValidation,
+                        mode: 'custom',
+                        requiredChars: e.target.value,
+                      },
+                    })
+                  }
+                  placeholder="Required characters e.g. @#$ or regex"
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[#11172A] border border-amber-400/35 text-xs text-white outline-none"
+                />
+              )}
+
+              <div className="text-xs font-semibold text-emerald-200 pt-1">
+                Interactive JS Script
+              </div>
+              <textarea
+                rows={3}
+                value={selectedElement.props.customScript || ''}
+                onChange={(e) => updateElProps({ customScript: e.target.value })}
+                placeholder="// Runs on click in Preview&#10;ctx.toast('Clicked ' + ctx.element.name);"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-[#080C17] border border-emerald-500/35 text-[11px] font-mono text-emerald-100 outline-none resize-y"
+              />
             </div>
           </>
         )}

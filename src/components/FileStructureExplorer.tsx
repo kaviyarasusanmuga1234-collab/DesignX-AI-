@@ -19,16 +19,19 @@ import {
   Search,
   Sparkles,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { DesignPage, DesignProject, ImportedCodebaseMeta } from '../types/design';
 import { generateStructuredDeveloperProject } from '../utils/codeGenerator';
+import { MovableContextPopup } from './MovableContextPopup';
 
 interface FileStructureExplorerProps {
   project: DesignProject;
   page: DesignPage;
   externalOpenFile?: { path: string; nonce: number } | null;
   onOpenFolderImport: () => void;
+  onDeleteImportedFolder?: () => void;
   onOpenTerminalAtPath?: (folderPath: string) => void;
   onRunFileInTerminal?: (filePath: string) => void;
   onViewFileOnCanvas?: (filePath: string) => void;
@@ -121,6 +124,7 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
   page,
   externalOpenFile,
   onOpenFolderImport,
+  onDeleteImportedFolder,
   onOpenTerminalAtPath,
   onRunFileInTerminal,
   onViewFileOnCanvas,
@@ -150,7 +154,9 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
         .map((ap) => ({ path: ap, content: `[Binary Image Asset: ${ap}]` }));
       return [...page.importedCode.files, ...assetNodes];
     }
-    return generateStructuredDeveloperProject(project, page).map((f) => ({
+    return generateStructuredDeveloperProject(project, page, {
+      bundleMediaAssets: true,
+    }).map((f) => ({
       path: f.path,
       content: f.content,
     }));
@@ -428,15 +434,27 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
               {page.importedCode?.projectName || project.name}
             </span>
           </div>
-          <span
-            className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
-              isImported
-                ? 'bg-emerald-500/20 text-emerald-300'
-                : 'bg-violet-500/20 text-violet-300'
-            }`}
-          >
-            {isImported ? page.importedCode?.kind : 'Studio'}
-          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <span
+              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
+                isImported
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-violet-500/20 text-violet-300'
+              }`}
+            >
+              {isImported ? page.importedCode?.kind : 'Studio'}
+            </span>
+            {isImported && onDeleteImportedFolder && (
+              <button
+                type="button"
+                onClick={onDeleteImportedFolder}
+                title="Delete imported project folder"
+                className="p-1 rounded hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Search Input */}
@@ -498,26 +516,43 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
             <span>Deep Analyze UI → Editable Frames</span>
           </button>
         )}
-        <button
-          type="button"
-          onClick={onOpenFolderImport}
-          className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-600/25 hover:from-cyan-500/30 hover:to-violet-600/35 border border-cyan-400/35 text-cyan-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <FolderOpen className="w-3.5 h-3.5 text-cyan-300" />
-          <span>{isImported ? 'Switch / Re-Import Folder' : 'Import React Project Folder'}</span>
-        </button>
+        <div className={isImported && onDeleteImportedFolder ? 'grid grid-cols-2 gap-1.5' : ''}>
+          <button
+            type="button"
+            onClick={onOpenFolderImport}
+            className="w-full py-2 px-2.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-violet-600/25 hover:from-cyan-500/30 hover:to-violet-600/35 border border-cyan-400/35 text-cyan-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <FolderPlus className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span className="truncate">{isImported ? 'New Folder' : 'Import Project Folder'}</span>
+          </button>
+          {isImported && onDeleteImportedFolder && (
+            <button
+              type="button"
+              onClick={onDeleteImportedFolder}
+              title="Delete current imported project folder"
+              className="w-full py-2 px-2.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+              <span className="truncate">Delete Folder</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Right-Click Context Menu on Files & Folders */}
       {treeContextMenu && (
-        <div
-          style={{
-            left: Math.min(treeContextMenu.x, window.innerWidth - 230),
-            top: Math.min(treeContextMenu.y, window.innerHeight - 200),
-          }}
-          onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-56 rounded-xl bg-[#0D1428]/98 border border-[#2A3864] shadow-[0_18px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl p-1 text-xs space-y-0.5"
+        <MovableContextPopup
+          initialX={treeContextMenu.x}
+          initialY={treeContextMenu.y}
+          storageKey="designx_tree_ctx_popup_pos_v1"
+          compactHeader
+          headerIcon={<Code2 className="w-3 h-3 text-cyan-400 shrink-0" />}
+          headerTitle={treeContextMenu.node.name}
+          onClose={() => setTreeContextMenu(null)}
+          headerClassName="bg-[#121B36]"
+          className="w-60 rounded-xl bg-[#0D1428]/98 border border-[#2A3864] shadow-[0_18px_50px_rgba(0,0,0,0.85)] backdrop-blur-xl text-xs overflow-hidden"
         >
+          <div className="p-1 space-y-0.5">
           {treeContextMenu.node.kind === 'file' && onViewFileOnCanvas && (
             <button
               type="button"
@@ -574,7 +609,37 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
               <span>Edit in Live Code Editor</span>
             </button>
           )}
-        </div>
+          {isImported && (
+            <>
+              <div className="my-1 border-t border-white/10" />
+              <button
+                type="button"
+                onClick={() => {
+                  setTreeContextMenu(null);
+                  onOpenFolderImport();
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg text-left text-cyan-200 hover:bg-cyan-500/15 flex items-center gap-2"
+              >
+                <FolderPlus className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Import New Project Folder</span>
+              </button>
+              {onDeleteImportedFolder && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTreeContextMenu(null);
+                    onDeleteImportedFolder();
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-left text-rose-300 hover:bg-rose-500/20 flex items-center gap-2 font-semibold"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Delete Imported Folder</span>
+                </button>
+              )}
+            </>
+          )}
+          </div>
+        </MovableContextPopup>
       )}
 
       {/* Slide-out VS Code Live Code Editor Drawer */}

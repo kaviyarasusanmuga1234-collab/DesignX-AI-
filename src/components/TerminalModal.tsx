@@ -166,9 +166,163 @@ function scanProjectErrors(
         });
       }
     }
+
+    // 5. Used React hooks without importing them from 'react'
+    if (/\.(tsx|jsx|ts|js)$/i.test(p) && /from\s+['"]react['"]/.test(src)) {
+      const hooks = ['useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useContext', 'useReducer'];
+      const importLineMatch = src.match(/import\s+(?:React\s*,?\s*)?(?:\{([^}]*)\})?\s*from\s+['"]react['"]/);
+      const importedSet = new Set(
+        (importLineMatch?.[1] || '')
+          .split(',')
+          .map((s) => s.trim().split(/\s+as\s+/)[0])
+          .filter(Boolean)
+      );
+      const missingHooks = hooks.filter((h) => {
+        const callRx = new RegExp(`\\b${h}\\s*\\(`);
+        const qualifiedRx = new RegExp(`React\\.${h}\\b`);
+        return callRx.test(src) && !qualifiedRx.test(src) && !importedSet.has(h);
+      });
+      if (missingHooks.length > 0) {
+        found.push({
+          id: `missing_hooks_${p}`,
+          filePath: f.path,
+          message: `Missing React hook import(s): ${missingHooks.join(', ')} called without importing from 'react'.`,
+          source: 'static',
+          code: 'missing-react-hook',
+        });
+      }
+    }
   }
 
   return found;
+}
+
+interface ErrorExplanationResult {
+  title: string;
+  rootCause: string;
+  likelyFile: string;
+  fixSteps: string[];
+}
+
+function analyzeRuntimeOrBuildError(
+  errorText: string,
+  files: Array<{ path: string; content: string }>
+): ErrorExplanationResult {
+  const raw = String(errorText || '').trim();
+  const fileMatch = raw.match(/([A-Za-z0-9_./\\-]+\.(?:tsx|jsx|ts|js|mjs|json|css|html))(?::\d+(?::\d+)?)?/);
+  let likelyFile = fileMatch ? fileMatch[1].replace(/\\/g, '/') : '';
+  if (!likelyFile) {
+    const firstMatch = files.find((f) => {
+      const base = normalizePath(f.path).split('/').pop() || '';
+      return base && raw.includes(base);
+    });
+    likelyFile = firstMatch?.path || files[0]?.path || 'src/App.tsx';
+  }
+
+  if (/ERR_REQUIRE_ESM|require\(\) of ES Module/i.test(raw)) {
+    return {
+      title: 'CommonJS / ESM Module Mismatch (ERR_REQUIRE_ESM)',
+      rootCause:
+        'A CommonJS library tried to require() a package that only ships pure ES Modules (ESM), causing Node/serverless startup to crash.',
+      likelyFile,
+      fixSteps: [
+        'Replace synchronous require(...) calls with dynamic await import(...) inside async functions or switch the file to ESM import syntax.',
+        'If using jose / jwks-rsa or similar ESM packages in Vercel serverless functions, replace require("jose") with dynamic import("jose") or use built-in crypto WebCrypto APIs.',
+      ],
+    };
+  }
+
+  const refMatch = raw.match(/ReferenceError:\s*([A-Za-z0-9_$]+)\s+is not defined/i) || raw.match(/Cannot find name\s+'([A-Za-z0-9_$]+)'/i);
+  if (refMatch) {
+    const symbol = refMatch[1];
+    const isHook = /^use[A-Z]/.test(symbol);
+    return {
+      title: `Undefined Identifier: "${symbol}"`,
+      rootCause: isHook
+        ? `React Hook "${symbol}" is called without importing it from "react".`
+        : `"${symbol}" is referenced in code without being declared or imported in scope.`,
+      likelyFile,
+      fixSteps: [
+        isHook
+          ? `Add "${symbol}" to your top-level import: import { ${symbol} } from 'react';`
+          : `Import or declare "${symbol}" in ${likelyFile} before using it.`,
+        'Click "Fix & Clear" to automatically inject missing React imports or run the AI patcher.',
+      ],
+    };
+  }
+
+  if (/TypeError:\s*Cannot read propert(?:y|ies) of (undefined|null)/i.test(raw)) {
+    return {
+      title: 'Null / Undefined Property Access (TypeError)',
+      rootCause:
+        'Your code attempted to access a field or method on a variable that was null or undefined (often async data before loading finishes or missing array bounds check).',
+      likelyFile,
+      fixSteps: [
+        'Use optional chaining (?.) and fallback defaults (?? []), e.g. items?.map(...) or user?.name ?? "Guest".',
+        'Verify props passed into the component before destructuring.',
+      ],
+    };
+  }
+
+  if (/Invalid hook call|Rendered fewer hooks|Rendered more hooks/i.test(raw)) {
+    return {
+      title: 'React Rules of Hooks Violation',
+      rootCause:
+        'A React hook (useState/useEffect) was called conditionally inside an if/loop, after an early return, or outside a React component.',
+      likelyFile,
+      fixSteps: [
+        'Move all hook calls to the very top level of your functional React component before any conditional return statements.',
+      ],
+    };
+  }
+
+  if (/SyntaxError|Unexpected token|Unterminated JSX|Expected corresponding JSX closing tag/i.test(raw)) {
+    return {
+      title: 'JSX / JavaScript Syntax Error',
+      rootCause:
+        'The bundler/transpiler encountered malformed syntax — usually a missing closing bracket ), }, unclosed JSX tag, or stray comma.',
+      likelyFile,
+      fixSteps: [
+        `Inspect ${likelyFile} around the reported line for unclosed JSX tags (<Tag> without </Tag>) or mismatched braces.`,
+        'Click "Fix & Clear" to automatically repair syntax and hot-reload.',
+      ],
+    };
+  }
+
+  if (/Failed to resolve import|Cannot find module|TS2307/i.test(raw)) {
+    return {
+      title: 'Unresolved Module or Relative Import Path',
+      rootCause:
+        'An import points to a file or npm package that does not exist at the specified path in the workspace.',
+      likelyFile,
+      fixSteps: [
+        'Verify relative path spelling and case sensitivity (./ vs ../).',
+        'If it is an unused or broken local file import, click "Fix & Clear" to clean or scaffold it.',
+      ],
+    };
+  }
+
+  if (/TS\d{4}|Property '([^']+)' does not exist on type/i.test(raw)) {
+    return {
+      title: 'TypeScript Type Mismatch',
+      rootCause:
+        'A property or argument type does not match the declared TypeScript interface or component props.',
+      likelyFile,
+      fixSteps: [
+        `Check the interface/props definition in ${likelyFile} and add missing optional fields or align the type.`,
+      ],
+    };
+  }
+
+  return {
+    title: 'Runtime / Build Diagnostic Analysis',
+    rootCause: raw.slice(0, 220),
+    likelyFile,
+    fixSteps: [
+      `Review ${likelyFile} for missing imports, undefined state, or invalid async payloads.`,
+      'Click "Fix & Clear" or run "fix" to automatically patch this error with Jarvis AI.',
+    ],
+  };
 }
 
 export const TerminalModal: React.FC<TerminalModalProps> = ({
@@ -196,6 +350,8 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
   const [runningAi, setRunningAi] = useState(false);
   const [runtimeErrors, setRuntimeErrors] = useState<DetectedCodeError[]>([]);
   const [fixingErrors, setFixingErrors] = useState(false);
+  const [pasteErrorOpen, setPasteErrorOpen] = useState(false);
+  const [pastedErrorInput, setPastedErrorInput] = useState('');
 
   const singleFileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -648,6 +804,32 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
           src = updated;
         }
 
+        // Auto-inject missing React hook imports if called without import
+        if (/\.(tsx|jsx|ts|js)$/i.test(file.path) && /from\s+['"]react['"]/.test(src)) {
+          const hooks = ['useState', 'useEffect', 'useMemo', 'useRef', 'useCallback', 'useContext', 'useReducer'];
+          const importLineMatch = src.match(/(import\s+(?:React\s*,?\s*)?)(?:\{([^}]*)\})?(\s*from\s+['"]react['"]\s*;?)/);
+          if (importLineMatch) {
+            const existingHooks = (importLineMatch[2] || '')
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean);
+            const existingNames = new Set(existingHooks.map((s) => s.split(/\s+as\s+/)[0]));
+            const missingHooks = hooks.filter(
+              (h) => new RegExp(`\\b${h}\\s*\\(`).test(src) && !new RegExp(`React\\.${h}\\b`).test(src) && !existingNames.has(h)
+            );
+            if (missingHooks.length > 0) {
+              const mergedHooks = Array.from(new Set([...existingHooks, ...missingHooks])).join(', ');
+              const hasReactDefault = /\bReact\b/.test(importLineMatch[1]);
+              const replacementImport = hasReactDefault
+                ? `import React, { ${mergedHooks} } from 'react';`
+                : `import { ${mergedHooks} } from 'react';`;
+              src = src.replace(importLineMatch[0], replacementImport);
+              changed = true;
+              repairedNotes.push(`Injected missing React import(s) [${missingHooks.join(', ')}] in ${file.path}`);
+            }
+          }
+        }
+
         // Ensure entry component has export default
         const activeEntry = page.importedCode?.entryFile || selectedRunFile;
         if (
@@ -756,6 +938,7 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
           '  .\\<file>             Run file directly (PowerShell syntax)\n' +
           '  npm run dev          Start React dev server & output clickable Live Editor link\n' +
           '  errors / debug       Scan runtime & static errors across workspace\n' +
+          '  explain <err>        Deep-analyze any pasted Runtime/Build/TS/ESM error & suggest fix\n' +
           '  fix / clear-errors   Auto-fix & clear all runtime/code errors + hot-reload\n' +
           '  edit <file>          Open specific file in VS Code Live Editor\n' +
           '  ls / dir / gci       List folders & files in current directory\n' +
@@ -765,6 +948,34 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
           '  tree                 Show full workspace file structure\n' +
           '  cls / clear          Clear terminal output\n' +
           '  ai <prompt>          Run Jarvis AI design/code command',
+      });
+      return;
+    }
+
+    if (
+      lower.startsWith('explain ') ||
+      /^(ReferenceError|TypeError|SyntaxError|RangeError|URIError|Uncaught|Error:|ERR_REQUIRE_ESM|TS\d{4}:)/i.test(cmd)
+    ) {
+      const errBody = cmd.replace(/^explain\s+/i, '').trim();
+      const analysis = analyzeRuntimeOrBuildError(errBody, workspaceFiles);
+      setRuntimeErrors((prev) => [
+        ...prev.slice(-20),
+        {
+          id: `pasted_${Date.now()}`,
+          filePath: analysis.likelyFile,
+          message: errBody.slice(0, 260),
+          source: 'runtime',
+        },
+      ]);
+      pushLogs({
+        type: 'ai',
+        text:
+          `🔍 Deep Error Analysis: ${analysis.title}\n` +
+          `  • Likely File: ${analysis.likelyFile}\n` +
+          `  • Root Cause: ${analysis.rootCause}\n` +
+          `  • Recommended Fixes:\n` +
+          analysis.fixSteps.map((s, idx) => `     ${idx + 1}. ${s}`).join('\n') +
+          `\n  ➜ Added to error queue — type "fix" or click "Fix & Clear" to repair automatically.`,
       });
       return;
     }
@@ -1198,6 +1409,20 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
 
           <button
             type="button"
+            onClick={() => setPasteErrorOpen((v) => !v)}
+            title="Paste any Runtime, Vite, or TypeScript error to explain root cause & auto-fix"
+            className={`px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 transition-colors ${
+              pasteErrorOpen
+                ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                : 'bg-white/8 hover:bg-white/15 border-white/10 text-amber-200'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 text-amber-300" />
+            <span>Explain Error</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setExpanded((v) => !v)}
             title={expanded ? 'Compact height' : 'Expand terminal'}
             className="p-1 rounded text-slate-400 hover:text-white hover:bg-white/10"
@@ -1221,6 +1446,63 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
           </button>
         </div>
       </div>
+
+      {pasteErrorOpen && (
+        <div className="px-4 py-2 bg-[#0C142B] border-b border-amber-500/30 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <textarea
+            rows={2}
+            value={pastedErrorInput}
+            onChange={(e) => setPastedErrorInput(e.target.value)}
+            placeholder="Paste any Runtime, Build, Vite, TypeScript, or Vercel stack trace here to get root-cause explanation & auto-fix..."
+            className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#050A17] border border-white/10 text-[11px] font-mono text-amber-100 placeholder:text-slate-500 outline-none focus:border-amber-400/60 resize-none"
+          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={!pastedErrorInput.trim()}
+              onClick={() => {
+                if (!pastedErrorInput.trim()) return;
+                handleExecute(`explain ${pastedErrorInput.trim()}`);
+                setPastedErrorInput('');
+              }}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-100 text-[11px] font-semibold disabled:opacity-40"
+            >
+              Explain Cause
+            </button>
+            <button
+              type="button"
+              disabled={!pastedErrorInput.trim() || fixingErrors}
+              onClick={async () => {
+                const rawErr = pastedErrorInput.trim();
+                if (!rawErr) return;
+                const analysis = analyzeRuntimeOrBuildError(rawErr, workspaceFiles);
+                setRuntimeErrors((prev) => [
+                  ...prev.slice(-20),
+                  {
+                    id: `pasted_${Date.now()}`,
+                    filePath: analysis.likelyFile,
+                    message: rawErr.slice(0, 320),
+                    stack: rawErr,
+                    source: 'runtime',
+                  },
+                ]);
+                pushLogs({
+                  type: 'ai',
+                  text: `🔍 ${analysis.title} (${analysis.likelyFile})\n  • ${analysis.rootCause}\n  • Applying automated repair now...`,
+                });
+                setPastedErrorInput('');
+                setPasteErrorOpen(false);
+                setTimeout(() => {
+                  handleFixAndClearErrors();
+                }, 40);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-cyan-500 text-slate-950 text-[11px] font-bold disabled:opacity-40"
+            >
+              Explain &amp; Auto-Fix
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Terminal Output Stream with Clickable React Dev Server Links */}
       <div

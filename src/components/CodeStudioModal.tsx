@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Archive,
   Bug,
   Check,
   ChevronDown,
@@ -11,8 +12,11 @@ import {
   FileCode2,
   FileJson,
   FileText,
+  Film,
   Folder,
   FolderOpen,
+  Image as ImageIcon,
+  Layers,
   Loader2,
   ShieldCheck,
   Sparkles,
@@ -22,8 +26,14 @@ import {
 import { DesignPage, DesignProject } from '../types/design';
 import { fixCodeWithAI } from '../utils/aiClient';
 import {
-  downloadReactProjectZip,
+  collectProjectMediaManifest,
+  detectUsedComponents,
+  downloadProjectZip,
+  EXPORT_LANGUAGE_OPTIONS,
+  ExportLanguage,
+  generateStandaloneHTML,
   generateStructuredDeveloperProject,
+  getExportLanguageOption,
   VirtualProjectFile,
 } from '../utils/codeGenerator';
 
@@ -93,52 +103,77 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
   bugCount = 0,
   securityScore = 100,
 }) => {
+  const [selectedLanguage, setSelectedLanguage] = useState<ExportLanguage>('react-ts');
+  const langOption = useMemo(
+    () => getExportLanguageOption(selectedLanguage),
+    [selectedLanguage]
+  );
+
   const generatedFiles = useMemo<VirtualProjectFile[]>(
-    () => generateStructuredDeveloperProject(project, page),
-    [page, project]
+    () =>
+      generateStructuredDeveloperProject(project, page, {
+        language: selectedLanguage,
+        bundleMediaAssets: true,
+      }),
+    [page, project, selectedLanguage]
+  );
+
+  const usedComponents = useMemo(() => detectUsedComponents(page), [page]);
+  const mediaManifest = useMemo(
+    () => collectProjectMediaManifest(project, page, selectedLanguage),
+    [project, page, selectedLanguage]
   );
 
   const fileTree = useMemo(() => buildFileTree(generatedFiles), [generatedFiles]);
 
-  const [selectedPath, setSelectedPath] = useState('src/App.tsx');
-  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({
-    src: true,
-    'src/pages': true,
-    'src/components': true,
-    'src/components/ui': true,
-    'src/components/layout': true,
-    'src/types': true,
-    'src/store': true,
-    'src/hooks': true,
-    'src/services': true,
-    'src/security': true,
-    'src/styles': true,
-    'src/data': true,
-    public: true,
-  });
+  const [selectedPath, setSelectedPath] = useState(langOption.defaultEntryPath);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [editedMap, setEditedMap] = useState<Record<string, string>>({});
   const [showLivePreview, setShowLivePreview] = useState(true);
   const [copied, setCopied] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [fixSummary, setFixSummary] = useState<string[]>([]);
   const [fixError, setFixError] = useState('');
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [zipStatus, setZipStatus] = useState('');
 
   useEffect(() => {
     setEditedMap({});
     setFixSummary([]);
     setFixError('');
-    setSelectedPath('src/App.tsx');
-  }, [isOpen, page.id]);
+    setZipStatus('');
+    setSelectedPath(langOption.defaultEntryPath);
+
+    // Auto-expand top folders when switching language
+    const nextExpanded: Record<string, boolean> = {};
+    generatedFiles.forEach((f) => {
+      const parts = f.path.split('/');
+      let acc = '';
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        acc = acc ? `${acc}/${parts[i]}` : parts[i];
+        nextExpanded[acc] = true;
+      }
+    });
+    setExpandedFolders(nextExpanded);
+  }, [isOpen, page.id, selectedLanguage, langOption.defaultEntryPath, generatedFiles]);
+
+  // Live preview HTML keeps original data/blob/http URLs so imported images & videos render live
+  const previewHtmlCode = useMemo(() => {
+    if (selectedLanguage === 'html' && editedMap['index.html']) {
+      let raw = editedMap['index.html'];
+      for (const entry of mediaManifest.entries) {
+        raw = raw.split(entry.publicRef).join(entry.sourceUrl);
+      }
+      return raw;
+    }
+    return generateStandaloneHTML(page, project.name);
+  }, [selectedLanguage, editedMap, mediaManifest.entries, page, project.name]);
 
   if (!isOpen) return null;
 
   const activeFile =
     generatedFiles.find((f) => f.path === selectedPath) || generatedFiles[0];
   const currentCode = editedMap[activeFile.path] ?? activeFile.content;
-  const htmlCode =
-    editedMap['index.html'] ??
-    generatedFiles.find((f) => f.path === 'index.html')?.content ??
-    '';
 
   const toggleFolder = (folderPath: string) => {
     setExpandedFolders((prev) => ({ ...prev, [folderPath]: !prev[folderPath] }));
@@ -150,31 +185,24 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
     setTimeout(() => setCopied(false), 1800);
   };
 
-  const handleDownloadHtml = () => {
-    const blob = new Blob([htmlCode], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleDownloadReactTsx = () => {
-    const reactCode =
-      editedMap['src/App.tsx'] ??
-      generatedFiles.find((f) => f.path === 'src/App.tsx')?.content ??
-      currentCode;
-    const blob = new Blob([reactCode], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${project.name.replace(/[^a-zA-Z0-9]+/g, '') || 'JarvisStudioApp'}.tsx`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleDownloadZip = async () => {
+    if (downloadingZip) return;
+    setDownloadingZip(true);
+    setZipStatus('');
+    try {
+      const result = await downloadProjectZip(project, page, selectedLanguage, editedMap);
+      setZipStatus(
+        `Downloaded ${result.filename} (${result.fileCount} files · ${result.mediaCount} media bundled · No .env)`
+      );
+    } catch (err) {
+      setFixError(err instanceof Error ? err.message : 'Failed to build ZIP archive');
+    } finally {
+      setDownloadingZip(false);
+    }
   };
 
   const handleAIFix = async () => {
+    if (activeFile.category === 'assets') return;
     setFixing(true);
     setFixError('');
     setFixSummary([]);
@@ -192,13 +220,20 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
   };
 
   const renderFileIcon = (file: VirtualProjectFile) => {
+    if (file.category === 'assets') {
+      return file.language === 'video' ? (
+        <Film className="w-3.5 h-3.5 shrink-0 text-fuchsia-400" />
+      ) : (
+        <ImageIcon className="w-3.5 h-3.5 shrink-0 text-pink-400" />
+      );
+    }
     if (file.category === 'security') {
       return <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-400" />;
     }
     if (file.language === 'json') {
       return <FileJson className="w-3.5 h-3.5 shrink-0 text-amber-400" />;
     }
-    if (file.language === 'markdown' || file.language === 'env') {
+    if (file.language === 'markdown') {
       return <FileText className="w-3.5 h-3.5 shrink-0 text-slate-400" />;
     }
     return <FileCode2 className="w-3.5 h-3.5 shrink-0 text-cyan-400" />;
@@ -258,21 +293,27 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
       );
     });
 
+  const activeMediaCount = mediaManifest.entries.length;
+  const activeVideoCount = mediaManifest.entries.filter((m) => m.kind === 'video').length;
+  const activeImageCount = mediaManifest.entries.filter(
+    (m) => m.kind === 'image' || m.kind === 'svg'
+  ).length;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-[1420px] h-[91vh] rounded-2xl bg-[#0A0E1B] border border-[#232E52] shadow-2xl flex flex-col overflow-hidden">
+      <div className="w-full max-w-[1440px] h-[92vh] rounded-2xl bg-[#0A0E1B] border border-[#232E52] shadow-2xl flex flex-col overflow-hidden">
         {/* Header Bar */}
-        <div className="px-5 py-3.5 border-b border-[#1C243D] bg-[#080B15] flex items-center justify-between gap-3 flex-wrap">
+        <div className="px-5 py-3 border-b border-[#1C243D] bg-[#080B15] flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-gradient-to-tr from-violet-600 to-cyan-500 flex items-center justify-center text-white shrink-0">
               <Code2 className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <h2 className="text-sm font-bold text-white truncate">
-                Developer Code Output — {project.name} ({page.name})
+                Structured Code &amp; ZIP Export — {project.name} ({page.name})
               </h2>
               <p className="text-[11px] text-slate-400 truncate">
-                Structured Folder Architecture · Typed Data Models · Store · Services · Security Middleware
+                Choose output language first · Used-only components · No .env files · All imported images &amp; videos bundled
               </p>
             </div>
           </div>
@@ -289,7 +330,7 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                 }`}
               >
                 <Bug className="w-3.5 h-3.5" />
-                <span>Bug Finder ({bugCount === 0 ? 'Clean' : bugCount})</span>
+                <span>Bugs ({bugCount === 0 ? '0' : bugCount})</span>
               </button>
             )}
 
@@ -319,7 +360,7 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
 
             <button
               type="button"
-              disabled={fixing}
+              disabled={fixing || activeFile.category === 'assets'}
               onClick={handleAIFix}
               className="px-2.5 py-1.5 rounded-lg bg-violet-600/25 hover:bg-violet-600/40 border border-violet-500/40 text-violet-200 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
             >
@@ -338,29 +379,18 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
 
             <button
               type="button"
-              onClick={handleDownloadHtml}
-              className="px-2.5 py-1.5 rounded-lg bg-[#11172A] hover:bg-[#192340] border border-[#1E2744] text-xs font-medium text-amber-200 flex items-center gap-1.5"
+              disabled={downloadingZip}
+              onClick={handleDownloadZip}
+              className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_0_20px_rgba(34,211,238,0.3)] disabled:opacity-60 cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>HTML</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadReactTsx}
-              className="px-2.5 py-1.5 rounded-lg bg-[#11172A] hover:bg-[#192340] border border-cyan-500/35 text-xs font-medium text-cyan-200 flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>.tsx</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => downloadReactProjectZip(project, page, editedMap)}
-              className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Full Project ZIP</span>
+              {downloadingZip ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {downloadingZip ? 'Packing ZIP...' : `Download ${langOption.shortLabel} ZIP`}
+              </span>
             </button>
 
             <button
@@ -373,8 +403,56 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
           </div>
         </div>
 
-        {/* AI Fix Banner */}
-        {(fixSummary.length > 0 || fixError) && (
+        {/* Step 1: Choose Output Language Before Downloading ZIP */}
+        <div className="px-5 py-2.5 bg-[#0D1326] border-b border-[#1C243D] flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 mr-1">
+              <Archive className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Output Language:</span>
+            </span>
+            {EXPORT_LANGUAGE_OPTIONS.map((opt) => {
+              const active = opt.id === selectedLanguage;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSelectedLanguage(opt.id)}
+                  title={opt.subtitle}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-gradient-to-r from-violet-600/35 to-cyan-500/30 border-cyan-400/70 text-white shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+                      : 'bg-[#11172A] border-[#1E2744] text-slate-300 hover:text-white hover:border-slate-500'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 text-[11px] flex-wrap">
+            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-emerald-300 font-semibold">
+              No .env files
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/30 text-violet-200 font-semibold flex items-center gap-1">
+              <Layers className="w-3 h-3" />
+              <span>
+                {usedComponents.usedComponentLabels.length} Used Components
+              </span>
+            </span>
+            <span className="px-2 py-0.5 rounded-md bg-cyan-500/15 border border-cyan-400/30 text-cyan-200 font-semibold flex items-center gap-1">
+              <ImageIcon className="w-3 h-3" />
+              <span>
+                {activeMediaCount > 0
+                  ? `${activeImageCount} Image${activeImageCount === 1 ? '' : 's'} · ${activeVideoCount} Video${activeVideoCount === 1 ? '' : 's'} in ${langOption.assetPrefix}/`
+                  : '0 External Media'}
+              </span>
+            </span>
+          </div>
+        </div>
+
+        {/* Status / AI Fix Banner */}
+        {(fixSummary.length > 0 || fixError || zipStatus) && (
           <div
             className={`px-5 py-2 text-xs border-b flex items-center gap-2 ${
               fixError
@@ -383,13 +461,15 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>{fixError || `AI Code Fixer applied: ${fixSummary.join(' · ')}`}</span>
+            <span>
+              {fixError || zipStatus || `AI Code Fixer applied: ${fixSummary.join(' · ')}`}
+            </span>
           </div>
         )}
 
-        {/* Workspace Split: Structured Folder Explorer | Code Editor | Live HTML Preview */}
+        {/* Workspace Split: Structured Folder Explorer | Code / Media Viewer | Live Preview */}
         <div className="flex-1 flex min-h-0">
-          {/* Structured Developer Folder Explorer */}
+          {/* Structured Folder Explorer */}
           <div className="w-64 border-r border-[#1C243D] bg-[#080B14] flex flex-col shrink-0">
             <div className="px-3 py-2.5 border-b border-[#161E34] flex items-center justify-between">
               <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-200 truncate">
@@ -403,28 +483,28 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
               </span>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-2 space-y-0.5">
-              {renderTree(fileTree)}
-            </div>
+            <div className="flex-1 overflow-y-auto p-2 space-y-0.5">{renderTree(fileTree)}</div>
 
             <div className="p-2.5 border-t border-[#161E34] bg-[#0B1020] text-[10px] text-slate-400 space-y-1">
-              <div className="font-semibold text-slate-300">Architecture Layers</div>
+              <div className="font-semibold text-slate-300">Included Used Modules</div>
               <div className="flex flex-wrap gap-1">
-                {['pages/', 'components/', 'types/', 'store/', 'hooks/', 'services/', 'security/'].map(
-                  (dir) => (
+                {usedComponents.usedComponentLabels.length > 0 ? (
+                  usedComponents.usedComponentLabels.map((lbl) => (
                     <span
-                      key={dir}
+                      key={lbl}
                       className="px-1.5 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[9px] text-cyan-300"
                     >
-                      {dir}
+                      {lbl}
                     </span>
-                  )
+                  ))
+                ) : (
+                  <span className="text-[10px] text-slate-500">Clean frame layout</span>
                 )}
               </div>
             </div>
           </div>
 
-          {/* Code Editor */}
+          {/* Code Editor or Bundled Media Asset Preview */}
           <div className="flex-1 flex flex-col min-w-0 bg-[#060911]">
             <div className="px-4 py-2 border-b border-[#182037] flex items-center justify-between text-[11px] font-mono text-slate-400">
               <div className="flex items-center gap-2 min-w-0">
@@ -434,29 +514,59 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                 </span>
               </div>
               <span className="shrink-0">
-                {currentCode.split('\n').length} lines · {activeFile.language.toUpperCase()}
+                {activeFile.category === 'assets'
+                  ? activeFile.language.toUpperCase()
+                  : `${currentCode.split('\n').length} lines · ${activeFile.language.toUpperCase()}`}
               </span>
             </div>
-            <textarea
-              value={currentCode}
-              onChange={(e) =>
-                setEditedMap((prev) => ({ ...prev, [activeFile.path]: e.target.value }))
-              }
-              spellCheck={false}
-              className="flex-1 w-full p-4 bg-transparent text-xs font-mono leading-relaxed text-indigo-100 outline-none resize-none"
-            />
+
+            {activeFile.category === 'assets' && activeFile.sourceUrl ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 gap-4 overflow-auto">
+                {activeFile.language === 'video' ? (
+                  <video
+                    src={activeFile.sourceUrl}
+                    controls
+                    autoPlay
+                    muted
+                    loop
+                    playsInline
+                    className="max-w-full max-h-[60vh] rounded-xl border border-white/15 shadow-2xl"
+                  />
+                ) : activeFile.language === 'audio' ? (
+                  <audio src={activeFile.sourceUrl} controls className="w-full max-w-md" />
+                ) : (
+                  <img
+                    src={activeFile.sourceUrl}
+                    alt={activeFile.path}
+                    className="max-w-full max-h-[60vh] object-contain rounded-xl border border-white/15 shadow-2xl"
+                  />
+                )}
+                <div className="text-xs font-mono text-slate-300 text-center">
+                  Bundled at <span className="text-cyan-300">{activeFile.path}</span> inside your downloaded ZIP
+                </div>
+              </div>
+            ) : (
+              <textarea
+                value={currentCode}
+                onChange={(e) =>
+                  setEditedMap((prev) => ({ ...prev, [activeFile.path]: e.target.value }))
+                }
+                spellCheck={false}
+                className="flex-1 w-full p-4 bg-transparent text-xs font-mono leading-relaxed text-indigo-100 outline-none resize-none"
+              />
+            )}
           </div>
 
-          {/* Live HTML Sandbox Preview */}
+          {/* Live HTML Sandbox Preview (with resolved media URLs so images & videos play) */}
           {showLivePreview && (
             <div className="w-[420px] border-l border-[#1C243D] bg-[#0B101E] flex flex-col shrink-0">
               <div className="px-3.5 py-2 border-b border-[#182037] flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-200">Live Compiled HTML Preview</span>
-                <span className="text-[11px] text-slate-400">Interactive buttons active</span>
+                <span className="font-semibold text-slate-200">Live Output Preview</span>
+                <span className="text-[11px] text-slate-400">Media &amp; buttons active</span>
               </div>
               <iframe
-                title="Jarvis Code Studio Live Preview"
-                srcDoc={htmlCode}
+                title="DesignX Live Export Preview"
+                srcDoc={previewHtmlCode}
                 sandbox="allow-scripts"
                 className="flex-1 w-full bg-[#070A12] border-0"
               />

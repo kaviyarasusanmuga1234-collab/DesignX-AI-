@@ -41,6 +41,10 @@ interface CanvasElementRendererProps {
   isPreview?: boolean;
   isEditingText?: boolean;
   animationTick?: number;
+  inputValue?: string;
+  onInputValueChange?: (elementId: string, nextVal: string) => void;
+  validationError?: string | null;
+  onPreviewClick?: (element: DesignElement, event: React.MouseEvent) => void;
   onTextChange?: (nextText: string) => void;
   onFinishEdit?: () => void;
   onTriggerInteraction?: (trigger: 'onClick' | 'onHover') => void;
@@ -51,6 +55,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   isPreview = false,
   isEditingText = false,
   animationTick = 0,
+  inputValue,
+  onInputValueChange,
+  validationError,
+  onPreviewClick,
   onTextChange,
   onFinishEdit,
   onTriggerInteraction,
@@ -60,6 +68,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   const [localTab, setLocalTab] = useState(element.props.activeTab ?? 0);
   const [showPass, setShowPass] = useState(false);
   const [localPassValue, setLocalPassValue] = useState('');
+  const [localTextValue, setLocalTextValue] = useState('');
   const [hashedReady, setHashedReady] = useState(false);
 
   const s = element.style;
@@ -122,6 +131,22 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         ? `${s.textShadowX ?? 0}px ${s.textShadowY ?? 2}px ${s.textShadowBlur ?? 8}px ${s.textShadowColor}`
         : undefined;
 
+  const glowIntensity = s.textGlowIntensity ?? 0;
+  const glowColor = s.textGlowColor || '#22D3EE';
+  const glowShadow =
+    glowIntensity > 0
+      ? `0 0 ${Math.max(2, Math.round(glowIntensity * 0.35))}px ${glowColor}, 0 0 ${glowIntensity}px ${glowColor}, 0 0 ${Math.round(glowIntensity * 1.9)}px ${glowColor}`
+      : undefined;
+
+  const combinedTextShadow =
+    [glowShadow, computedTextShadow].filter(Boolean).join(', ') || undefined;
+
+  const textFillMode = s.textFillMode || 'solid';
+  const isClippedTextFill =
+    textFillMode === 'gradient' ||
+    (textFillMode === 'image' && Boolean(p.textImageSrc)) ||
+    (textFillMode === 'video' && Boolean(p.textVideoSrc));
+
   const customAnimStyle: React.CSSProperties = hasCustomAnim
     ? {
         animationName: element.animation.customAnimationName,
@@ -133,11 +158,18 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       }
     : {};
 
+  const effectiveBorder =
+    isPreview && validationError
+      ? '1.5px solid #FB7185'
+      : s.borderWidth > 0
+        ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}`
+        : 'none';
+
   const baseStyle: React.CSSProperties = {
     width: '100%',
     height: '100%',
     background,
-    border: s.borderWidth > 0 ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}` : 'none',
+    border: effectiveBorder,
     borderRadius,
     boxShadow: shadows.length ? shadows.join(', ') : undefined,
     filter: s.blur > 0 ? `blur(${s.blur}px)` : undefined,
@@ -153,7 +185,12 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     letterSpacing: `${s.letterSpacing}px`,
     color: s.color,
     textDecoration: s.textDecoration,
-    textShadow: computedTextShadow,
+    textTransform: s.textTransform || 'none',
+    textShadow: isClippedTextFill ? undefined : combinedTextShadow,
+    WebkitTextStroke:
+      (s.textStrokeWidth ?? 0) > 0
+        ? `${s.textStrokeWidth}px ${s.textStrokeColor || '#0F172A'}`
+        : undefined,
     overflow: 'hidden',
     ['--dx-dur' as string]: `${element.animation.duration}s`,
     ['--dx-delay' as string]: `${element.animation.delay}s`,
@@ -161,6 +198,118 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     ['--dx-iter' as string]: element.animation.iterationCount,
     ['--dx-fx-color' as string]: element.animation.fxColor || '#8B5CF6',
     ...customAnimStyle,
+  };
+
+  const renderRichTextLabel = (rawText: string, spanClassName = '') => {
+    const displayText =
+      s.textTransform === 'uppercase'
+        ? rawText.toUpperCase()
+        : s.textTransform === 'lowercase'
+          ? rawText.toLowerCase()
+          : s.textTransform === 'capitalize'
+            ? rawText.replace(/\b\w/g, (c) => c.toUpperCase())
+            : rawText;
+
+    // 1. Video playing inside the text letters via SVG alpha mask
+    if (textFillMode === 'video' && p.textVideoSrc) {
+      const boxW = Math.max(80, Math.round(element.width - s.padding * 2));
+      const boxH = Math.max(28, Math.round(element.height - s.padding * 2));
+      const lines = displayText.split(/\r?\n/).filter((l, i, arr) => l.length > 0 || arr.length === 1);
+      const anchor = s.textAlign === 'center' ? 'middle' : s.textAlign === 'right' ? 'end' : 'start';
+      const anchorX = s.textAlign === 'center' ? '50%' : s.textAlign === 'right' ? '96%' : '4%';
+      const lineStep = Math.round(s.fontSize * (s.lineHeight || 1.25));
+      const startY = Math.round(boxH / 2 - ((lines.length - 1) * lineStep) / 2);
+      const safeEscape = (str: string) =>
+        str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      const tspans = lines
+        .map(
+          (line, idx) =>
+            `<tspan x="${anchorX}" y="${startY + idx * lineStep}">${safeEscape(line || ' ')}</tspan>`
+        )
+        .join('');
+      const maskSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${boxW}" height="${boxH}" viewBox="0 0 ${boxW} ${boxH}"><text font-family="${safeEscape(s.fontFamily)}, sans-serif" font-size="${s.fontSize}" font-weight="${s.fontWeight}" letter-spacing="${s.letterSpacing}" text-anchor="${anchor}" dominant-baseline="central" fill="white">${tspans}</text></svg>`;
+      const maskUrl = `url("data:image/svg+xml;utf8,${encodeURIComponent(maskSvg)}")`;
+
+      return (
+        <span className={`relative inline-flex items-center justify-center w-full h-full ${spanClassName}`}>
+          {combinedTextShadow && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none select-none w-full"
+              style={{
+                color: 'transparent',
+                textShadow: combinedTextShadow,
+                textAlign: s.textAlign,
+              }}
+            >
+              {displayText}
+            </span>
+          )}
+          <span
+            className="absolute inset-0 overflow-hidden pointer-events-none"
+            style={{
+              WebkitMaskImage: maskUrl,
+              maskImage: maskUrl,
+              WebkitMaskSize: '100% 100%',
+              maskSize: '100% 100%',
+              WebkitMaskRepeat: 'no-repeat',
+              maskRepeat: 'no-repeat',
+            }}
+          >
+            <video
+              src={p.textVideoSrc}
+              autoPlay
+              muted
+              loop
+              playsInline
+              className="w-full h-full object-cover"
+            />
+          </span>
+        </span>
+      );
+    }
+
+    // 2. Image or Gradient clipped inside the text letters
+    if ((textFillMode === 'image' && p.textImageSrc) || textFillMode === 'gradient') {
+      const bgFill =
+        textFillMode === 'image' && p.textImageSrc
+          ? `url("${p.textImageSrc}")`
+          : s.textGradient || 'linear-gradient(90deg, #22D3EE 0%, #8B5CF6 50%, #EC4899 100%)';
+
+      return (
+        <span className={`relative inline-block ${spanClassName}`}>
+          {combinedTextShadow && (
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 pointer-events-none select-none"
+              style={{
+                color: 'transparent',
+                textShadow: combinedTextShadow,
+              }}
+            >
+              {displayText}
+            </span>
+          )}
+          <span
+            className="relative"
+            style={{
+              backgroundImage: bgFill,
+              backgroundSize: 'cover',
+              backgroundPosition: 'center',
+              WebkitBackgroundClip: 'text',
+              backgroundClip: 'text',
+              WebkitTextFillColor: 'transparent',
+              color: 'transparent',
+            }}
+          >
+            {displayText}
+          </span>
+        </span>
+      );
+    }
+
+    // 3. Solid text with optional Glow / Shadow / Stroke
+    return <span className={spanClassName}>{displayText}</span>;
   };
 
   const IconComp = ICON_MAP[p.iconName || 'Sparkles'] || Sparkles;
@@ -179,6 +328,11 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       }
     }
     if (isPreview) {
+      if (onPreviewClick) {
+        e.stopPropagation();
+        onPreviewClick(element, e);
+        return;
+      }
       if (p.linkUrl && /^https?:\/\//i.test(p.linkUrl)) {
         e.stopPropagation();
         const a = document.createElement('a');
@@ -404,8 +558,14 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
           );
         }
         return (
-          <div className="w-full h-full flex items-center" style={{ justifyContent: s.textAlign === 'center' ? 'center' : s.textAlign === 'right' ? 'flex-end' : 'flex-start' }}>
-            <span className="w-full break-words">{p.text || 'Heading Text'}</span>
+          <div
+            className="w-full h-full flex items-center"
+            style={{
+              justifyContent:
+                s.textAlign === 'center' ? 'center' : s.textAlign === 'right' ? 'flex-end' : 'flex-start',
+            }}
+          >
+            {renderRichTextLabel(p.text || 'Heading Text', 'w-full break-words')}
           </div>
         );
 
@@ -511,7 +671,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         }
         return (
           <div className="w-full h-full flex items-center justify-center gap-2 select-none">
-            <span className="truncate">{p.text || 'Button'}</span>
+            {renderRichTextLabel(p.text || 'Button', 'truncate w-full text-center')}
           </div>
         );
 
@@ -519,7 +679,13 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       case 'password':
       case 'searchbar': {
         const isPass = element.type === 'password';
-        const strength = isPass && localPassValue ? evaluatePasswordStrength(localPassValue) : null;
+        const effectiveValue =
+          inputValue !== undefined
+            ? inputValue
+            : isPass
+              ? localPassValue
+              : localTextValue;
+        const strength = isPass && effectiveValue ? evaluatePasswordStrength(effectiveValue) : null;
         return (
           <div className="w-full h-full flex flex-col justify-center px-1">
             <div className="w-full flex items-center gap-2.5">
@@ -535,25 +701,30 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                   type={isPass && !showPass ? 'password' : 'text'}
                   autoComplete={isPass ? 'current-password' : undefined}
                   spellCheck={isPass ? false : undefined}
-                  value={isPass ? localPassValue : undefined}
-                  onChange={
-                    isPass
-                      ? (e) => {
-                          const val = e.target.value;
-                          setLocalPassValue(val);
-                          if (val.length >= 6) {
-                            hashPasswordSha256(val)
-                              .then(() => setHashedReady(true))
-                              .catch(() => {});
-                          } else {
-                            setHashedReady(false);
-                          }
-                        }
-                      : undefined
-                  }
+                  value={effectiveValue}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (onInputValueChange) {
+                      onInputValueChange(element.id, val);
+                    } else if (isPass) {
+                      setLocalPassValue(val);
+                    } else {
+                      setLocalTextValue(val);
+                    }
+                    if (isPass) {
+                      if (val.length >= 6) {
+                        hashPasswordSha256(val)
+                          .then(() => setHashedReady(true))
+                          .catch(() => {});
+                      } else {
+                        setHashedReady(false);
+                      }
+                    }
+                  }}
                   placeholder={p.placeholder || 'Enter value...'}
                   onClick={(e) => e.stopPropagation()}
-                  className="w-full bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-400"
+                  className="w-full bg-transparent outline-none text-sm placeholder:text-slate-400"
+                  style={{ color: s.color || '#F8FAFC' }}
                 />
               ) : (
                 <span className="text-sm text-slate-400 truncate flex-1">
@@ -582,7 +753,12 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                 </button>
               )}
             </div>
-            {isPreview && strength && strength.level !== 'empty' && (
+            {isPreview && validationError && (
+              <div className="mt-0.5 text-[10px] font-medium text-rose-400 truncate" title={validationError}>
+                {validationError}
+              </div>
+            )}
+            {isPreview && !validationError && strength && strength.level !== 'empty' && (
               <div className="mt-1 flex items-center gap-1.5">
                 <div className="flex-1 h-1 rounded-full bg-slate-800 overflow-hidden">
                   <div
@@ -1107,9 +1283,25 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       {/* Main Content above background media */}
       <div className="relative z-10 w-full h-full">{renderContent()}</div>
 
-      {/* Subtle Media / Link / FX Indicators in Editor Mode */}
-      {!isPreview && (p.linkUrl || p.backgroundAudio || hasCustomAnim) && (
+      {/* Subtle Media / Link / FX / JS / Rule Indicators in Editor Mode */}
+      {!isPreview && (p.linkUrl || p.backgroundAudio || hasCustomAnim || p.customScript || (p.inputValidation && p.inputValidation.mode !== 'any')) && (
         <div className="absolute top-1 right-1 z-20 flex items-center gap-1 pointer-events-none">
+          {p.customScript && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/85 border border-amber-300/60 text-[8px] font-bold text-slate-950 uppercase tracking-wider">
+              JS
+            </span>
+          )}
+          {p.inputValidation && p.inputValidation.mode !== 'any' && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/85 border border-emerald-300/60 text-[8px] font-bold text-slate-950 uppercase tracking-wider">
+              {p.inputValidation.mode === 'numbers'
+                ? '0-9'
+                : p.inputValidation.mode === 'text'
+                  ? 'Aa'
+                  : p.inputValidation.mode === 'email-at'
+                    ? '@'
+                    : 'Rule'}
+            </span>
+          )}
           {hasCustomAnim && (
             <span className="px-1.5 py-0.5 rounded bg-violet-600/85 border border-violet-300/50 text-[8px] font-bold text-white uppercase tracking-wider">
               FX

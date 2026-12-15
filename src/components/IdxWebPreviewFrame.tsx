@@ -117,6 +117,11 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     }
   }, [previewMode, localServerBase, routePath, urlFocused]);
 
+  const onUpdateMetaRef = useRef(onUpdateImportedMeta);
+  onUpdateMetaRef.current = onUpdateImportedMeta;
+  const onSyncStatusRef = useRef(onSyncStatus);
+  onSyncStatusRef.current = onSyncStatus;
+
   const filesMap = useMemo(() => {
     const out: Record<string, string> = {};
     for (const f of importedCode.files) {
@@ -125,23 +130,31 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     return out;
   }, [importedCode.files]);
 
-  // Signature for triggering fast esbuild rebuilds on edits
+  // Deterministic content signature (never changes when only idxSessionId/idxPreviewUrl update)
+  const contentHash = useMemo(() => {
+    return importedCode.files
+      .map((f) => {
+        const len = f.content.length;
+        const head = f.content.slice(0, 64);
+        const tail = f.content.slice(Math.max(0, len - 64));
+        return `${f.path}:${len}:${head}:${tail}`;
+      })
+      .join('||');
+  }, [importedCode.files]);
+
   const workspaceFingerprint = useMemo(() => {
-    const lenSum = importedCode.files.reduce((acc, f) => acc + f.content.length, 0);
-    return `${importedCode.projectName}|${importedCode.entryFile}|${importedCode.files.length}|${lenSum}|${importedCode.liveRevision || 0}`;
-  }, [
-    importedCode.projectName,
-    importedCode.entryFile,
-    importedCode.files,
-    importedCode.liveRevision,
-  ]);
+    return `${importedCode.projectName}|${importedCode.entryFile}|${contentHash}`;
+  }, [importedCode.projectName, importedCode.entryFile, contentHash]);
 
   const isViewingSingleFile = Boolean(importedCode.viewingFile);
+  const lastBuiltKeyRef = useRef<string>('');
+  const buildInFlightRef = useRef<boolean>(false);
 
   const runIdxBuild = useCallback(
     async (forceNew = false) => {
       if (isViewingSingleFile || previewMode === 'local-server') return;
-      if (importedCode.files.length === 0) return;
+      if (importedCode.files.length === 0 || buildInFlightRef.current) return;
+      buildInFlightRef.current = true;
       setIsBuilding(true);
       setBuildError(null);
       try {
@@ -151,23 +164,22 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
           entryFile: importedCode.entryFile,
           files: filesMap,
         });
-        setSessionId(res.sessionId);
-        setIdxPreviewUrl(res.previewUrl);
-        setIdxInlineHtml(res.inlineHtml || '');
+        setSessionId((prev) => (prev === res.sessionId ? prev : res.sessionId));
+        setIdxPreviewUrl((prev) => (prev === res.previewUrl ? prev : res.previewUrl));
+        setIdxInlineHtml((prev) => (prev === (res.inlineHtml || '') ? prev : res.inlineHtml || ''));
         setLastBuildMs(res.buildTimeMs);
         setFallbackToSrcDoc(false);
-        setInternalReload((k) => k + 1);
-        onSyncStatus?.({
+        onSyncStatusRef.current?.({
           sessionId: res.sessionId,
           buildTimeMs: res.buildTimeMs,
           errorCount: res.errors.length,
         });
         if (
-          onUpdateImportedMeta &&
+          onUpdateMetaRef.current &&
           (importedCode.idxSessionId !== res.sessionId ||
             importedCode.idxPreviewUrl !== res.previewUrl)
         ) {
-          onUpdateImportedMeta({
+          onUpdateMetaRef.current({
             idxSessionId: res.sessionId,
             idxPreviewUrl: res.previewUrl,
           });
@@ -177,6 +189,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
         setBuildError(err?.message || 'Using instant browser preview engine.');
         setFallbackToSrcDoc(true);
       } finally {
+        buildInFlightRef.current = false;
         setIsBuilding(false);
       }
     },
@@ -190,16 +203,17 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
       importedCode.entryFile,
       sessionId,
       filesMap,
-      onSyncStatus,
-      onUpdateImportedMeta,
     ]
   );
 
   useEffect(() => {
     if (isViewingSingleFile || previewMode === 'local-server') return;
+    const targetBuildKey = `${workspaceFingerprint}|${reloadNonce}|${previewMode}`;
+    if (lastBuiltKeyRef.current === targetBuildKey) return;
     const timer = window.setTimeout(() => {
+      lastBuiltKeyRef.current = targetBuildKey;
       runIdxBuild(false);
-    }, 90);
+    }, 110);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceFingerprint, isViewingSingleFile, previewMode, reloadNonce]);
@@ -211,7 +225,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
       if (ev.data.type === '__JARVIS_IDX_URL__') {
         if (sessionId && ev.data.sessionId && ev.data.sessionId !== sessionId) return;
         const p = String(ev.data.path || '/');
-        setRoutePath(p);
+        setRoutePath((prev) => (prev === p ? prev : p));
       }
     };
     window.addEventListener('message', onMsg);
@@ -252,7 +266,16 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     }
     if (!fallbackToSrcDoc) return '';
     return buildImportedPreviewDoc(importedCode);
-  }, [isViewingSingleFile, previewMode, fallbackToSrcDoc, idxInlineHtml, isHostedStatelessEnv, importedCode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isViewingSingleFile,
+    previewMode,
+    fallbackToSrcDoc,
+    idxInlineHtml,
+    isHostedStatelessEnv,
+    importedCode.viewingFile,
+    workspaceFingerprint,
+  ]);
 
   const useInlineSrcDoc =
     isViewingSingleFile ||
@@ -266,8 +289,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     }
     if (!idxPreviewUrl) return '';
     const sep = idxPreviewUrl.includes('?') ? '&' : '?';
-    const hashPart = routePath && routePath !== '/' ? `#${routePath.replace(/^#/, '')}` : '';
-    return `${idxPreviewUrl}${sep}v=${internalReload}_${reloadNonce}${hashPart}`;
+    return `${idxPreviewUrl}${sep}v=${reloadNonce}_${internalReload}`;
   }, [
     useInlineSrcDoc,
     previewMode,
@@ -646,7 +668,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
                 iframeRef.current = el;
                 iframeRefCallback?.(el);
               }}
-              key={`srcdoc_${importedCode.viewingFile || ''}_${importedCode.liveRevision || 0}_${internalReload}_${reloadNonce}`}
+              key={`srcdoc_${importedCode.viewingFile || 'app'}_${internalReload}_${reloadNonce}`}
               title={title || `Design X Preview · ${importedCode.projectName}`}
               srcDoc={fallbackSrcDoc}
               sandbox="allow-scripts allow-forms allow-modals allow-same-origin"
@@ -666,7 +688,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
               iframeRef.current = el;
               iframeRefCallback?.(el);
             }}
-            key={`url_${previewMode}_${activeIframeSrc}`}
+            key={`url_${previewMode}_${internalReload}`}
             title={title || `Design X Preview · ${importedCode.projectName}`}
             src={activeIframeSrc}
             sandbox={

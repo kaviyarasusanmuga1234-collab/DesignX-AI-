@@ -1,5 +1,6 @@
 import { DEVICE_PRESETS, uid } from '../data/presets';
-import { DeviceType } from '../types/design';
+import { resolveThemeFromPrompt } from '../data/themesAndCatalogs';
+import { DeviceType, ThemePreset } from '../types/design';
 
 export type BlueprintCategory =
   | 'ecommerce'
@@ -21,6 +22,12 @@ interface Palette {
   text: string;
   muted: string;
   isLight?: boolean;
+  fontFamily?: string;
+  borderColor?: string;
+  glassmorphism?: boolean;
+  themeName?: string;
+  fullGradient?: string;
+  buttonGradient?: string;
 }
 
 const DOMAIN_PALETTES: Record<BlueprintCategory, Palette> = {
@@ -165,6 +172,10 @@ export function detectBlueprintCategory(prompt: string): BlueprintCategory | nul
 
 function extractBrandName(prompt: string, fallback: string): string {
   const knownBrands = [
+    'Spider-Man',
+    'Spiderman',
+    'Iron Man',
+    'Ironman',
     'Flipkart',
     'Amazon',
     'Myntra',
@@ -189,7 +200,7 @@ function extractBrandName(prompt: string, fallback: string): string {
 
   const cleaned = prompt
     .replace(
-      /\b(create|build|make|design|generate|a|an|the|for|me|my|new|modern|sleek|dark|light|website|web|app|page|screen|ui|ux|project|with|and|please|instant|fast|style|clone|like|e-?commerce|ecommerce|login|sign\s*in|signup|dashboard|portfolio|landing)\b/gi,
+      /\b(create|build|make|design|generate|a|an|the|for|me|my|new|modern|sleek|dark|light|website|web|app|page|screen|ui|ux|project|with|and|please|instant|fast|style|clone|like|theme|e-?commerce|ecommerce|login|sign\s*in|signup|dashboard|portfolio|landing)\b/gi,
       ' '
     )
     .replace(/[^a-zA-Z0-9\s]/g, ' ')
@@ -206,7 +217,31 @@ function extractBrandName(prompt: string, fallback: string): string {
   return fallback;
 }
 
+function paletteFromTheme(theme: ThemePreset): Palette {
+  const isLight = Boolean(theme.isLight) || /^#f|^#e|^#d|^#c/i.test(theme.bg1.trim());
+  return {
+    bg1: theme.bg1,
+    bg2: theme.bg2,
+    surface: theme.surface,
+    accent1: theme.primary,
+    accent2: theme.accent,
+    text: theme.text,
+    muted: theme.muted,
+    isLight,
+    fontFamily: theme.fontFamily,
+    borderColor: theme.border,
+    glassmorphism: Boolean(theme.glassmorphism),
+    themeName: theme.name,
+    fullGradient: theme.frameGradient,
+    buttonGradient: theme.buttonGradient,
+  };
+}
+
 function pickAdjustedPalette(prompt: string, category: BlueprintCategory): Palette {
+  const resolvedTheme = resolveThemeFromPrompt(prompt);
+  if (resolvedTheme) {
+    return paletteFromTheme(resolvedTheme);
+  }
   const base = { ...DOMAIN_PALETTES[category] };
   const lower = prompt.toLowerCase();
   if (/light\s*mode|minimal\s*light|white\s*theme|clean\s*white/i.test(lower)) {
@@ -227,11 +262,11 @@ function pickAdjustedPalette(prompt: string, category: BlueprintCategory): Palet
   if (/amazon/i.test(lower)) {
     return { ...base, bg1: '#0F172A', bg2: '#1B2538', accent1: '#FF9900', accent2: '#F59E0B' };
   }
-  if (/green|emerald|nature|organic/i.test(lower)) {
-    return { ...base, accent1: '#10B981', accent2: '#34D399' };
+  if (/green|emerald|nature|organic|tree|forest/i.test(lower)) {
+    return { ...base, bg1: '#04140B', bg2: '#0B2E1A', surface: 'rgba(8, 34, 18, 0.88)', accent1: '#22C55E', accent2: '#84CC16' };
   }
-  if (/red|crimson|netflix|zomato/i.test(lower)) {
-    return { ...base, accent1: '#EF4444', accent2: '#F97316' };
+  if (/red|crimson|netflix|zomato|spider|iron/i.test(lower)) {
+    return { ...base, bg1: '#140508', bg2: '#3B0A16', surface: 'rgba(26, 10, 18, 0.88)', accent1: '#EF4444', accent2: '#F97316' };
   }
   return base;
 }
@@ -248,8 +283,8 @@ export function buildInstantSiteBlueprint(prompt: string, device: DeviceType) {
   const padX = isWide ? 48 : 20;
   const contentW = w - padX * 2;
   const pal = pickAdjustedPalette(prompt, category);
-  const gradBg = `linear-gradient(155deg, ${pal.bg1} 0%, ${pal.bg2} 62%, ${pal.bg1} 100%)`;
-  const btnGrad = `linear-gradient(90deg, ${pal.accent1} 0%, ${pal.accent2} 100%)`;
+  const gradBg = pal.fullGradient || `linear-gradient(155deg, ${pal.bg1} 0%, ${pal.bg2} 62%, ${pal.bg1} 100%)`;
+  const btnGrad = pal.buttonGradient || `linear-gradient(90deg, ${pal.accent1} 0%, ${pal.accent2} 100%)`;
 
   const f1Id = uid('inst_f1');
   const f2Id = uid('inst_f2');

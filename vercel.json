@@ -6,6 +6,19 @@
   },
   "headers": [
     {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "application/manifest+json; charset=utf-8"
+        },
+        {
+          "key": "Access-Control-Allow-Origin",
+          "value": "*"
+        }
+      ]
+    },
+    {
       "source": "/(.*)",
       "headers": [
         {
@@ -37,7 +50,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|__/auth/|__/firebase/|idx-preview/|assets/|src/assets/).*)",
+      "source": "/((?!api/|__/auth/|__/firebase/|idx-preview/|assets/|src/assets/|manifest\\.webmanifest|manifest\\.json|sw\\.js|workbox-|pwa-|icon\\.svg|apple-touch-icon\\.png).*)",
       "destination": "/index.html"
     }
   ]

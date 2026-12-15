@@ -1,4 +1,5 @@
 import { DEVICE_PRESETS, uid } from '../data/presets';
+import { resolveThemeFromPrompt } from '../data/themesAndCatalogs';
 import { AICommandResponse, DesignPage, DeviceType } from '../types/design';
 import { buildInstantSiteBlueprint } from './instantBlueprintEngine';
 
@@ -310,6 +311,323 @@ export async function generateOfflineSiteBlueprint(prompt: string, device: Devic
   return buildInstantSiteBlueprint(prompt, device);
 }
 
+const COLOR_NAME_MAP: Array<[RegExp, string, string]> = [
+  [/\b(?:dark\s*red|crimson|maroon)\b|அடர்\s*சிவப்ப/i, '#B91C1C', 'Crimson Red'],
+  [/\b(?:red|scarlet)\b|ரெட்|சிவப்ப|சிகப்ப/i, '#EF4444', 'Red'],
+  [/\b(?:navy|dark\s*blue)\b|அடர்\s*நீல/i, '#1E3A8A', 'Navy Blue'],
+  [/\b(?:sky\s*blue|sky|cyan|aqua)\b|ஸ்கை|சயான்/i, '#22D3EE', 'Cyan'],
+  [/\b(?:blue|cobalt|royal\s*blue)\b|ப்ளூ|நீல/i, '#3B82F6', 'Blue'],
+  [/\b(?:green|emerald|mint)\b|பச்ச|க்ரீன்|கிரீன்/i, '#10B981', 'Green'],
+  [/\b(?:yellow|gold|amber)\b|மஞ்சள|கோல்ட்|எல்லோ|யெல்லோ/i, '#FACC15', 'Gold Yellow'],
+  [/\b(?:orange|tangerine|coral)\b|ஆரஞ்ச/i, '#F97316', 'Orange'],
+  [/\b(?:pink|rose|magenta)\b|பிங்க்|ரோஸ்/i, '#EC4899', 'Pink'],
+  [/\b(?:purple|violet|lavender)\b|பர்பிள்|வயலட்|ஊதா/i, '#7C3AED', 'Violet'],
+  [/\b(?:indigo)\b|இண்டிகோ/i, '#4F46E5', 'Indigo'],
+  [/\b(?:teal)\b|டீல்/i, '#14B8A6', 'Teal'],
+  [/\b(?:black|dark)\b|ப்ளாக்|கருப்ப|கறுப்ப/i, '#090D16', 'Dark'],
+  [/\b(?:white)\b|வொயிட்|வெள்ள/i, '#FFFFFF', 'White'],
+  [/\b(?:gray|grey|slate)\b|சாம்பல/i, '#64748B', 'Slate Gray'],
+];
+
+function extractColorFromCommand(cmd: string): { hex: string; label: string } | null {
+  const hexMatch = cmd.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/);
+  if (hexMatch) {
+    const raw = hexMatch[0].toUpperCase();
+    return { hex: raw, label: raw };
+  }
+  for (const [pattern, hex, label] of COLOR_NAME_MAP) {
+    if (pattern.test(cmd)) {
+      return { hex, label };
+    }
+  }
+  return null;
+}
+
+function stripScopedPrefix(cmd: string): string {
+  // Remove leading wrapper added by App.tsx e.g. 'Modify ONLY the single selected element "..." (...). Request: '
+  const reqIdx = cmd.lastIndexOf('Request:');
+  if (reqIdx >= 0) {
+    return cmd.slice(reqIdx + 'Request:'.length).trim();
+  }
+  return cmd.trim();
+}
+
+export function parseDeterministicStyleCommand(payload: {
+  command: string;
+  page: DesignPage;
+  selectedFrameId: string | null;
+  selectedElementId: string | null;
+}): AICommandResponse | null {
+  const rawCmd = stripScopedPrefix(payload.command);
+  const activeFrame =
+    payload.page.frames.find((f) => f.id === payload.selectedFrameId) || payload.page.frames[0];
+  if (!activeFrame) return null;
+
+  const selectedEl = payload.selectedElementId
+    ? activeFrame.elements.find((e) => e.id === payload.selectedElementId) ||
+      payload.page.frames.flatMap((f) => f.elements).find((e) => e.id === payload.selectedElementId)
+    : undefined;
+
+  const wantsAllButtons = /\b(all\s+buttons|every\s+button)\b|எல்லா\s*பட்டன/i.test(rawCmd);
+  const mentionsButton = /\b(btn|button|cta)\b|பட்டன்|பட்டன/i.test(rawCmd);
+  const mentionsText = /\b(text|heading|title|label|font)\b|டெக்ஸ்ட்|டெக்ஸ்ட|எழுத்த/i.test(rawCmd);
+  const mentionsCard = /\b(card|container|box|panel)\b|கார்டு|கார்ட/i.test(rawCmd);
+  const mentionsFrame =
+    (/\b(frame|screen|page|canvas)\b|ஸ்கிரீன்|ஸ்கிரீன|பேஜ்/i.test(rawCmd)) &&
+    !mentionsButton &&
+    !mentionsCard &&
+    !selectedEl;
+
+  // Target element resolution when no element was explicitly clicked
+  const matchedByKeyword =
+    selectedEl ||
+    (mentionsButton
+      ? activeFrame.elements.find((e) => e.type === 'button') ||
+        payload.page.frames.flatMap((f) => f.elements).find((e) => e.type === 'button')
+      : mentionsCard
+        ? activeFrame.elements.find((e) =>
+            ['card', 'pricing-card', 'product-card', 'profile-card', 'container'].includes(e.type)
+          )
+        : mentionsText
+          ? activeFrame.elements.find((e) => e.type === 'text')
+          : undefined);
+
+  const colorInfo = extractColorFromCommand(rawCmd);
+  const wantsBg =
+    /\b(bg|background|fill|back)\b|பேக்ரவுண்ட்|பேக்ரவுண்ட|பின்னணி/i.test(rawCmd) ||
+    (mentionsButton && Boolean(colorInfo) && !/\b(text\s*color|font\s*color)\b|எழுத்து\s*கலர்|டெக்ஸ்ட்\s*கலர்/i.test(rawCmd));
+  const wantsTextColor =
+    /\b(text\s*color|font\s*color|foreground)\b|எழுத்து\s*கலர்|டெக்ஸ்ட்\s*கலர்/i.test(rawCmd);
+  const wantsGlow = /\b(glow|neon\s*text|text\s*glow)\b|குளோ/i.test(rawCmd);
+  const wantsCorner =
+    /\b(corner|corners|curve|radius|rounded|pill|sharp|leaf|ticket|drop)\b|கார்னர்|வளை|(?:^|[\s,])ரவுண்ட்/i.test(rawCmd);
+  const wantsSize = /\b(font\s*size|bigger|larger|smaller|width|height)\b|பெரிச|சிறிச/i.test(rawCmd);
+  const wantsUppercase = /\b(uppercase|all\s*caps)\b/i.test(rawCmd);
+  const wantsGlass = /\b(glass|glassmorphism|frost)\b/i.test(rawCmd);
+
+  // Explicit quoted text replacement e.g. change text to "Buy Now"
+  const textChangeMatch = rawCmd.match(/(?:text|label|rename|title)\s*(?:to|as|=)\s*["']([^"']+)["']/i);
+
+  // 0A. Convert element to button
+  if (/(?:change|convert|turn|make).*\b(?:into|to|as)\s+button\b|பட்டனாக\s*மாத்து/i.test(rawCmd) && selectedEl) {
+    return {
+      summary: `Converted "${selectedEl.name}" into a Button`,
+      spokenReply: `Converted ${selectedEl.name} into an interactive button.`,
+      actions: [{ type: 'convert_to_button', payload: { elementId: selectedEl.id } }],
+    };
+  }
+
+  // 0B. Replace color command ("replace #6D4AFF with #22D3EE")
+  const hexMatches = rawCmd.match(/#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g);
+  if (hexMatches && hexMatches.length >= 2 && /\b(replace|swap|change)\b|மாத்து/i.test(rawCmd)) {
+    return {
+      summary: `Replaced color ${hexMatches[0]} with ${hexMatches[1]}`,
+      spokenReply: `Replaced color ${hexMatches[0]} with ${hexMatches[1]}.`,
+      actions: [
+        {
+          type: 'replace_color',
+          payload: { findColor: hexMatches[0], replaceColor: hexMatches[1] },
+        },
+      ],
+    };
+  }
+
+  // 0C. Custom JS script command ("write script on login button: ...")
+  const scriptMatch = rawCmd.match(/(?:script|javascript|js|code)\s*(?:on|for|to)?[^:]*[:=]\s*([\s\S]+)$/i);
+  if (scriptMatch?.[1] && (selectedEl || mentionsButton)) {
+    const target = selectedEl || activeFrame.elements.find((e) => e.type === 'button') || activeFrame.elements[0];
+    if (target) {
+      return {
+        summary: `Attached custom JS script to "${target.name}"`,
+        spokenReply: `Added your JavaScript action to ${target.name}.`,
+        actions: [
+          {
+            type: 'set_element_script',
+            payload: { elementId: target.id, script: scriptMatch[1].trim() },
+          },
+        ],
+      };
+    }
+  }
+
+  // 0D. Input validation rules ("numbers only", "letters only", "require @")
+  if (/(?:only\s+numbers|numbers\s+only|digits\s+only|only\s+letters|text\s+only|letters\s+only|require\s+@|must\s+include\s+@|alphanumeric)/i.test(rawCmd)) {
+    const target =
+      selectedEl ||
+      activeFrame.elements.find((e) => e.type === 'input' || e.type === 'password' || e.type === 'button');
+    if (target) {
+      const mode = /numbers\s+only|only\s+numbers|digits\s+only/i.test(rawCmd)
+        ? 'numbers'
+        : /text\s+only|letters\s+only|only\s+letters/i.test(rawCmd)
+          ? 'text'
+          : /alphanumeric/i.test(rawCmd)
+            ? 'alphanumeric'
+            : 'email-at';
+      return {
+        summary: `Set "${mode}" input validation rule on "${target.name}"`,
+        spokenReply: `Applied ${mode} input rule to ${target.name}.`,
+        actions: [{ type: 'set_input_validation', payload: { elementId: target.id, mode } }],
+      };
+    }
+  }
+
+  // 0E. Named theme matching (Spiderman, Ironman, Tree, Glassmorphism, etc.)
+  const matchedTheme = /(theme|தீம்|style)/i.test(rawCmd) ? resolveThemeFromPrompt(rawCmd) : null;
+  if (matchedTheme && !selectedEl) {
+    return {
+      summary: `Applied "${matchedTheme.name}" theme`,
+      spokenReply: `Applied the ${matchedTheme.name} theme to your design.`,
+      actions: [{ type: 'apply_theme', payload: { theme: matchedTheme.id, prompt: rawCmd } }],
+    };
+  }
+
+  // 1. Frame background color request (when user specifically targets frame/page or nothing is selected & no element keyword)
+  if (colorInfo && (mentionsFrame || (!matchedByKeyword && /\b(bg|background)\b|பேக்ரவுண்ட்|பேக்ரவுண்ட/i.test(rawCmd)))) {
+    return {
+      summary: `Changed "${activeFrame.name}" background to ${colorInfo.label} (${colorInfo.hex})`,
+      spokenReply: `Updated ${activeFrame.name} background color to ${colorInfo.label}.`,
+      actions: [
+        {
+          type: 'update_frame',
+          payload: {
+            frameId: activeFrame.id,
+            backgroundType: 'solid',
+            backgroundColor: colorInfo.hex,
+          },
+        },
+      ],
+    };
+  }
+
+  // 2. Bulk update all buttons if explicitly requested
+  if (wantsAllButtons && colorInfo) {
+    return {
+      summary: `Updated all buttons background to ${colorInfo.label} (${colorInfo.hex})`,
+      spokenReply: `Updated all buttons to ${colorInfo.label}.`,
+      actions: [
+        {
+          type: 'bulk_update_elements',
+          payload: {
+            typeMatch: 'button',
+            backgroundColor: colorInfo.hex,
+          },
+        },
+      ],
+    };
+  }
+
+  const targetEl = matchedByKeyword;
+  if (!targetEl) {
+    return null;
+  }
+
+  const stylePatch: Record<string, unknown> = {};
+  const propsPatch: Record<string, unknown> = {};
+  const descParts: string[] = [];
+
+  if (colorInfo) {
+    if (wantsGlow) {
+      stylePatch.textGlowColor = colorInfo.hex;
+      stylePatch.textGlowIntensity = 18;
+      descParts.push(`text glow ${colorInfo.label}`);
+    } else if (wantsTextColor) {
+      stylePatch.color = colorInfo.hex;
+      descParts.push(`text color ${colorInfo.label}`);
+    } else if (wantsBg || !wantsTextColor) {
+      if (targetEl.type === 'text' && !wantsBg) {
+        stylePatch.color = colorInfo.hex;
+        descParts.push(`text color ${colorInfo.label}`);
+      } else {
+        stylePatch.fillType = 'solid';
+        stylePatch.backgroundColor = colorInfo.hex;
+        descParts.push(`background ${colorInfo.label} (${colorInfo.hex})`);
+      }
+    }
+  } else if (wantsGlow) {
+    stylePatch.textGlowColor = '#22D3EE';
+    stylePatch.textGlowIntensity = 18;
+    descParts.push('cyan text glow');
+  }
+
+  if (wantsCorner) {
+    if (/\bleaf\b/i.test(rawCmd)) {
+      stylePatch.useIndividualRadius = true;
+      stylePatch.corners = { tl: 26, tr: 4, br: 26, bl: 4 };
+      descParts.push('leaf corners (26/4/26/4)');
+    } else if (/\bticket\b/i.test(rawCmd)) {
+      stylePatch.useIndividualRadius = true;
+      stylePatch.corners = { tl: 22, tr: 22, br: 0, bl: 0 };
+      descParts.push('ticket corners (22/22/0/0)');
+    } else if (/\bdrop\b/i.test(rawCmd)) {
+      stylePatch.useIndividualRadius = true;
+      stylePatch.corners = { tl: 26, tr: 26, br: 26, bl: 4 };
+      descParts.push('drop corners (26/26/26/4)');
+    } else if (/\bpill\b|round/i.test(rawCmd)) {
+      stylePatch.borderRadius = 999;
+      descParts.push('pill rounded corners');
+    } else if (/\bsharp|square\b/i.test(rawCmd)) {
+      stylePatch.borderRadius = 0;
+      descParts.push('sharp 0px corners');
+    } else {
+      const pxMatch = rawCmd.match(/(\d{1,3})\s*(?:px)?/);
+      const rad = pxMatch ? Math.min(80, Math.max(0, Number(pxMatch[1]))) : 20;
+      stylePatch.borderRadius = rad;
+      descParts.push(`corner radius ${rad}px`);
+    }
+  }
+
+  if (wantsSize) {
+    const pxMatch = rawCmd.match(/(\d{2,3})\s*(?:px)?/);
+    if (pxMatch) {
+      stylePatch.fontSize = Math.min(96, Math.max(10, Number(pxMatch[1])));
+      descParts.push(`font size ${stylePatch.fontSize}px`);
+    } else if (/bigger|larger|increase|பெரிசு/i.test(rawCmd)) {
+      stylePatch.fontSize = Math.min(96, targetEl.style.fontSize + 4);
+      descParts.push(`font size ${stylePatch.fontSize}px`);
+    } else if (/smaller|reduce|decrease|சிறிசு/i.test(rawCmd)) {
+      stylePatch.fontSize = Math.max(10, targetEl.style.fontSize - 3);
+      descParts.push(`font size ${stylePatch.fontSize}px`);
+    }
+  }
+
+  if (wantsUppercase) {
+    stylePatch.textTransform = 'uppercase';
+    descParts.push('uppercase text');
+  }
+
+  if (wantsGlass) {
+    stylePatch.glassmorphism = true;
+    stylePatch.backdropBlur = 14;
+    stylePatch.fillType = 'solid';
+    stylePatch.backgroundColor = 'rgba(20, 27, 48, 0.55)';
+    descParts.push('glassmorphism');
+  }
+
+  if (textChangeMatch?.[1]) {
+    propsPatch.text = textChangeMatch[1];
+    descParts.push(`text "${textChangeMatch[1]}"`);
+  }
+
+  if (Object.keys(stylePatch).length === 0 && Object.keys(propsPatch).length === 0) {
+    return null;
+  }
+
+  return {
+    summary: `Updated "${targetEl.name}": ${descParts.join(', ')}`,
+    spokenReply: `Updated ${targetEl.name} with ${descParts.join(', ')}.`,
+    actions: [
+      {
+        type: 'update_element',
+        payload: {
+          elementId: targetEl.id,
+          ...(Object.keys(stylePatch).length ? { style: stylePatch } : {}),
+          ...(Object.keys(propsPatch).length ? { props: propsPatch } : {}),
+        },
+      },
+    ],
+  };
+}
+
 /**
  * Deterministic Offline Command Interpreter (handles edits/theme/reflow/elements when offline)
  */
@@ -319,7 +637,7 @@ export async function runOfflineCommand(payload: {
   selectedFrameId: string | null;
   selectedElementId: string | null;
 }): Promise<AICommandResponse> {
-  const cmd = payload.command.trim();
+  const cmd = stripScopedPrefix(payload.command);
   const lower = cmd.toLowerCase();
 
   // Optional Llamafile local LLM inference first
@@ -337,6 +655,12 @@ export async function runOfflineCommand(payload: {
     } catch {
       // fall through to deterministic engine
     }
+  }
+
+  // Try deterministic style/color/corner/glow parser first so "change button background color to red" ALWAYS applies!
+  const deterministic = parseDeterministicStyleCommand(payload);
+  if (deterministic) {
+    return deterministic;
   }
 
   if (/(mobile|phone|போன்)/i.test(lower) && /(convert|reflow|switch|adapt|மாத்த)/i.test(lower)) {
@@ -383,46 +707,19 @@ export async function runOfflineCommand(payload: {
       ],
     };
   }
-  if (/glass|frost/i.test(lower)) {
+  const resolvedTheme = resolveThemeFromPrompt(cmd);
+  if (resolvedTheme) {
     return {
-      summary: 'Applied Glassmorphism theme',
-      spokenReply: 'Applied glassmorphism surfaces across the active frame.',
-      actions: [{ type: 'apply_theme', payload: { theme: 'glassmorphism' } }],
+      summary: `Applied "${resolvedTheme.name}" theme`,
+      spokenReply: `Applied the ${resolvedTheme.name} theme to your design.`,
+      actions: [{ type: 'apply_theme', payload: { theme: resolvedTheme.id, prompt: cmd } }],
     };
   }
-  if (/green|emerald|fintech/i.test(lower)) {
-    return {
-      summary: 'Applied Off-Green theme',
-      spokenReply: 'Updated palette to emerald off-green.',
-      actions: [{ type: 'apply_theme', payload: { theme: 'off-green' } }],
-    };
-  }
-  if (payload.selectedElementId) {
-    return {
-      summary: `Updated selected component`,
-      spokenReply: 'Applied your requested adjustment to the selected element.',
-      actions: [
-        {
-          type: 'update_element',
-          payload: {
-            elementId: payload.selectedElementId,
-            style: { borderRadius: 16, shadow: '0 12px 30px rgba(34,211,238,0.28)' },
-          },
-        },
-      ],
-    };
-  }
+
+  // Never pretend a mutation happened when no concrete change was matched!
   return {
-    summary: 'Applied offline layout polish',
-    spokenReply: 'Executed your command using the local offline AI engine.',
-    actions: [
-      {
-        type: 'update_frame',
-        payload: {
-          frameId: payload.selectedFrameId || payload.page.frames[0]?.id,
-          animatedBackground: true,
-        },
-      },
-    ],
+    summary: 'No matching UI change detected',
+    spokenReply: 'No changes were applied. Please specify the element, color, or style you want to update.',
+    actions: [],
   };
 }
