@@ -26,8 +26,10 @@ import { optionalAuth, type AuthenticatedRequest } from './src/middleware/auth.t
 import { registerIdxPreviewRoutes } from './src/server/idxPreviewServer.ts';
 import voiceCommandHandler from './api/voice-command.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname =
+  typeof import.meta?.url === 'string' && import.meta.url
+    ? path.dirname(fileURLToPath(import.meta.url))
+    : process.cwd();
 
 const app = express();
 app.use((_req, res, next) => {
