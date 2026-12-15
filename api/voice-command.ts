@@ -25,7 +25,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) {
     res.status(503).json({
       error: 'GEMINI_API_KEY is not configured in Vercel Environment Variables.',

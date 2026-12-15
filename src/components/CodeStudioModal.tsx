@@ -241,7 +241,7 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
       const isModified = Boolean(editedMap[file.path]);
       return (
         <button
-          key={file.path}
+          key={`${file.path}_${depth}_${node.name}`}
           type="button"
           onClick={() => setSelectedPath(file.path)}
           style={{ paddingLeft: `${20 + depth * 12}px` }}

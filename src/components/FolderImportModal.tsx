@@ -847,12 +847,12 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-                  {files.map((f) => {
+                  {files.map((f, idx) => {
                     const isActive = activeFile?.path === f.path;
                     const isEntry = entryFile === f.path;
                     return (
                       <button
-                        key={f.path}
+                        key={`${f.path}_${idx}`}
                         type="button"
                         onClick={() => setActiveFilePath(f.path)}
                         className={`w-full px-2 py-1.5 rounded-lg text-left text-[11px] flex items-center justify-between gap-1.5 transition-colors ${

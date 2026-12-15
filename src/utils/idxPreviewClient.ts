@@ -15,6 +15,7 @@ export const COMMON_LOCAL_PORTS: LocalPortPreset[] = [
 export interface IdxSyncResult {
   sessionId: string;
   previewUrl: string;
+  inlineHtml?: string;
   entryFile: string;
   buildTimeMs: number;
   builtAt: number;

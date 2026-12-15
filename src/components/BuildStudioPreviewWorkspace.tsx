@@ -109,7 +109,15 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
   // Always guarantee an executable React codebase (imported folder OR live-generated React TSX from DesignX canvas)
   const effectiveCodebase = useMemo<ImportedCodebaseMeta>(() => {
     if (page.importedCode && page.importedCode.files.length > 0) {
-      return page.importedCode;
+      const seen = new Set<string>();
+      const uniqueFiles = page.importedCode.files.filter((f) => {
+        if (!f?.path || seen.has(f.path)) return false;
+        seen.add(f.path);
+        return true;
+      });
+      return uniqueFiles.length === page.importedCode.files.length
+        ? page.importedCode
+        : { ...page.importedCode, files: uniqueFiles };
     }
     const generated = generateStructuredDeveloperProject(project, page).map((f) => ({
       path: f.path,
@@ -637,8 +645,8 @@ export const BuildStudioPreviewWorkspace: React.FC<BuildStudioPreviewWorkspacePr
                   onChange={(e) => setActiveFilePath(e.target.value)}
                   className="min-w-0 flex-1 max-w-[320px] bg-[#070B16] border border-[#243054] rounded-md px-2 py-1 text-[11px] font-mono text-slate-100 outline-none focus:border-cyan-400 truncate"
                 >
-                  {effectiveCodebase.files.map((f) => (
-                    <option key={f.path} value={f.path} className="bg-[#080C18]">
+                  {effectiveCodebase.files.map((f, idx) => (
+                    <option key={`${f.path}_${idx}`} value={f.path} className="bg-[#080C18]">
                       {f.path}
                     </option>
                   ))}

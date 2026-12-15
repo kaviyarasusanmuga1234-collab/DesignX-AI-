@@ -269,16 +269,23 @@ export const CompactToolSearch: React.FC<CompactToolSearchProps> = ({
     }
 
     // 4. Imported Project Files (open directly in VS Code Live Editor)
+    const seenFilePaths = new Set<string>();
     const fileItems: SearchActionItem[] =
       page?.importedCode && onOpenFileInEditor
-        ? page.importedCode.files.map((f) => ({
-            id: `file-${f.path}`,
-            label: f.path.split('/').pop() || f.path,
-            subtitle: f.path,
-            category: 'File',
-            keywords: `file code react ${f.path}`,
-            run: () => onOpenFileInEditor(f.path),
-          }))
+        ? page.importedCode.files
+            .filter((f) => {
+              if (!f?.path || seenFilePaths.has(f.path)) return false;
+              seenFilePaths.add(f.path);
+              return true;
+            })
+            .map((f, idx) => ({
+              id: `file-${f.path}-${idx}`,
+              label: f.path.split('/').pop() || f.path,
+              subtitle: f.path,
+              category: 'File',
+              keywords: `file code react ${f.path}`,
+              run: () => onOpenFileInEditor(f.path),
+            }))
         : [];
 
     // 5. Studio Tools

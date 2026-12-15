@@ -87,6 +87,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
   const [idxPreviewUrl, setIdxPreviewUrl] = useState<string | undefined>(
     importedCode.idxPreviewUrl
   );
+  const [idxInlineHtml, setIdxInlineHtml] = useState<string>('');
   const [isBuilding, setIsBuilding] = useState(false);
   const [buildError, setBuildError] = useState<string | null>(null);
   const [lastBuildMs, setLastBuildMs] = useState<number | null>(null);
@@ -152,6 +153,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
         });
         setSessionId(res.sessionId);
         setIdxPreviewUrl(res.previewUrl);
+        setIdxInlineHtml(res.inlineHtml || '');
         setLastBuildMs(res.buildTimeMs);
         setFallbackToSrcDoc(false);
         setInternalReload((k) => k + 1);
@@ -171,7 +173,8 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
           });
         }
       } catch (err: any) {
-        setBuildError(err?.message || 'IDX preview server unavailable, using browser fallback.');
+        setIdxInlineHtml('');
+        setBuildError(err?.message || 'Using instant browser preview engine.');
         setFallbackToSrcDoc(true);
       } finally {
         setIsBuilding(false);
@@ -237,27 +240,39 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
     }
   }, [iframeCommand?.nonce]);
 
-  // Fallback srcDoc for single-file viewer (README/HTML/JSON/image) or offline fallback
+  const isHostedStatelessEnv =
+    typeof window !== 'undefined' &&
+    !/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname);
+
+  // Fallback srcDoc for single-file viewer (README/HTML/JSON/image), stateless Vercel inlineHtml, or browser fallback
   const fallbackSrcDoc = useMemo(() => {
-    if (!isViewingSingleFile && !fallbackToSrcDoc) return '';
+    if (isViewingSingleFile) return buildImportedPreviewDoc(importedCode);
+    if (previewMode === 'idx-server' && !fallbackToSrcDoc && idxInlineHtml && isHostedStatelessEnv) {
+      return idxInlineHtml;
+    }
+    if (!fallbackToSrcDoc) return '';
     return buildImportedPreviewDoc(importedCode);
-  }, [isViewingSingleFile, fallbackToSrcDoc, importedCode]);
+  }, [isViewingSingleFile, previewMode, fallbackToSrcDoc, idxInlineHtml, isHostedStatelessEnv, importedCode]);
+
+  const useInlineSrcDoc =
+    isViewingSingleFile ||
+    fallbackToSrcDoc ||
+    (previewMode === 'idx-server' && Boolean(idxInlineHtml) && isHostedStatelessEnv);
 
   const activeIframeSrc = useMemo(() => {
-    if (isViewingSingleFile) return '';
+    if (useInlineSrcDoc) return '';
     if (previewMode === 'local-server') {
       return buildLocalPreviewUrl(localServerBase, routePath) || 'http://localhost:5173/';
     }
-    if (fallbackToSrcDoc || !idxPreviewUrl) return '';
+    if (!idxPreviewUrl) return '';
     const sep = idxPreviewUrl.includes('?') ? '&' : '?';
     const hashPart = routePath && routePath !== '/' ? `#${routePath.replace(/^#/, '')}` : '';
     return `${idxPreviewUrl}${sep}v=${internalReload}_${reloadNonce}${hashPart}`;
   }, [
-    isViewingSingleFile,
+    useInlineSrcDoc,
     previewMode,
     localServerBase,
     routePath,
-    fallbackToSrcDoc,
     idxPreviewUrl,
     internalReload,
     reloadNonce,
@@ -623,8 +638,8 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
       )}
 
       {/* Preview Viewport */}
-      <div className="relative flex-1 min-h-0 w-full bg-white">
-        {isViewingSingleFile || fallbackToSrcDoc || (!activeIframeSrc && previewMode === 'idx-server') ? (
+      <div className="relative flex-1 min-h-0 w-full bg-[#090d18]">
+        {useInlineSrcDoc || (!activeIframeSrc && previewMode === 'idx-server') ? (
           fallbackSrcDoc ? (
             <iframe
               ref={(el) => {
@@ -642,7 +657,7 @@ export const IdxWebPreviewFrame: React.FC<IdxWebPreviewFrameProps> = ({
           ) : (
             <div className="w-full h-full bg-[#0A0F1C] flex flex-col items-center justify-center gap-2 text-slate-300 text-xs">
               <Loader2 className="w-5 h-5 animate-spin text-cyan-400" />
-              <span>Building React preview in IDX Server...</span>
+              <span>Building React preview...</span>
             </div>
           )
         ) : (

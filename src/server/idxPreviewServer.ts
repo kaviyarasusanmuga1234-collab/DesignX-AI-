@@ -15,6 +15,7 @@ export interface IdxCompiledBundle {
   projectName: string;
   entryFile: string;
   indexHtml: string;
+  inlineHtml?: string;
   bundleJs: string;
   bundleCss: string;
   staticFiles: Map<string, { content: Buffer; contentType: string }>;
@@ -729,6 +730,75 @@ function buildIndexHtml(
   return html;
 }
 
+function escapeInlineScript(code: string): string {
+  return code
+    .replace(/<\/script/gi, '<\\/script')
+    .replace(/<!--/g, '<\\!--');
+}
+
+function escapeInlineStyle(css: string): string {
+  return css.replace(/<\/style/gi, '<\\/style');
+}
+
+function buildInlineIndexHtml(
+  sessionId: string,
+  projectName: string,
+  files: Record<string, string>,
+  bundleJs: string,
+  bundleCss: string
+): string {
+  const rawHtml =
+    files['index.html'] ||
+    files['public/index.html'] ||
+    `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(projectName)}</title>
+</head>
+<body>
+  <div id="root"></div>
+</body>
+</html>`;
+
+  let html = rawHtml
+    .replace(/<script\b[^>]*src=["'](?:\/?src\/|\/?main\.|\/?index\.|\/@vite|\/@react-refresh)[^"']*["'][^>]*><\/script>/gi, '')
+    .replace(/<link\b[^>]*href=["']\/?src\/[^"']*\.css["'][^>]*\/?>/gi, '');
+
+  const headInjections = [
+    `<script src="https://cdn.tailwindcss.com"></script>`,
+    `<style>html,body,#root{min-height:100%;} body{margin:0;}</style>`,
+    bundleCss ? `<style>${escapeInlineStyle(bundleCss)}</style>` : '',
+    `<script>${escapeInlineScript(buildLiveBridgeScript(sessionId))}</script>`,
+  ]
+    .filter(Boolean)
+    .join('\n  ');
+
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head[^>]*>/i, (m) => `${m}\n  ${headInjections}`);
+  } else {
+    html = `<head>${headInjections}</head>${html}`;
+  }
+
+  if (!/id=["'](?:root|app)["']/i.test(html)) {
+    if (/<body[^>]*>/i.test(html)) {
+      html = html.replace(/<body[^>]*>/i, (m) => `${m}\n  <div id="root"></div>`);
+    } else {
+      html += '\n<div id="root"></div>';
+    }
+  }
+
+  const bundleScript = `<script type="module">\n${escapeInlineScript(bundleJs)}\n</script>`;
+  if (/<\/body>/i.test(html)) {
+    html = html.replace(/<\/body>/i, `  ${bundleScript}\n</body>`);
+  } else {
+    html += `\n${bundleScript}`;
+  }
+
+  return html;
+}
+
 export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise<IdxCompiledBundle> {
   const startMs = Date.now();
   const sessionId =
@@ -769,15 +839,20 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
       normalizedFiles['index.html'] ||
       `<!DOCTYPE html><html><body style="font-family:sans-serif;padding:24px;">No entry file found in project.</body></html>`;
     const baseTag = `<base href="/idx-preview/${sessionId}/" /><script>${buildLiveBridgeScript(sessionId)}</script>`;
+    const inlineBridge = `<script>${escapeInlineScript(buildLiveBridgeScript(sessionId))}</script>`;
     const indexHtml = /<head[^>]*>/i.test(rawHtml)
       ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${baseTag}`)
       : `${baseTag}${rawHtml}`;
+    const inlineHtml = /<head[^>]*>/i.test(rawHtml)
+      ? rawHtml.replace(/<head[^>]*>/i, (m) => `${m}\n${inlineBridge}`)
+      : `${inlineBridge}${rawHtml}`;
 
     const bundle: IdxCompiledBundle = {
       sessionId,
       projectName,
       entryFile: entryFile || 'index.html',
       indexHtml,
+      inlineHtml,
       bundleJs: '',
       bundleCss: '',
       staticFiles,
@@ -982,12 +1057,17 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
 
     const warnings = (result.warnings || []).map((w) => w.text);
     const indexHtml = buildIndexHtml(sessionId, projectName, normalizedFiles, bundleCss.length > 0);
+    const inlineHtml =
+      bundleJs.length + bundleCss.length < 4_000_000
+        ? buildInlineIndexHtml(sessionId, projectName, normalizedFiles, bundleJs, bundleCss)
+        : undefined;
 
     const bundle: IdxCompiledBundle = {
       sessionId,
       projectName,
       entryFile,
       indexHtml,
+      inlineHtml,
       bundleJs,
       bundleCss,
       staticFiles,
@@ -1016,6 +1096,7 @@ export async function compileIdxWorkspace(payload: IdxWorkspacePayload): Promise
       projectName,
       entryFile,
       indexHtml,
+      inlineHtml: indexHtml,
       bundleJs: '',
       bundleCss: '',
       staticFiles,
@@ -1058,6 +1139,7 @@ export function registerIdxPreviewRoutes(app: Express) {
       res.json({
         sessionId: compiled.sessionId,
         previewUrl: `/idx-preview/${compiled.sessionId}/`,
+        inlineHtml: compiled.inlineHtml,
         entryFile: compiled.entryFile,
         buildTimeMs: compiled.buildTimeMs,
         builtAt: compiled.builtAt,

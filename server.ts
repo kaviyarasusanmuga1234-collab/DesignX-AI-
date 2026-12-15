@@ -38,9 +38,17 @@ app.use(express.json({ limit: '35mb' }));
 app.post('/api/voice-command', (req, res) => {
   void voiceCommandHandler(req, res);
 });
+app.get('/api/health', (_req, res) => {
+  const hasKey = Boolean((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim());
+  res.json({
+    ok: true,
+    geminiConfigured: hasKey,
+    runtime: process.env.VERCEL ? 'vercel' : 'node',
+  });
+});
 registerIdxPreviewRoutes(app);
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.VERCEL ? '/tmp/designx-data' : path.resolve(__dirname, 'data');
 const PROJECTS_FILE = path.join(DATA_DIR, 'projects.json');
 const SHARES_FILE = path.join(DATA_DIR, 'shares.json');
 
@@ -54,14 +62,18 @@ interface LiveShareRecord {
 }
 
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(PROJECTS_FILE)) {
-    fs.writeFileSync(PROJECTS_FILE, JSON.stringify([], null, 2), 'utf-8');
-  }
-  if (!fs.existsSync(SHARES_FILE)) {
-    fs.writeFileSync(SHARES_FILE, JSON.stringify({}, null, 2), 'utf-8');
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    if (!fs.existsSync(PROJECTS_FILE)) {
+      fs.writeFileSync(PROJECTS_FILE, JSON.stringify([], null, 2), 'utf-8');
+    }
+    if (!fs.existsSync(SHARES_FILE)) {
+      fs.writeFileSync(SHARES_FILE, JSON.stringify({}, null, 2), 'utf-8');
+    }
+  } catch {
+    // Serverless read-only fallback — operate safely in-memory
   }
 }
 
@@ -78,7 +90,11 @@ function readStoredProjects(): unknown[] {
 
 function writeStoredProjects(projects: unknown[]) {
   ensureDataDir();
-  fs.writeFileSync(PROJECTS_FILE, JSON.stringify(projects, null, 2), 'utf-8');
+  try {
+    fs.writeFileSync(PROJECTS_FILE, JSON.stringify(projects, null, 2), 'utf-8');
+  } catch {
+    // ignore read-only fs errors in serverless mode
+  }
 }
 
 const liveSharesMap = new Map<string, LiveShareRecord>();
@@ -135,9 +151,9 @@ function sanitizeKeyframesCss(rawCss: string, animName: string): string {
 }
 
 function getAI() {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not configured in Environment Variables.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -150,9 +166,9 @@ function getAI() {
 }
 
 function getLiveAI() {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets.');
+    throw new Error('GEMINI_API_KEY is not configured in Environment Variables.');
   }
   return new GoogleGenAI({
     apiKey,
@@ -3167,4 +3183,9 @@ async function startServer() {
   });
 }
 
-startServer();
+export { app };
+export default app;
+
+if (!process.env.VERCEL) {
+  void startServer();
+}

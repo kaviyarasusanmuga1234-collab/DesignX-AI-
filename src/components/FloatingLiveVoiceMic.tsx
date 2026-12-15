@@ -609,10 +609,24 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       `DesignX Voice Listening (${voiceLangRef.current === 'ta-IN' ? 'Tamil' : 'English'})`
     );
 
+    let lastTranscript = '';
+    let lastTranscriptAt = 0;
+
     rec.onresult = (ev) => {
+      if (typeof window !== 'undefined' && window.speechSynthesis?.speaking) {
+        return;
+      }
       const idx = ev.results.length - 1;
-      const transcript = ev.results[idx]?.[0]?.transcript?.trim();
+      const resultItem = ev.results[idx];
+      if (resultItem && resultItem.isFinal === false) return;
+      const transcript = resultItem?.[0]?.transcript?.trim();
       if (!transcript) return;
+      const now = Date.now();
+      if (transcript.toLowerCase() === lastTranscript && now - lastTranscriptAt < 1800) {
+        return;
+      }
+      lastTranscript = transcript.toLowerCase();
+      lastTranscriptAt = now;
       setAudioLevel(0.85);
       setTimeout(() => {
         if (isLiveRef.current) setAudioLevel(0.3);

@@ -158,6 +158,18 @@ function loadInitialProject(): DesignProject {
         if (!parsed.sectionTitle || parsed.sectionTitle === 'Jarvis Code Studio') {
           parsed.sectionTitle = 'DesignX';
         }
+        parsed.pages = parsed.pages.map((pg) => {
+          if (!pg.importedCode?.files?.length) return pg;
+          const seen = new Set<string>();
+          const uniqueFiles = pg.importedCode.files.filter((f) => {
+            if (!f?.path || seen.has(f.path)) return false;
+            seen.add(f.path);
+            return true;
+          });
+          return uniqueFiles.length === pg.importedCode.files.length
+            ? pg
+            : { ...pg, importedCode: { ...pg.importedCode, files: uniqueFiles } };
+        });
         return parsed;
       }
     }

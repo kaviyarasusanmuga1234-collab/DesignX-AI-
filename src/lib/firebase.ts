@@ -85,7 +85,8 @@ export function classifyGoogleAuthError(err: unknown): GoogleAuthErrorInfo {
       projectId,
       authorizedDomainsUrl,
       canUseRedirectFallback: false,
-      message: `Domain "${hostname}" is not authorized in Firebase Auth. Add "${hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`,
+      message:
+        'Google Sign-In requires an authorized domain. Use your main production URL or add this domain in Firebase Authentication settings.',
     };
   }
 

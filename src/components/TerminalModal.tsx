@@ -204,7 +204,12 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
 
   const workspaceFiles = useMemo(() => {
     if (page.importedCode && page.importedCode.files.length > 0) {
-      return page.importedCode.files;
+      const seen = new Set<string>();
+      return page.importedCode.files.filter((f) => {
+        if (!f?.path || seen.has(f.path)) return false;
+        seen.add(f.path);
+        return true;
+      });
     }
     return generateStructuredDeveloperProject(project, page).map((f) => ({
       path: f.path,
@@ -1102,8 +1107,8 @@ export const TerminalModal: React.FC<TerminalModalProps> = ({
                   No files loaded
                 </option>
               ) : (
-                runnableFiles.map((f) => (
-                  <option key={f.path} value={f.path} className="bg-[#080C18] text-slate-100">
+                runnableFiles.map((f, idx) => (
+                  <option key={`${f.path}_${idx}`} value={f.path} className="bg-[#080C18] text-slate-100">
                     {f.path}
                   </option>
                 ))

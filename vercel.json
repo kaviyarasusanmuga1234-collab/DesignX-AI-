@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/**/*.ts": {
+      "maxDuration": 60
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -18,6 +23,18 @@
     {
       "source": "/__/firebase/init.json",
       "destination": "https://leafy-forcaster-26t0w.firebaseapp.com/__/firebase/init.json"
+    },
+    {
+      "source": "/api/voice-command",
+      "destination": "/api/voice-command"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/idx-preview/:path*",
+      "destination": "/api/index"
     },
     {
       "source": "/((?!api/|__/auth/|__/firebase/|idx-preview/|assets/|src/assets/).*)",

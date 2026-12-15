@@ -343,21 +343,70 @@ export function buildUniversalReactPreviewDoc(
   <title>${pageTitle.replace(/</g, '&lt;')}</title>
   ${externalHeadLinks}
   <script src="https://cdn.tailwindcss.com"></script>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-  <script src="https://unpkg.com/@babel/standalone@7.25.6/babel.min.js"></script>
   <style>
     *, *::before, *::after { box-sizing: border-box; }
     html, body, #root { margin: 0; padding: 0; min-height: 100%; }
-    body { font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #090d18; color: #e2e8f0; }
     ${escapeScriptClose(cssBlocks)}
   </style>
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root">
+    <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:#090d18;color:#94a3b8;font:500 13px Inter,system-ui,sans-serif;">
+      <div style="width:26px;height:26px;border-radius:999px;border:2.5px solid rgba(56,189,248,0.2);border-top-color:#22d3ee;animation:__dx_spin 0.8s linear infinite;"></div>
+      <div>Launching Live Preview...</div>
+      <style>@keyframes __dx_spin{to{transform:rotate(360deg)}}</style>
+    </div>
+  </div>
   <div id="__jarvis_toast_root__" style="position:fixed;bottom:16px;right:16px;z-index:99999;display:flex;flex-direction:column;gap:8px;pointer-events:none"></div>
   <script>
     (function () {
+      function loadScriptWithFallback(urls) {
+        return new Promise(function (resolve, reject) {
+          var idx = 0;
+          function tryNext() {
+            if (idx >= urls.length) {
+              reject(new Error('Failed to load preview runtime scripts: ' + urls.join(', ')));
+              return;
+            }
+            var s = document.createElement('script');
+            s.crossOrigin = 'anonymous';
+            s.src = urls[idx++];
+            s.onload = function () { resolve(); };
+            s.onerror = function () { tryNext(); };
+            document.head.appendChild(s);
+          }
+          tryNext();
+        });
+      }
+
+      Promise.all([
+        loadScriptWithFallback([
+          'https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js',
+          'https://unpkg.com/react@18/umd/react.production.min.js'
+        ]).then(function () {
+          return loadScriptWithFallback([
+            'https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js',
+            'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js'
+          ]);
+        }),
+        loadScriptWithFallback([
+          'https://cdn.jsdelivr.net/npm/@babel/standalone@7.25.6/babel.min.js',
+          'https://unpkg.com/@babel/standalone@7.25.6/babel.min.js'
+        ])
+      ]).then(function () {
+        if (!window.React || !window.ReactDOM || !window.Babel) {
+          throw new Error('Preview runtime globals did not initialize.');
+        }
+        bootPreviewRuntime();
+      }).catch(function (err) {
+        var rootEl = document.getElementById('root');
+        if (rootEl) {
+          rootEl.innerHTML = '<div style="padding:28px;font-family:ui-monospace,monospace;background:#090d18;color:#fda4af;min-height:100vh"><div style="font-weight:700;color:#f8fafc;margin-bottom:8px">Preview Runtime Loader Notice</div>' + String((err && err.message) || err).replace(/</g, '&lt;') + '</div>';
+        }
+      });
+
+      function bootPreviewRuntime() {
       const React = window.React;
       const ReactDOM = window.ReactDOM;
       const Babel = window.Babel;
@@ -1391,6 +1440,7 @@ export function buildUniversalReactPreviewDoc(
           }
         });
       })();
+      }
     })();
   </script>
 </body>

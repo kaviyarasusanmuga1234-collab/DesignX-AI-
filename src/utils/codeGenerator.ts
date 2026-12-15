@@ -299,11 +299,26 @@ export function generateCSSCode(page: DesignPage): string {
   return rules.join('\n');
 }
 
+function buildUniqueFrameComponentNames(frames: DesignFrame[]): string[] {
+  const used = new Set<string>();
+  return frames.map((frame, i) => {
+    const base = safeComponentName(frame.name, `Screen${i + 1}`);
+    let candidate = base;
+    let suffix = 2;
+    while (used.has(candidate)) {
+      candidate = `${base}${suffix++}`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+}
+
 export function generateReactComponentForFrame(
   frame: DesignFrame,
-  connections: PrototypeConnection[]
+  connections: PrototypeConnection[],
+  overrideComponentName?: string
 ): { componentName: string; code: string } {
-  const componentName = safeComponentName(frame.name, 'DesignScreen');
+  const componentName = overrideComponentName || safeComponentName(frame.name, 'DesignScreen');
   const frameConnections = connections.filter((c) => c.fromFrameId === frame.id);
   const connByEl = new Map(frameConnections.map((c) => [c.fromElementId, c]));
 
@@ -407,9 +422,10 @@ ${elementsJsx}
 }
 
 export function generateReactAppCode(page: DesignPage): string {
+  const uniqueNames = buildUniqueFrameComponentNames(page.frames);
   const screenEntries = page.frames.map((frame, i) => ({
     id: frame.id,
-    name: safeComponentName(frame.name, `Screen${i + 1}`),
+    name: uniqueNames[i],
   }));
 
   const imports = screenEntries
@@ -803,13 +819,14 @@ export function generateStructuredDeveloperProject(
   page: DesignPage
 ): VirtualProjectFile[] {
   const slug = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'jarvis-studio-app';
+  const uniqueComponentNames = buildUniqueFrameComponentNames(page.frames);
   const screenEntries = page.frames.map((frame, i) => ({
     id: frame.id,
     title: frame.name,
     device: frame.device,
     width: frame.width,
     height: frame.height,
-    componentName: safeComponentName(frame.name, `Screen${i + 1}`),
+    componentName: uniqueComponentNames[i],
   }));
 
   const packageJson = JSON.stringify(
@@ -1335,8 +1352,12 @@ createRoot(document.getElementById('root')!).render(
 );
 `;
 
-  const pageFiles: VirtualProjectFile[] = page.frames.map((frame) => {
-    const { componentName, code } = generateReactComponentForFrame(frame, page.connections);
+  const pageFiles: VirtualProjectFile[] = page.frames.map((frame, i) => {
+    const { componentName, code } = generateReactComponentForFrame(
+      frame,
+      page.connections,
+      uniqueComponentNames[i]
+    );
     return {
       path: `src/pages/${componentName}.tsx`,
       language: 'tsx',
