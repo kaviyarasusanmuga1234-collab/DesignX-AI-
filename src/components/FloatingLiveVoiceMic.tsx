@@ -20,6 +20,7 @@ import {
   isTtsAudioPlaying,
   speakWithVibeVoice,
   stopVibeVoiceSpeech,
+  unlockVoiceAudioContext,
 } from '../utils/offlineAiEngine';
 import { detectBackgroundSkill } from '../utils/backgroundAiOrchestrator';
 import { MovableContextPopup } from './MovableContextPopup';
@@ -378,6 +379,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   const offlineVoiceActiveRef = useRef(false);
   const wsUnavailableRef = useRef(false);
   const voiceLangRef = useRef<'en-US' | 'ta-IN'>(voiceLang);
+  const voiceHistoryRef = useRef<Array<{ role: 'user' | 'assistant'; text: string }>>([]);
   const onToolCallRef = useRef(onLiveToolCall);
   const studioContextRef = useRef<StudioVoiceContext | undefined>(studioContext);
 
@@ -454,10 +456,10 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     }
   }, []);
 
-  const speakReply = useCallback((replyText: string) => {
+  const speakReply = useCallback((replyText: string, overrideLang?: 'en-US' | 'ta-IN') => {
     if (!replyText.trim() || mutedOutputRef.current) return;
     speakWithVibeVoice(replyText, undefined, {
-      lang: voiceLangRef.current,
+      lang: overrideLang || voiceLangRef.current,
       onStart: () => setAiSpeaking(true),
       onEnd: () => setAiSpeaking(false),
     });
@@ -540,6 +542,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   const stopSession = useCallback(() => {
     isLiveRef.current = false;
     offlineVoiceActiveRef.current = false;
+    voiceHistoryRef.current = [];
     setStatus('idle');
     setAudioLevel(0);
     setAiSpeaking(false);
@@ -582,7 +585,48 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
     async (transcript: string) => {
       const clean = transcript.trim();
       if (!clean) return;
-      const isTa = voiceLangRef.current === 'ta-IN' || /[\u0B80-\u0BFF]/.test(clean);
+
+      // 0. Voice-triggered live language switch (works mid-conversation!)
+      if (
+        /(?:speak|talk|switch|change|reply)\s*(?:in|to)?\s*tamil\b|\btamil\s*(?:la|ல)\s*pesu\b|தமிழ்(?:ல|ல்|இல்)\s*(?:பேசு|பேசுங்க|மாத்து)/i.test(
+          clean
+        )
+      ) {
+        voiceLangRef.current = 'ta-IN';
+        setVoiceLang('ta-IN');
+        const reply = 'சரி, இனி நான் தமிழில் பேசுகிறேன். உங்களுக்கு என்ன உதவி வேண்டும்?';
+        voiceHistoryRef.current = [
+          ...voiceHistoryRef.current.slice(-5),
+          { role: 'user', text: clean },
+          { role: 'assistant', text: reply },
+        ];
+        speakReply(reply, 'ta-IN');
+        return;
+      }
+      if (
+        /(?:speak|talk|switch|change|reply)\s*(?:in|to)?\s*english\b|இங்கிலீஷ்(?:ல|ல்)\s*(?:பேசு|மாத்து)|ஆங்கிலத்தில்\s*பேசு/i.test(
+          clean
+        )
+      ) {
+        voiceLangRef.current = 'en-US';
+        setVoiceLang('en-US');
+        const reply = 'Sure, I will speak in English now. How can I help with your design?';
+        voiceHistoryRef.current = [
+          ...voiceHistoryRef.current.slice(-5),
+          { role: 'user', text: clean },
+          { role: 'assistant', text: reply },
+        ];
+        speakReply(reply, 'en-US');
+        return;
+      }
+
+      const hasTamilCue =
+        /[\u0B80-\u0BFF]/.test(clean) ||
+        /\b(vanakkam|epdi|eppadi|irukka|irukkinga|pesu|sollu|pannu|maathu|venum|podu|enna|yaaru)\b/i.test(
+          clean
+        );
+      const isTa = voiceLangRef.current === 'ta-IN' || hasTamilCue;
+      const effectiveLang: 'en-US' | 'ta-IN' = isTa ? 'ta-IN' : 'en-US';
 
       // 1. HTTPS Serverless Gemini Voice Router (/api/voice-command — works identically on Vercel & Node!)
       if (typeof navigator === 'undefined' || navigator.onLine) {
@@ -592,7 +636,8 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               transcript: clean,
-              lang: voiceLangRef.current,
+              lang: effectiveLang,
+              history: voiceHistoryRef.current.slice(-6),
               studioContext: studioContextRef.current,
             }),
           });
@@ -600,34 +645,58 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
             const data = (await resp.json()) as {
               spokenReply?: string;
               toolCalls?: LiveToolCall[];
+              fallback?: boolean;
             };
-            if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
-              let verifiedCount = 0;
-              let anyUnverified = false;
-              let lastFeedback = '';
+            if (!data.fallback) {
+              if (Array.isArray(data.toolCalls) && data.toolCalls.length > 0) {
+                let verifiedCount = 0;
+                let anyUnverified = false;
+                let lastFeedback = '';
 
-              for (const tc of data.toolCalls) {
-                const execRes = await onToolCallRef.current(tc);
-                if (execRes && execRes.verified === false) {
-                  anyUnverified = true;
-                  if (execRes.message) lastFeedback = execRes.message;
-                } else {
-                  verifiedCount += 1;
-                  if (execRes?.message) lastFeedback = execRes.message;
+                for (const tc of data.toolCalls) {
+                  try {
+                    const execRes = await onToolCallRef.current(tc);
+                    if (execRes && execRes.verified === false) {
+                      anyUnverified = true;
+                      if (execRes.message) lastFeedback = execRes.message;
+                    } else {
+                      verifiedCount += 1;
+                      if (execRes?.message) lastFeedback = execRes.message;
+                    }
+                  } catch {
+                    anyUnverified = true;
+                  }
                 }
+
+                // Always honor Tamil spokenReply from Gemini rather than overwriting it with English internal messages!
+                const replyText =
+                  anyUnverified && verifiedCount === 0
+                    ? isTa
+                      ? 'கேன்வாஸில் எந்த மாற்றமும் பொருந்தவில்லை.'
+                      : lastFeedback || 'No visual changes were applied to the canvas.'
+                    : data.spokenReply ||
+                      (isTa ? 'உங்கள் கட்டளையை செயல்படுத்திவிட்டேன்.' : lastFeedback || 'Done!');
+
+                voiceHistoryRef.current = [
+                  ...voiceHistoryRef.current.slice(-5),
+                  { role: 'user', text: clean },
+                  { role: 'assistant', text: replyText },
+                ];
+                speakReply(replyText, effectiveLang);
+                return;
               }
 
-              // Always honor Tamil spokenReply from Gemini rather than overwriting it with English internal messages!
-              const replyText =
-                anyUnverified && verifiedCount === 0
-                  ? isTa
-                    ? 'கேன்வாஸில் எந்த மாற்றமும் பொருந்தவில்லை.'
-                    : lastFeedback || 'No visual changes were applied to the canvas.'
-                  : data.spokenReply ||
-                    (isTa ? 'உங்கள் கட்டளையை செயல்படுத்திவிட்டேன்.' : lastFeedback || 'Done!');
-
-              speakReply(replyText);
-              return;
+              // Direct conversational Tamil / English reply (no canvas mutation needed!)
+              if (data.spokenReply && data.spokenReply.trim()) {
+                const replyText = data.spokenReply.trim();
+                voiceHistoryRef.current = [
+                  ...voiceHistoryRef.current.slice(-5),
+                  { role: 'user', text: clean },
+                  { role: 'assistant', text: replyText },
+                ];
+                speakReply(replyText, effectiveLang);
+                return;
+              }
             }
           }
         } catch {
@@ -637,6 +706,30 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
       // 2. Instant Multilingual Local Intent Router (English + Tamil + Tanglish)
       const lower = clean.toLowerCase();
+
+      // Instant conversational fallback (works offline or during transient API 503 spikes)
+      if (/^(hi|hello|hey|good\s*(morning|afternoon|evening)|vanakkam|வணக்கம்|ஹலோ|ஹாய்|வணக்கங்கள்)[\s!?.]*$/i.test(clean) || /எப்படி\s*இருக்க|epdi\s*irukk|how\s+are\s+you/i.test(clean)) {
+        const reply = isTa
+          ? 'வணக்கம்! நான் நலமாக இருக்கிறேன். உங்கள் டிசைனில் இன்று என்ன மாற்றம் அல்லது புதிய பக்கம் உருவாக்க வேண்டும்?'
+          : 'Hello! I am doing great. What would you like to design or edit today?';
+        speakReply(reply, effectiveLang);
+        return;
+      }
+      if (/who\s+are\s+you|what\s+can\s+you\s+do|நீ\s*யாரு|நீங்கள்\s*யார்|என்னெல்லாம்\s*பண்ணுவ|என்ன\s*செய்வ/i.test(clean)) {
+        const reply = isTa
+          ? 'நான் ஜார்விஸ், உங்கள் டிசைன் எக்ஸ் AI உதவியாளர். வெப்சைட் டிசைன், கலர் மாற்றம், தீம், அனிமேஷன் மற்றும் கோட் பிரிவியூ எல்லாவற்றையும் குரலாலேயே செய்து தருவேன்.'
+          : 'I am Jarvis, your DesignX AI assistant. I can create screens, change colors, apply themes, add animations, and run live previews by voice.';
+        speakReply(reply, effectiveLang);
+        return;
+      }
+      if (/^(thanks|thank\s*you|nanri|nandri|நன்றி|சூப்பர்|super|ok|okay|சரி)[\s!?.]*$/i.test(clean)) {
+        const reply = isTa
+          ? 'மகிழ்ச்சி! வேறு ஏதாவது மாற்றம் வேண்டுமா?'
+          : 'You are welcome! Let me know what you would like to do next.';
+        speakReply(reply, effectiveLang);
+        return;
+      }
+
       const matchedBgSkill = detectBackgroundSkill(clean);
 
       if (matchedBgSkill) {
@@ -900,6 +993,9 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   }, [dispatchSpokenTranscript, onNotify, releaseMediaAndSocket, stopSession]);
 
   const startSession = async () => {
+    // Synchronously unlock Web AudioContext inside user gesture so async Tamil TTS never gets blocked by browser autoplay policy
+    unlockVoiceAudioContext();
+
     if (status !== 'idle') {
       stopSession();
       return;

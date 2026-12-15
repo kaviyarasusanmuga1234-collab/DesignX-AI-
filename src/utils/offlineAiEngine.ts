@@ -119,8 +119,32 @@ export async function pingLlamafileServer(customUrl?: string): Promise<{
 }
 
 let activeTtsAudio: HTMLAudioElement | null = null;
+let sharedTtsAudioCtx: AudioContext | null = null;
+let activeTtsSource: AudioBufferSourceNode | null = null;
 let ttsSpeakingFlag = false;
 let ttsPlaybackId = 0;
+
+/**
+ * Call synchronously inside a click/tap handler (e.g. Mic button click) so browsers
+ * unlock Web Audio playback for subsequent async Tamil/English neural TTS responses.
+ */
+export function unlockVoiceAudioContext(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!sharedTtsAudioCtx || sharedTtsAudioCtx.state === 'closed') {
+      sharedTtsAudioCtx = new AudioCtx();
+    }
+    if (sharedTtsAudioCtx.state === 'suspended') {
+      void sharedTtsAudioCtx.resume();
+    }
+  } catch {
+    // ignore
+  }
+}
 
 export function isTtsAudioPlaying(): boolean {
   if (ttsSpeakingFlag) return true;
@@ -133,6 +157,15 @@ export function isTtsAudioPlaying(): boolean {
 export function stopVibeVoiceSpeech(): void {
   ttsPlaybackId += 1;
   ttsSpeakingFlag = false;
+  if (activeTtsSource) {
+    try {
+      activeTtsSource.stop();
+      activeTtsSource.disconnect();
+    } catch {
+      // ignore
+    }
+    activeTtsSource = null;
+  }
   if (activeTtsAudio) {
     try {
       activeTtsAudio.pause();
@@ -149,6 +182,16 @@ export function stopVibeVoiceSpeech(): void {
       // ignore
     }
   }
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
 }
 
 export interface SpeakOptions {
@@ -222,8 +265,8 @@ function speakViaBrowserSynthesis(
 
 /**
  * VibeVoice + Neural Gemini TTS Speech Synthesizer
- * Uses Gemini 3.8 Flash Lite TTS (/api/voice-tts) for crisp Tamil & English neural speech
- * (fixing silent/missing ta-IN voices in desktop browsers & Vercel), with browser Web Speech fallback.
+ * Uses Gemini 3.8 Flash Lite TTS (/api/voice-tts) played through an unlocked AudioContext
+ * so Tamil & English neural voice ALWAYS plays cleanly on Chrome/Edge/Vercel without autoplay blocks.
  */
 export function speakWithVibeVoice(
   text: string,
@@ -252,7 +295,7 @@ export function speakWithVibeVoice(
           ? 'Zephyr'
           : speaker === 'Echo Tech'
             ? 'Fenrir'
-            : 'Puck';
+            : 'Zephyr';
 
     void (async () => {
       try {
@@ -269,6 +312,36 @@ export function speakWithVibeVoice(
             fallback?: boolean;
           };
           if (data?.audioBase64 && !data.fallback && ttsPlaybackId === token) {
+            // Primary path: play via unlocked Web AudioContext (immune to Chrome async autoplay blocks)
+            try {
+              unlockVoiceAudioContext();
+              if (sharedTtsAudioCtx) {
+                if (sharedTtsAudioCtx.state === 'suspended') {
+                  await sharedTtsAudioCtx.resume();
+                }
+                const decoded = await sharedTtsAudioCtx.decodeAudioData(
+                  base64ToArrayBuffer(data.audioBase64)
+                );
+                if (ttsPlaybackId !== token) return;
+                const source = sharedTtsAudioCtx.createBufferSource();
+                source.buffer = decoded;
+                source.connect(sharedTtsAudioCtx.destination);
+                activeTtsSource = source;
+                source.onended = () => {
+                  if (ttsPlaybackId === token) {
+                    ttsSpeakingFlag = false;
+                    activeTtsSource = null;
+                    options?.onEnd?.();
+                  }
+                };
+                source.start(0);
+                return;
+              }
+            } catch {
+              // Fall through to HTMLAudioElement playback
+            }
+
+            // Secondary path: HTMLAudioElement
             const audio = new Audio(
               `data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`
             );

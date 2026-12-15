@@ -73,6 +73,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   const body = parseBody(req.body) as {
     transcript?: string;
     lang?: string;
+    history?: Array<{ role: 'user' | 'assistant'; text: string }>;
     studioContext?: {
       activeDevice?: string;
       frameWidth?: number;
@@ -92,7 +93,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
   const requestedLang = String(body.lang || 'en-US').trim();
   const hasTamilScript = /[\u0B80-\u0BFF]/.test(transcript);
-  const isTamilMode = requestedLang === 'ta-IN' || hasTamilScript;
+  const hasTanglishCue =
+    /\b(vanakkam|epdi|eppadi|irukka|irukkinga|pesu|tamil|sollu|pannu|maathu|venum|podu|vaingo|kodu|enna|yaaru|nanri|nandri)\b/i.test(
+      transcript
+    );
+  const isTamilMode = requestedLang === 'ta-IN' || hasTamilScript || hasTanglishCue;
 
   const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
   if (!apiKey) {
@@ -123,13 +128,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
           .join('\n')
       : '- (none listed)';
 
+    const historyText =
+      Array.isArray(body.history) && body.history.length
+        ? body.history
+            .slice(-6)
+            .map((h) => `${h.role === 'assistant' ? 'Jarvis' : 'User'}: ${String(h.text || '').slice(0, 180)}`)
+            .join('\n')
+        : '';
+
     const languageRule = isTamilMode
       ? `LANGUAGE RULE (CRITICAL):
-- The user's active voice language is TAMIL (ta-IN). Even if speech-to-text transcribed Tamil/Tanglish phrases using English words (e.g. "button color red maathu" or "make login button blue"), you MUST write "spokenReply" in natural, friendly, conversational TAMIL SCRIPT (தமிழ்), 1 short sentence max (e.g., "பட்டன் நிறத்தை சிவப்பாக மாற்றிவிட்டேன்.").`
+- The user is communicating in TAMIL (ta-IN / Tamil / Tanglish).
+- You MUST ALWAYS write "spokenReply" in natural, warm, friendly, fluent TAMIL SCRIPT (தமிழ்), 1-2 short natural sentences! Never reply in English when Tamil mode is active.
+- Example conversational replies: "வணக்கம்! நான் உங்கள் டிசைன் அசிஸ்டன்ட் ஜார்விஸ். இன்று என்ன டிசைன் செய்யலாம்?", "பட்டன் நிறத்தை சிவப்பாக மாற்றிவிட்டேன்."`
       : `LANGUAGE RULE:
-- Write "spokenReply" in natural, warm conversational English (1 concise sentence confirming the exact action applied).`;
+- Write "spokenReply" in natural, warm conversational English (1-2 short sentences).`;
 
-    const systemPrompt = `You are Jarvis, the unrestricted AI Design Architect inside DesignX Studio.
+    const systemPrompt = `You are Jarvis, the unrestricted AI Design Architect & Conversational Voice Assistant inside DesignX Studio.
 You have FULL PERMISSIONS across every tool, canvas element, frame, media background, theme engine, animation studio, JS script attachment, input validation, color replacement, security upgrade, and project runner — identical to Gemini Live Studio.
 
 ${languageRule}
@@ -145,18 +160,18 @@ Full Tool Catalog (use exact names & valid JSON argsJson):
 1. "generate_custom_design": { "prompt": string, "device"?: "mobile"|"tablet"|"laptop"|"desktop" } — Brand-new multi-screen website or app tailored to the prompt (leave device empty to match user's active frame).
 2. "reverse_engineer_url": { "url": string, "notes"?: string } — Analyze a public website URL and recreate editable UI on canvas.
 3. "redesign_or_rebuild_page": { "stylePrompt": string, "mode"?: "redesign"|"rebuild" } — Totally restyle/rebuild the active page.
-4. "update_selected_component_ai": { "instruction": string } — Style/modify ONLY the targeted or selected component (color, background, text, border radius, shadow, glassmorphism, font, size, Tamil or English instruction). Use this or "update_selected_style" or "self_update_canvas" for precise UI edits!
+4. "update_selected_component_ai": { "instruction": string } — Style/modify ONLY the targeted or selected component (color, background, text, border radius, shadow, glassmorphism, font, size).
 5. "update_selected_style": { "text"?: string, "backgroundColor"?: string, "color"?: string, "borderRadius"?: number, "textGlowColor"?: string, "textGlowIntensity"?: number, "fontSize"?: number, "fontFamily"?: string, "glassmorphism"?: boolean, "neumorphism"?: boolean } — Instant direct style patch on the selected/matched button/element.
-6. "bulk_update_matching_elements": { "scope": "project"|"page"|"selected", "textMatch"?: string, "typeMatch"?: string, "fontSize"?: number, "fontSizeDelta"?: number, "scaleFactor"?: number, "color"?: string, "backgroundColor"?: string, "fontFamily"?: string } — Update all matching titles/buttons/labels at once.
-7. "generate_and_set_background": { "targetType"?: "element"|"frame", "elementNameMatch"?: string, "prompt": string } — Generate custom AI background image inside a frame or element (only for image/photo/wallpaper requests, NOT flat colors).
+6. "bulk_update_matching_elements": { "scope": "project"|"page"|"selected", "textMatch"?: string, "typeMatch"?: string, "fontSize"?: number, "fontSizeDelta"?: number, "scaleFactor"?: number, "color"?: string, "backgroundColor"?: string, "fontFamily"?: string }
+7. "generate_and_set_background": { "targetType"?: "element"|"frame", "elementNameMatch"?: string, "prompt": string }
 8. "set_element_media_or_link": { "elementNameMatch"?: string, "backgroundImage"?: string, "backgroundVideo"?: string, "backgroundAudio"?: string, "linkUrl"?: string }
 9. "self_update_canvas": { "instruction": string } — Complex frame/canvas edits (frame background color, multi-element layout, rearrange, resize, add/modify multiple parts).
 10. "add_ui_component": { "elementType": "button"|"text"|"card"|"input"|"password"|"navbar"|"header"|"footer"|"sidebar"|"chart"|"table"|"form"|"modal"|"tabs"|"image"|"svg"|"rectangle"|"circle", "label"?: string, "backgroundColor"?: string, "linkUrl"?: string }
 11. "delete_page_or_element": { "target": "page"|"frame"|"element", "nameMatch"?: string }
-12. "apply_design_theme": { "theme": string, "prompt"?: string } — Apply ANY visual theme (Spider-Man, Iron Man, Tree/Forest, Glassmorphism, Cyberpunk, Luxury, Neon, Tamil Classic, etc.).
+12. "apply_design_theme": { "theme": string, "prompt"?: string }
 13. "toggle_auto_layout": { "enabled": boolean, "mode"?: "flex-col"|"flex-row"|"grid", "gap"?: number }
 14. "add_element_animation": { "entrance": string, "hover"?: string, "applyToFrame"?: boolean }
-15. "create_custom_ai_animation": { "prompt": string, "elementNameMatch"?: string } — Custom CSS keyframes / FX animation.
+15. "create_custom_ai_animation": { "prompt": string, "elementNameMatch"?: string }
 16. "connect_prototype_frames": { "fromElementName"?: string, "toFrameName"?: string, "transition"?: string }
 17. "reflow_design_to_device": { "device": "mobile"|"tablet"|"laptop"|"desktop", "scope": "frame"|"page"|"project" }
 18. "harden_website_security": { "instruction"?: string }
@@ -166,16 +181,16 @@ Full Tool Catalog (use exact names & valid JSON argsJson):
 22. "set_input_validation": { "elementNameMatch"?: string, "mode": "any"|"numbers"|"text"|"alphanumeric"|"email-at"|"custom", "requiredChars"?: string, "errorMessage"?: string }
 23. "replace_color": { "findColor": string, "replaceColor": string, "scope": "page"|"project" }
 24. "run_project_in_studio": { "action": "run_project"|"run_file"|"live_preview"|"view_file"|"open_terminal"|"fix_errors"|"analyze_and_generate_ui", "filePath"?: string }
-25. "run_background_ai_skill": { "skill"?: "detector"|"coder"|"promax"|"layers"|"chat"|"research"|"document"|"transcribe"|"site"|"offline", "prompt": string, "speakReply": true } — Use for general questions, coding Q&A, research, or anything conversational/analytical.
+25. "run_background_ai_skill": { "skill": "detector"|"coder"|"promax"|"layers"|"research"|"document", "prompt": string, "speakReply": false } — ONLY for specialized skills (SVG layers, UX Pro Max audit, Claude Coder, AI text detector, web research, document analysis). NEVER use this for normal greetings or conversational Q&A!
 
-INTENT ACCURACY RULES:
-- Understand Tamil, Tanglish (e.g. "button color red pannu", "background black vaingo", "login page create pannu", "spiderman theme podu", "text change pannu"), and English accurately.
-- For simple color/style edits on a button/card/text when user names a specific element or has one selected, prefer "update_selected_style" (for direct hex/radius/font changes on selected element) or "update_selected_component_ai" (when referring by instruction or element name). Use concrete hex codes (e.g. Red="#EF4444", Blue="#3B82F6", Green="#10B981", Purple="#7C3AED", Orange="#F97316", Pink="#EC4899", Yellow="#FACC15", Black="#090D16", White="#FFFFFF").
-- For frame/screen background color changes (e.g. "பேக்ரவுண்ட் கலர் ப்ளூ மாத்து", "make page background dark"), use "self_update_canvas" with a clear English instruction!
-- Never return an empty "toolCalls" array if the user is asking to inspect, modify, create, style, theme, animate, or ask a question ("run_background_ai_skill").
+CONVERSATION vs ACTION RULES (CRITICAL):
+- If the user is greeting you, chatting, asking who you are, asking what you can do, asking a general question, or just talking in Tamil/English WITHOUT requesting a canvas change, return "toolCalls": [] and put your full, helpful, natural spoken answer directly inside "spokenReply"!
+- If the user asks to edit, create, style, recolor, theme, animate, add, delete, reflow, or run the project, include the exact matching tool call(s) in "toolCalls" AND confirm clearly in "spokenReply".
+- Use concrete hex codes for color requests (Red="#EF4444", Blue="#3B82F6", Green="#10B981", Purple="#7C3AED", Orange="#F97316", Pink="#EC4899", Yellow="#FACC15", Black="#090D16", White="#FFFFFF").
+- For frame/screen background color changes (e.g. "பேக்ரவுண்ட் கலர் ப்ளூ மாத்து"), use "self_update_canvas" with a clear English instruction!
 Return ONLY valid JSON: { "spokenReply": string, "toolCalls": [{ "name": string, "argsJson": string }] }.`;
 
-    const contents = `Voice input (${requestedLang}): "${transcript}"`;
+    const contents = `${historyText ? `Recent Conversation:\n${historyText}\n\n` : ''}Voice input (${requestedLang}): "${transcript}"`;
     const baseSchema = {
       type: Type.OBJECT,
       properties: {
@@ -201,6 +216,7 @@ Return ONLY valid JSON: { "spokenReply": string, "toolCalls": [{ "name": string,
     const attempts: Array<{ model: string; useSchema: boolean; useThinking: boolean }> = [
       { model: 'gemini-4-hydrogen', useSchema: true, useThinking: true },
       { model: 'gemini-4-argon', useSchema: true, useThinking: true },
+      { model: 'gemini-4-carbon', useSchema: true, useThinking: false },
       { model: 'gemini-3.5-flash-lite', useSchema: true, useThinking: false },
       { model: 'gemini-3.5-flash-lite', useSchema: false, useThinking: false },
     ];
@@ -222,7 +238,7 @@ Return ONLY valid JSON: { "spokenReply": string, "toolCalls": [{ "name": string,
         break;
       } catch (err) {
         lastErr = err;
-        await new Promise((r) => setTimeout(r, 200));
+        await new Promise((r) => setTimeout(r, 320));
       }
     }
     if (!response) {

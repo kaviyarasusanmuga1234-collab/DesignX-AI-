@@ -42,6 +42,10 @@
       "destination": "/api/voice-command"
     },
     {
+      "source": "/api/voice-tts",
+      "destination": "/api/voice-tts"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/index"
     },

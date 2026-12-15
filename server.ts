@@ -25,6 +25,7 @@ import {
 import { optionalAuth, type AuthenticatedRequest } from './src/middleware/auth.ts';
 import { registerIdxPreviewRoutes } from './src/server/idxPreviewServer.ts';
 import voiceCommandHandler from './api/voice-command.ts';
+import voiceTtsHandler from './api/voice-tts.ts';
 
 const __dirname =
   typeof import.meta?.url === 'string' && import.meta.url
@@ -40,63 +41,8 @@ app.use(express.json({ limit: '35mb' }));
 app.post('/api/voice-command', (req, res) => {
   void voiceCommandHandler(req, res);
 });
-app.post('/api/voice-tts', async (req, res) => {
-  const text = String(req.body?.text || '').trim();
-  const langRaw = String(req.body?.lang || '').trim();
-  const isTamil = langRaw === 'ta-IN' || /[\u0B80-\u0BFF]/.test(text);
-  const voice = String(req.body?.voice || 'Zephyr').trim();
-
-  if (!text) {
-    return res.status(400).json({ error: 'Missing text to synthesize.' });
-  }
-
-  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
-  if (!apiKey) {
-    return res.status(200).json({ fallback: true });
-  }
-
-  try {
-    const audioAi = getLiveAI();
-    const interaction = await audioAi.interactions.create({
-      model: 'gemini-3.8-flash-lite-tts',
-      input: [
-        {
-          type: 'text',
-          text: text.slice(0, 600),
-          annotations: [
-            {
-              type: 'speech_metadata',
-              style: isTamil
-                ? 'Warm, natural, crystal-clear conversational Tamil studio assistant'
-                : 'Warm, concise, helpful AI studio assistant',
-            },
-          ],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [
-          {
-            language: isTamil ? 'ta-IN' : 'en-US',
-            voice: ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'].includes(voice) ? voice : 'Zephyr',
-          },
-        ],
-      },
-      store: false,
-    });
-
-    const audioData = interaction.output_audio?.data;
-    if (!audioData) {
-      return res.status(200).json({ fallback: true });
-    }
-    return res.status(200).json({
-      audioBase64: audioData,
-      mimeType: interaction.output_audio?.mime_type || 'audio/wav',
-    });
-  } catch (err) {
-    console.warn('Voice TTS fallback active:', err instanceof Error ? err.message : String(err));
-    return res.status(200).json({ fallback: true });
-  }
+app.post('/api/voice-tts', (req, res) => {
+  void voiceTtsHandler(req, res);
 });
 app.get('/api/health', (_req, res) => {
   const hasKey = Boolean((process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim());
@@ -927,25 +873,53 @@ app.post('/api/ai/chat', optionalAuth, async (req: AuthenticatedRequest, res) =>
     const safeModel =
       model === 'gemini-3.5-flash-lite' ? 'gemini-3.5-flash-lite' : 'gemini-4-hydrogen';
 
+    const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+    if (!apiKey) {
+      res.status(200).json({
+        text: 'GEMINI_API_KEY is not configured yet in environment variables.',
+        model: safeModel,
+        sources: [],
+        fallback: true,
+      });
+      return;
+    }
+
     const ai = getAI();
     const contents = messages.map((m: { role: string; text: string }) => ({
       role: m.role === 'model' ? 'model' : 'user',
       parts: [{ text: String(m.text || '') }],
     }));
 
-    const config: Record<string, unknown> = {
-      systemInstruction: systemPrompt,
-    };
-
+    let response;
     if (useSearch) {
-      config.tools = [{ googleSearch: {} }];
+      try {
+        response = await ai.models.generateContent({
+          model: safeModel,
+          contents,
+          config: {
+            systemInstruction: systemPrompt,
+            tools: [{ googleSearch: {} }],
+          },
+        });
+      } catch {
+        // Search grounding may be quota-limited on free tier — retry cleanly without search tool
+        response = await generateContentWithQuotaFallback(ai, {
+          model: safeModel,
+          contents,
+          config: {
+            systemInstruction: systemPrompt,
+          },
+        });
+      }
+    } else {
+      response = await generateContentWithQuotaFallback(ai, {
+        model: safeModel,
+        contents,
+        config: {
+          systemInstruction: systemPrompt,
+        },
+      });
     }
-
-    const response = await ai.models.generateContent({
-      model: safeModel,
-      contents,
-      config,
-    });
 
     const candidate = response.candidates?.[0];
     const groundingChunks = candidate?.groundingMetadata?.groundingChunks || [];
@@ -980,9 +954,18 @@ app.post('/api/ai/chat', optionalAuth, async (req: AuthenticatedRequest, res) =>
       sources,
     });
   } catch (err) {
-    console.error('AI chat error:', err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Chat request failed',
+    console.warn('AI chat fallback active:', err instanceof Error ? err.message : String(err));
+    const lastUserText = Array.isArray(req.body?.messages)
+      ? String(req.body.messages[req.body.messages.length - 1]?.text || '')
+      : '';
+    const isTamil = /[\u0B80-\u0BFF]/.test(lastUserText);
+    res.status(200).json({
+      text: isTamil
+        ? 'மன்னிக்கவும், AI சேவையில் தற்காலிக அதிக பயன்பாடு உள்ளது. சிறிது நேரத்தில் மீண்டும் முயற்சிக்கவும்.'
+        : 'AI service is temporarily busy. Please try again in a moment.',
+      model: 'fallback',
+      sources: [],
+      fallback: true,
     });
   }
 });
@@ -997,21 +980,34 @@ app.post('/api/ai/research', optionalAuth, async (req: AuthenticatedRequest, res
     }
 
     const ai = getAI();
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Conduct thorough, up-to-date UX/product/market research using Google Search on the following topic:
+    const researchPrompt = `Conduct thorough, up-to-date UX/product/market research on the following topic:
 "${topic}"
 
 Structure your findings clearly with:
 1. Executive Summary (2-3 sentences)
 2. Key Trends & Benchmarks (4-5 crisp bullet points with data/examples)
 3. UI/UX Design Recommendations for our canvas (3-4 actionable layout/component suggestions)
-4. Risks & Considerations`,
-      config: {
-        tools: [{ googleSearch: {} }],
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-      },
-    });
+4. Risks & Considerations`;
+
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: researchPrompt,
+        config: {
+          tools: [{ googleSearch: {} }],
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    } catch {
+      response = await generateContentWithQuotaFallback(ai, {
+        model: 'gemini-4-hydrogen',
+        contents: researchPrompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+    }
 
     const candidate = response.candidates?.[0];
     const groundingChunks = candidate?.groundingMetadata?.groundingChunks || [];
@@ -1041,9 +1037,13 @@ Structure your findings clearly with:
       searchQueries,
     });
   } catch (err) {
-    console.error('Research error:', err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Research request failed',
+    console.warn('Research error:', err instanceof Error ? err.message : String(err));
+    res.status(200).json({
+      topic: String(req.body?.topic || ''),
+      report: 'Research service is temporarily busy. Please try again in a moment.',
+      sources: [],
+      searchQueries: [],
+      fallback: true,
     });
   }
 });
