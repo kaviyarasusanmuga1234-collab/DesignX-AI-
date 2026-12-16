@@ -812,27 +812,32 @@ function buildEditableElementsForScreen(
       fy += 64;
     });
 
-    makeEl(
-      'button',
-      innerX,
-      fy + 8,
-      fieldW,
-      48,
-      'Primary Auth Submit',
-      {
-        fillType: 'solid',
-        backgroundColor: palette.primary,
-        borderWidth: 0,
-        borderRadius: 12,
-        color: '#FFFFFF',
-        fontSize: 14,
-        fontWeight: 700,
-        textAlign: 'center',
-      },
-      { text: screen.buttons[0] || 'Continue' }
-    );
+    const authButtons = screen.buttons.length > 0 ? screen.buttons.slice(0, 3) : ['Login', 'Continue with Google'];
+    authButtons.forEach((btnText, bIdx) => {
+      const isPrimary = bIdx === 0;
+      makeEl(
+        'button',
+        innerX,
+        fy + 8 + bIdx * 58,
+        fieldW,
+        48,
+        bIdx === 0 ? 'Login Button' : `Action Button ${bIdx + 1}`,
+        {
+          fillType: 'solid',
+          backgroundColor: isPrimary ? palette.primary : (isDark ? '#1E293B' : '#FFFFFF'),
+          borderColor: isPrimary ? 'transparent' : palette.border,
+          borderWidth: isPrimary ? 0 : 1,
+          borderRadius: 12,
+          color: isPrimary ? '#FFFFFF' : palette.text,
+          fontSize: 14,
+          fontWeight: 700,
+          textAlign: 'center',
+        },
+        { text: btnText }
+      );
+    });
 
-    cursorY += cardH + 40;
+    cursorY += cardH + 50 + authButtons.length * 16;
     return { elements: els, contentHeight: Math.max(height, cursorY) };
   }
 

@@ -404,6 +404,15 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
+            <button
+              type="button"
+              onClick={onOpenFolderImport}
+              title="Add Sections / Import React Project"
+              className="px-2 py-1 rounded bg-gradient-to-r from-violet-600/30 to-cyan-500/30 hover:from-violet-600/45 hover:to-cyan-500/45 border border-violet-400/40 text-violet-100 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3 h-3 text-cyan-300" />
+              <span>Add Sections</span>
+            </button>
             {onOpenTerminalAtPath && (
               <button
                 type="button"
@@ -510,10 +519,11 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
           <button
             type="button"
             onClick={onAnalyzeAndGenerateUi}
-            className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-violet-600/30 to-fuchsia-600/30 hover:from-violet-600/45 hover:to-fuchsia-600/45 border border-violet-400/40 text-violet-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
+            className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600/40 via-fuchsia-600/40 to-cyan-500/40 hover:brightness-110 border border-violet-400/50 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all shadow cursor-pointer"
+            title="Convert imported HTML/React login page into fully editable Canva canvas elements to resize buttons, change colors, and edit via right-click"
           >
-            <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
-            <span>Deep Analyze UI → Editable Frames</span>
+            <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" />
+            <span>Canva Redesign Mode (Resize Buttons)</span>
           </button>
         )}
         <div className={isImported && onDeleteImportedFolder ? 'grid grid-cols-2 gap-1.5' : ''}>
