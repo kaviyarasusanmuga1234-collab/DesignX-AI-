@@ -199,10 +199,84 @@ function hasVisibleBoxSurface(cs: CSSStyleDeclaration): boolean {
   const grad = isGradientBg(cs.backgroundImage);
   const bgVisible = isColorVisible(cs.backgroundColor);
   const borderTop = parseFloat(cs.borderTopWidth) > 0 && isColorVisible(cs.borderTopColor);
+  const borderRight = parseFloat(cs.borderRightWidth) > 0 && isColorVisible(cs.borderRightColor);
+  const borderBottom = parseFloat(cs.borderBottomWidth) > 0 && isColorVisible(cs.borderBottomColor);
   const borderLeft = parseFloat(cs.borderLeftWidth) > 0 && isColorVisible(cs.borderLeftColor);
   const hasShadow = Boolean(cs.boxShadow && cs.boxShadow !== 'none');
   const hasBgUrl = Boolean(cs.backgroundImage && /url\(/i.test(cs.backgroundImage));
-  return Boolean(grad || bgVisible || borderTop || borderLeft || hasShadow || hasBgUrl);
+  return Boolean(grad || bgVisible || borderTop || borderRight || borderBottom || borderLeft || hasShadow || hasBgUrl);
+}
+
+function readSideBorders(cs: CSSStyleDeclaration) {
+  const btW = isColorVisible(cs.borderTopColor) ? Math.round(parseFloat(cs.borderTopWidth) || 0) : 0;
+  const brW = isColorVisible(cs.borderRightColor) ? Math.round(parseFloat(cs.borderRightWidth) || 0) : 0;
+  const bbW = isColorVisible(cs.borderBottomColor) ? Math.round(parseFloat(cs.borderBottomWidth) || 0) : 0;
+  const blW = isColorVisible(cs.borderLeftColor) ? Math.round(parseFloat(cs.borderLeftWidth) || 0) : 0;
+  const btC = btW > 0 ? cssColorToHex(cs.borderTopColor, '#CBD5E1') : 'transparent';
+  const brC = brW > 0 ? cssColorToHex(cs.borderRightColor, '#CBD5E1') : 'transparent';
+  const bbC = bbW > 0 ? cssColorToHex(cs.borderBottomColor, '#CBD5E1') : 'transparent';
+  const blC = blW > 0 ? cssColorToHex(cs.borderLeftColor, '#CBD5E1') : 'transparent';
+  const uniform = btW === brW && btW === bbW && btW === blW && btC === brC && btC === bbC && btC === blC;
+  const maxW = Math.max(btW, brW, bbW, blW);
+  const primaryColor = btC !== 'transparent' ? btC : bbC !== 'transparent' ? bbC : brC !== 'transparent' ? brC : blC !== 'transparent' ? blC : '#CBD5E1';
+  const bStyleRaw = (cs.borderTopStyle || cs.borderBottomStyle || cs.borderLeftStyle || 'solid').toLowerCase();
+  const borderStyle: ElementStyle['borderStyle'] =
+    bStyleRaw === 'dashed' ? 'dashed' : bStyleRaw === 'dotted' ? 'dotted' : 'solid';
+  return {
+    borderWidth: uniform ? btW : maxW,
+    borderColor: primaryColor,
+    borderStyle,
+    ...(uniform
+      ? {}
+      : {
+          borderTopWidth: btW,
+          borderRightWidth: brW,
+          borderBottomWidth: bbW,
+          borderLeftWidth: blW,
+          borderTopColor: btC,
+          borderRightColor: brC,
+          borderBottomColor: bbC,
+          borderLeftColor: blC,
+        }),
+  };
+}
+
+function readSidePadding(cs: CSSStyleDeclaration) {
+  const pt = Math.max(0, Math.round(parseFloat(cs.paddingTop) || 0));
+  const pr = Math.max(0, Math.round(parseFloat(cs.paddingRight) || 0));
+  const pb = Math.max(0, Math.round(parseFloat(cs.paddingBottom) || 0));
+  const pl = Math.max(0, Math.round(parseFloat(cs.paddingLeft) || 0));
+  return {
+    padding: Math.round((pt + pr + pb + pl) / 4),
+    paddingTop: pt,
+    paddingRight: pr,
+    paddingBottom: pb,
+    paddingLeft: pl,
+  };
+}
+
+function resolveEffectiveJustify(cs: CSSStyleDeclaration): 'flex-start' | 'center' | 'flex-end' {
+  const disp = cs.display || '';
+  if (disp.includes('flex') || disp.includes('grid')) {
+    const jc = (cs.justifyContent || '').toLowerCase();
+    if (jc.includes('center')) return 'center';
+    if (jc.includes('end') || jc === 'right') return 'flex-end';
+    if (jc.includes('start') || jc === 'left') return 'flex-start';
+  }
+  const ta = (cs.textAlign || '').toLowerCase();
+  if (ta === 'center') return 'center';
+  if (ta === 'right' || ta === 'end') return 'flex-end';
+  return 'flex-start';
+}
+
+function resolveEffectiveAlign(cs: CSSStyleDeclaration): 'flex-start' | 'center' | 'flex-end' {
+  const disp = cs.display || '';
+  if (disp.includes('flex') || disp.includes('grid')) {
+    const ai = (cs.alignItems || '').toLowerCase();
+    if (ai.includes('center')) return 'center';
+    if (ai.includes('end')) return 'flex-end';
+  }
+  return 'flex-start';
 }
 
 function hasOnlyInlineOrTextChildren(el: Element): boolean {
@@ -248,14 +322,22 @@ function measureDirectTextNodes(
       const fontWeight = parseInt(cs.fontWeight, 10) || (cs.fontWeight === 'bold' ? 700 : 400);
       const linePx = parseFloat(cs.lineHeight);
       const lineHeight = Number.isFinite(linePx) && fontSize > 0 ? Math.round((linePx / fontSize) * 100) / 100 : 1.4;
+      const letterPx = parseFloat(cs.letterSpacing);
+      const letterSpacing = Number.isFinite(letterPx) ? Math.round(letterPx * 10) / 10 : 0;
+      const isSingleLine = r.height <= Math.max(20, fontSize * 1.75) && !raw.includes('\n');
+      const align = mapTextAlign(cs.textAlign);
+      const exactX = Math.round(r.left - originX);
+      const exactY = Math.round(r.top - originY);
+      const exactW = Math.max(6, Math.ceil(r.width + (isSingleLine ? 2 : 1)));
+      const exactH = Math.max(12, Math.ceil(r.height));
       out.push({
         id: uid('el'),
         type: 'text',
         name: raw.slice(0, 28),
-        x: Math.round(r.left - originX),
-        y: Math.round(r.top - originY),
-        width: Math.max(16, Math.ceil(r.width + 6)),
-        height: Math.max(18, Math.ceil(r.height + 2)),
+        x: exactX,
+        y: exactY,
+        width: exactW,
+        height: exactH,
         rotation: 0,
         opacity: parseFloat(cs.opacity) || 1,
         visible: true,
@@ -269,7 +351,11 @@ function measureDirectTextNodes(
           fontSize,
           fontWeight,
           lineHeight,
-          textAlign: mapTextAlign(cs.textAlign),
+          letterSpacing,
+          textAlign: align,
+          justifyContent: align === 'center' ? 'center' : align === 'right' ? 'flex-end' : 'flex-start',
+          alignItems: isSingleLine ? 'center' : 'flex-start',
+          whiteSpace: isSingleLine ? 'nowrap' : 'normal',
           textDecoration: /underline/i.test(cs.textDecorationLine) ? 'underline' : 'none',
         }),
         props: {
@@ -278,10 +364,10 @@ function measureDirectTextNodes(
           sourceSelector: parentSelector,
           sourceTag: el.tagName.toLowerCase(),
           sourceOrigRect: {
-            x: Math.round(r.left - originX),
-            y: Math.round(r.top - originY),
-            width: Math.max(16, Math.ceil(r.width + 6)),
-            height: Math.max(18, Math.ceil(r.height + 2)),
+            x: exactX,
+            y: exactY,
+            width: exactW,
+            height: exactH,
           },
         },
         animation: {
@@ -371,12 +457,12 @@ export function extractFrameFromDomDocument(
     }
 
     const rect = el.getBoundingClientRect();
-    if (rect.width < 1.5 || rect.height < 1.5) return;
+    if (rect.width < 0.5 || rect.height < 0.5) return;
 
     const x = Math.round(rect.left - originX);
     const y = Math.round(rect.top - originY);
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
     const selector = computeCssSelector(el, doc);
     const opacity = clampNum(parseFloat(cs.opacity) || 1, 0.05, 1);
     const fontSize = Math.round(parseFloat(cs.fontSize)) || 14;
@@ -387,16 +473,13 @@ export function extractFrameFromDomDocument(
       Number.isFinite(linePx) && fontSize > 0
         ? Math.round((linePx / fontSize) * 100) / 100
         : 1.4;
-    const borderWidth = isColorVisible(cs.borderTopColor)
-      ? Math.round(parseFloat(cs.borderTopWidth) || 0)
-      : 0;
-    const borderColor = isColorVisible(cs.borderTopColor)
-      ? cssColorToHex(cs.borderTopColor, '#CBD5E1')
-      : '#CBD5E1';
+    const letterPx = parseFloat(cs.letterSpacing);
+    const letterSpacing = Number.isFinite(letterPx) ? Math.round(letterPx * 10) / 10 : 0;
+    const sideBorders = readSideBorders(cs);
+    const borderWidth = sideBorders.borderWidth;
+    const borderColor = sideBorders.borderColor;
     const borderRadius = Math.round(parseFloat(cs.borderTopLeftRadius) || 0);
-    const padding = Math.round(
-      Math.max(parseFloat(cs.paddingLeft) || 0, parseFloat(cs.paddingTop) || 0)
-    );
+    const sidePadding = readSidePadding(cs);
     const shadow = cs.boxShadow && cs.boxShadow !== 'none' ? cs.boxShadow : 'none';
     const gradType = isGradientBg(cs.backgroundImage);
     const bgHex = cssColorToHex(cs.backgroundColor, 'transparent');
@@ -405,6 +488,10 @@ export function extractFrameFromDomDocument(
       : bgHex !== 'transparent'
         ? 'solid'
         : 'none';
+    const cssTextAlign = mapTextAlign(cs.textAlign);
+    const effJustify = resolveEffectiveJustify(cs);
+    const effAlign = resolveEffectiveAlign(cs);
+    const isOneLine = h <= Math.max(22, fontSize * 1.75) && !(el.textContent || '').includes('\n');
 
     const origRect = { x, y, width: w, height: h };
 
@@ -428,10 +515,15 @@ export function extractFrameFromDomDocument(
         style: buildDefaultStyle({
           fillType: bgHex !== 'transparent' ? 'solid' : 'none',
           backgroundColor: bgHex,
-          borderWidth,
-          borderColor,
+          ...sideBorders,
           borderRadius,
           shadow,
+          imageObjectFit:
+            cs.objectFit === 'contain'
+              ? 'contain'
+              : cs.objectFit === 'fill'
+                ? 'fill'
+                : 'cover',
         }),
         props: {
           imageSrc: src,
@@ -538,8 +630,8 @@ export function extractFrameFromDomDocument(
           name: labelText,
           x,
           y,
-          width: Math.max(w, 120),
-          height: Math.max(h, 24),
+          width: Math.max(w, 20),
+          height: Math.max(h, 20),
           rotation: 0,
           opacity,
           visible: true,
@@ -598,16 +690,19 @@ export function extractFrameFromDomDocument(
             fillType: fillType === 'none' ? 'solid' : fillType,
             backgroundColor: bgHex === 'transparent' ? '#6250E5' : bgHex,
             gradient: gradType ? cs.backgroundImage : 'linear-gradient(135deg, #6D4AFF 0%, #22D3EE 100%)',
-            borderWidth,
-            borderColor,
+            ...sideBorders,
             borderRadius,
             shadow,
-            padding: Math.min(padding, 16),
+            ...sidePadding,
             color: cssColorToHex(cs.color, '#FFFFFF'),
             fontFamily,
             fontSize,
             fontWeight,
-            textAlign: 'center',
+            letterSpacing,
+            textAlign: effJustify === 'flex-start' ? 'left' : effJustify === 'flex-end' ? 'right' : 'center',
+            justifyContent: effJustify,
+            alignItems: effAlign,
+            whiteSpace: isOneLine ? 'nowrap' : 'normal',
           }),
           props: {
             text: btnLabel,
@@ -684,10 +779,9 @@ export function extractFrameFromDomDocument(
           style: buildDefaultStyle({
             fillType: bgHex !== 'transparent' ? 'solid' : 'none',
             backgroundColor: bgHex,
-            borderWidth: borderWidth || 1,
-            borderColor: borderWidth ? borderColor : '#CBD5E1',
+            ...sideBorders,
             borderRadius,
-            padding: Math.min(padding || 10, 14),
+            ...sidePadding,
             color: cssColorToHex(cs.color, '#1E293B'),
             fontFamily,
             fontSize,
@@ -732,16 +826,17 @@ export function extractFrameFromDomDocument(
         locked: false,
         zIndex: zIndexRef.val++,
         style: buildDefaultStyle({
-          fillType: bgHex !== 'transparent' ? 'solid' : 'solid',
+          fillType: 'solid',
           backgroundColor: bgHex === 'transparent' ? '#FFFFFF' : bgHex,
-          borderWidth: borderWidth || 1,
-          borderColor: borderWidth ? borderColor : '#DDDDDD',
+          ...(borderWidth > 0 ? sideBorders : { borderWidth: 1, borderColor: '#DDDDDD' }),
           borderRadius,
-          padding: clampNum(padding || 12, 6, 16),
+          ...sidePadding,
           color: cssColorToHex(cs.color, '#1E293B'),
+          placeholderColor: '#9CA3AF',
           fontFamily,
           fontSize,
           fontWeight,
+          textAlign: cssTextAlign,
         }),
         props: {
           placeholder: inp.placeholder || inp.value || 'Enter value',
@@ -790,16 +885,19 @@ export function extractFrameFromDomDocument(
           fillType: fillType === 'none' ? 'solid' : fillType,
           backgroundColor: bgHex === 'transparent' ? '#6250E5' : bgHex,
           gradient: gradType ? cs.backgroundImage : 'linear-gradient(135deg, #6D4AFF 0%, #22D3EE 100%)',
-          borderWidth,
-          borderColor,
+          ...sideBorders,
           borderRadius,
           shadow,
-          padding: Math.min(padding || 12, 16),
+          ...sidePadding,
           color: cssColorToHex(cs.color, '#FFFFFF'),
           fontFamily,
           fontSize,
           fontWeight,
-          textAlign: 'center',
+          letterSpacing,
+          textAlign: cssTextAlign === 'left' && cs.display.includes('flex') && effJustify === 'center' ? 'center' : cssTextAlign,
+          justifyContent: effJustify,
+          alignItems: effAlign,
+          whiteSpace: isOneLine ? 'nowrap' : 'normal',
         }),
         props: {
           text: btnText,
@@ -833,8 +931,8 @@ export function extractFrameFromDomDocument(
         name: linkText.slice(0, 26),
         x,
         y,
-        width: Math.max(w + 6, 28),
-        height: Math.max(h + 2, 20),
+        width: Math.max(w + 1, 12),
+        height: Math.max(h, 14),
         rotation: 0,
         opacity,
         visible: true,
@@ -848,7 +946,11 @@ export function extractFrameFromDomDocument(
           fontSize,
           fontWeight,
           lineHeight,
-          textAlign: mapTextAlign(cs.textAlign),
+          letterSpacing,
+          textAlign: cssTextAlign,
+          justifyContent: effJustify,
+          alignItems: isOneLine ? 'center' : 'flex-start',
+          whiteSpace: isOneLine ? 'nowrap' : 'normal',
           textDecoration: /underline/i.test(cs.textDecorationLine) ? 'underline' : 'none',
         }),
         props: {
@@ -873,6 +975,62 @@ export function extractFrameFromDomDocument(
       return;
     }
 
+    // Extract visible ::before / ::after pseudo divider lines (e.g. "OR" horizontal lines)
+    const extractPseudoDividers = () => {
+      for (const pseudo of ['::before', '::after'] as const) {
+        try {
+          const pcs = win.getComputedStyle(el, pseudo);
+          const content = pcs.content;
+          if (!content || content === 'none' || content === 'normal') continue;
+          const pbg = cssColorToHex(pcs.backgroundColor, 'transparent');
+          const pbt = parseFloat(pcs.borderTopWidth) || 0;
+          const pbb = parseFloat(pcs.borderBottomWidth) || 0;
+          if (pbg === 'transparent' && pbt === 0 && pbb === 0) continue;
+          const pw = parseFloat(pcs.width) || 0;
+          const ph = parseFloat(pcs.height) || Math.max(pbt, pbb);
+          if (pw < 8 || ph < 0.5) continue;
+          const isBefore = pseudo === '::before';
+          const lineY = Math.round(y + h / 2 - Math.max(1, ph) / 2);
+          const lineX = isBefore ? x : Math.round(x + w - pw);
+          elements.push({
+            id: uid('el'),
+            type: 'rectangle',
+            name: `Divider Line (${pseudo})`,
+            x: lineX,
+            y: lineY,
+            width: Math.max(8, Math.round(pw)),
+            height: Math.max(1, Math.round(ph)),
+            rotation: 0,
+            opacity: clampNum(parseFloat(pcs.opacity) || 1, 0.05, 1),
+            visible: true,
+            locked: false,
+            zIndex: zIndexRef.val++,
+            style: buildDefaultStyle({
+              fillType: pbg !== 'transparent' ? 'solid' : 'none',
+              backgroundColor:
+                pbg !== 'transparent'
+                  ? pbg
+                  : cssColorToHex(pcs.borderTopColor || pcs.borderBottomColor, '#E5E7EB'),
+            }),
+            props: {
+              sourceSelector: selector,
+              sourceTag: 'hr',
+            },
+            animation: {
+              entrance: 'none',
+              hover: 'none',
+              duration: 0.3,
+              delay: 0,
+              easing: 'ease-out',
+              iterationCount: '1',
+            },
+          });
+        } catch {
+          // ignore unsupported pseudo queries
+        }
+      }
+    };
+
     // 8. Pure Leaf Text Node Element (h1..h6, p, span, strong, li, label without inputs)
     const textContent = (el.textContent || '').replace(/\s+/g, ' ').trim();
     const isLeafText =
@@ -884,14 +1042,15 @@ export function extractFrameFromDomDocument(
         shadow === 'none');
 
     if (isLeafText && textContent) {
+      extractPseudoDividers();
       elements.push({
         id: uid('el'),
         type: 'text',
         name: makeFriendlyName(tag, el, textContent),
         x,
         y,
-        width: Math.max(w + 8, 24),
-        height: Math.max(h + 2, 18),
+        width: Math.max(w + (cssTextAlign === 'left' && isOneLine ? 2 : 0), 10),
+        height: Math.max(h, 14),
         rotation: 0,
         opacity,
         visible: true,
@@ -901,16 +1060,19 @@ export function extractFrameFromDomDocument(
           fillType,
           backgroundColor: bgHex,
           gradient: gradType ? cs.backgroundImage : 'linear-gradient(135deg, #6D4AFF 0%, #22D3EE 100%)',
-          borderWidth,
-          borderColor,
+          ...sideBorders,
           borderRadius,
-          padding: fillType !== 'none' ? Math.min(padding, 12) : 0,
+          ...(fillType !== 'none' || borderWidth > 0 ? sidePadding : { padding: 0, paddingTop: 0, paddingRight: 0, paddingBottom: 0, paddingLeft: 0 }),
           color: cssColorToHex(cs.color, '#0F172A'),
           fontFamily,
           fontSize,
           fontWeight,
           lineHeight,
-          textAlign: mapTextAlign(cs.textAlign),
+          letterSpacing,
+          textAlign: cssTextAlign,
+          justifyContent: effJustify,
+          alignItems: isOneLine ? 'center' : effAlign,
+          whiteSpace: isOneLine ? 'nowrap' : 'normal',
           textDecoration: /underline/i.test(cs.textDecorationLine) ? 'underline' : 'none',
         }),
         props: {
@@ -986,8 +1148,7 @@ export function extractFrameFromDomDocument(
           fillType,
           backgroundColor: bgHex,
           gradient: gradType ? cs.backgroundImage : 'linear-gradient(135deg, #6D4AFF 0%, #22D3EE 100%)',
-          borderWidth,
-          borderColor,
+          ...sideBorders,
           borderRadius,
           useIndividualRadius,
           corners,
@@ -1024,10 +1185,13 @@ export function extractFrameFromDomDocument(
       }
     }
 
-    // 10. Measure any direct text nodes sitting alongside child elements (e.g., "Don't have an account? <a>Create Account</a>")
+    // 10. Extract visible ::before / ::after pseudo divider lines for non-leaf containers
+    extractPseudoDividers();
+
+    // 11. Measure any direct text nodes sitting alongside child elements (e.g., "Don't have an account? <a>Create Account</a>")
     measureDirectTextNodes(el, cs, doc, originX, originY, zIndexRef, selector, elements);
 
-    // 11. Recurse into element children
+    // 12. Recurse into element children
     for (const child of Array.from(el.children)) {
       walk(child, emittedClip);
     }
@@ -1053,7 +1217,7 @@ export function extractFrameFromDomDocument(
     overlayColor: '#000000',
     overlayOpacity: 0,
     animatedBackground: false,
-    clipContent: false,
+    clipContent: true,
     locked: false,
     borderRadius: device === 'mobile' ? 36 : 0,
     autoLayout: {
@@ -1173,6 +1337,17 @@ export async function extractEditableFramesFromCode(
       ]);
     }
 
+    // Reset scroll & settle layout for pixel-exact bounding box measurement
+    const settleFrames = async () => {
+      try {
+        win.scrollTo(0, 0);
+        await new Promise<void>((r) => win.requestAnimationFrame(() => win.requestAnimationFrame(() => r())));
+      } catch {
+        await waitMs(40);
+      }
+    };
+    await settleFrames();
+
     const desktopFrame = extractFrameFromDomDocument(
       doc,
       win,
@@ -1187,7 +1362,8 @@ export async function extractEditableFramesFromCode(
     // Measure responsive mobile viewport on the same mounted DOM
     iframe.style.width = '390px';
     iframe.style.height = '844px';
-    await waitMs(90);
+    await waitMs(110);
+    await settleFrames();
 
     const mobileFrame = extractFrameFromDomDocument(
       doc,

@@ -246,14 +246,40 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         }
       : {};
 
+  const hasSideBorders =
+    s.borderTopWidth !== undefined ||
+    s.borderRightWidth !== undefined ||
+    s.borderBottomWidth !== undefined ||
+    s.borderLeftWidth !== undefined;
   const effectiveBorder =
     isPreview && validationError
       ? '1.5px solid #FB7185'
       : s.glowBorderEnabled
         ? `${Math.max(1, s.glowBorderWidth ?? 2)}px solid ${s.glowBorderColor || '#22D3EE'}`
-        : s.borderWidth > 0
-          ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}`
-          : 'none';
+        : hasSideBorders
+          ? undefined
+          : s.borderWidth > 0
+            ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}`
+            : 'none';
+
+  const sideBorderStyle: React.CSSProperties =
+    !s.glowBorderEnabled && !(isPreview && validationError) && hasSideBorders
+      ? {
+          borderTop: (s.borderTopWidth ?? 0) > 0 ? `${s.borderTopWidth}px ${s.borderStyle} ${s.borderTopColor || s.borderColor}` : 'none',
+          borderRight: (s.borderRightWidth ?? 0) > 0 ? `${s.borderRightWidth}px ${s.borderStyle} ${s.borderRightColor || s.borderColor}` : 'none',
+          borderBottom: (s.borderBottomWidth ?? 0) > 0 ? `${s.borderBottomWidth}px ${s.borderStyle} ${s.borderBottomColor || s.borderColor}` : 'none',
+          borderLeft: (s.borderLeftWidth ?? 0) > 0 ? `${s.borderLeftWidth}px ${s.borderStyle} ${s.borderLeftColor || s.borderColor}` : 'none',
+        }
+      : {};
+
+  const hasSidePadding =
+    s.paddingTop !== undefined ||
+    s.paddingRight !== undefined ||
+    s.paddingBottom !== undefined ||
+    s.paddingLeft !== undefined;
+  const effectivePadding = hasSidePadding
+    ? `${s.paddingTop ?? s.padding}px ${s.paddingRight ?? s.padding}px ${s.paddingBottom ?? s.padding}px ${s.paddingLeft ?? s.padding}px`
+    : `${s.padding}px`;
 
   const filterParts: string[] = [];
   if (s.blur > 0) filterParts.push(`blur(${s.blur}px)`);
@@ -267,8 +293,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   const baseStyle: React.CSSProperties = {
     width: '100%',
     height: '100%',
+    boxSizing: 'border-box',
     background,
     border: effectiveBorder,
+    ...sideBorderStyle,
     borderRadius,
     boxShadow: shadows.length ? shadows.join(', ') : undefined,
     filter: filterParts.length ? filterParts.join(' ') : undefined,
@@ -276,7 +304,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     backdropFilter:
       s.glassmorphism || s.backdropBlur > 0 ? `blur(${s.backdropBlur || 12}px)` : undefined,
     mixBlendMode: s.blendMode,
-    padding: `${s.padding}px`,
+    padding: effectivePadding,
     fontFamily: `'${s.fontFamily}', sans-serif`,
     fontSize: `${s.fontSize}px`,
     fontWeight: s.fontWeight,
@@ -291,7 +319,13 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       (s.textStrokeWidth ?? 0) > 0
         ? `${s.textStrokeWidth}px ${s.textStrokeColor || '#0F172A'}`
         : undefined,
-    overflow: isVectorShape && ((s.glowIntensity ?? 0) > 0 || s.liveRgbGlow) || (s.bgGlowIntensity ?? 0) > 0 ? 'visible' : 'hidden',
+    overflow:
+      (isVectorShape && ((s.glowIntensity ?? 0) > 0 || s.liveRgbGlow)) ||
+      (s.bgGlowIntensity ?? 0) > 0
+        ? 'visible'
+        : p.sourceSelector && element.type === 'text'
+          ? 'visible'
+          : 'hidden',
     ['--dx-dur' as string]: `${element.animation.duration}s`,
     ['--dx-delay' as string]: `${element.animation.delay}s`,
     ['--dx-ease' as string]: element.animation.easing,
@@ -767,13 +801,19 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         }
         return (
           <div
-            className="w-full h-full flex items-center"
+            className="w-full h-full flex"
             style={{
+              alignItems: s.alignItems || (p.sourceSelector ? 'flex-start' : 'center'),
               justifyContent:
-                s.textAlign === 'center' ? 'center' : s.textAlign === 'right' ? 'flex-end' : 'flex-start',
+                s.justifyContent ||
+                (s.textAlign === 'center' ? 'center' : s.textAlign === 'right' ? 'flex-end' : 'flex-start'),
+              whiteSpace: s.whiteSpace,
             }}
           >
-            {renderRichTextLabel(p.text || 'Heading Text', 'w-full break-words')}
+            {renderRichTextLabel(
+              p.text || 'Heading Text',
+              s.whiteSpace === 'nowrap' ? 'whitespace-nowrap' : 'w-full break-words'
+            )}
           </div>
         );
 
@@ -925,8 +965,19 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
           );
         }
         return (
-          <div className="w-full h-full flex items-center justify-center gap-2 select-none">
-            {renderRichTextLabel(p.text || 'Button', 'truncate w-full text-center')}
+          <div
+            className="w-full h-full flex items-center gap-2 select-none"
+            style={{
+              justifyContent:
+                s.justifyContent ||
+                (s.textAlign === 'left' ? 'flex-start' : s.textAlign === 'right' ? 'flex-end' : 'center'),
+              whiteSpace: s.whiteSpace,
+            }}
+          >
+            {renderRichTextLabel(
+              p.text || 'Button',
+              s.whiteSpace === 'nowrap' ? 'whitespace-nowrap' : 'truncate w-full'
+            )}
           </div>
         );
 
@@ -941,15 +992,18 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
               ? localPassValue
               : localTextValue;
         const strength = isPass && effectiveValue ? evaluatePasswordStrength(effectiveValue) : null;
+        const isImportedInput = Boolean(p.sourceSelector);
         return (
-          <div className="w-full h-full flex flex-col justify-center px-1">
-            <div className="w-full flex items-center gap-2.5">
-              {element.type === 'searchbar' ? (
-                <Search className="w-4 h-4 text-slate-400 shrink-0" />
-              ) : isPass ? (
-                <Lock className={`w-4 h-4 shrink-0 ${p.passwordHashed || hashedReady ? 'text-emerald-400' : 'text-slate-400'}`} />
-              ) : (
-                <Mail className="w-4 h-4 text-slate-400 shrink-0" />
+          <div className={`w-full h-full flex flex-col justify-center ${isImportedInput ? '' : 'px-1'}`}>
+            <div className={`w-full flex items-center ${isImportedInput ? '' : 'gap-2.5'}`}>
+              {!isImportedInput && (
+                element.type === 'searchbar' ? (
+                  <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                ) : isPass ? (
+                  <Lock className={`w-4 h-4 shrink-0 ${p.passwordHashed || hashedReady ? 'text-emerald-400' : 'text-slate-400'}`} />
+                ) : (
+                  <Mail className="w-4 h-4 text-slate-400 shrink-0" />
+                )
               )}
               {isPreview ? (
                 <input
@@ -978,15 +1032,19 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                   }}
                   placeholder={p.placeholder || 'Enter value...'}
                   onClick={(e) => e.stopPropagation()}
-                  className="w-full bg-transparent outline-none text-sm placeholder:text-slate-400"
-                  style={{ color: s.color || '#F8FAFC' }}
+                  className="w-full bg-transparent outline-none placeholder:text-slate-400"
+                  style={{ color: s.color || '#F8FAFC', fontSize: `${s.fontSize || 14}px` }}
                 />
               ) : (
                 <span
-                  className="truncate flex-1 opacity-55"
-                  style={{ color: s.color || '#64748B', fontSize: `${s.fontSize || 14}px` }}
+                  className="truncate flex-1"
+                  style={{
+                    color: s.placeholderColor || (isImportedInput ? '#9CA3AF' : s.color || '#64748B'),
+                    fontSize: `${s.fontSize || 14}px`,
+                    opacity: isImportedInput ? 1 : 0.55,
+                  }}
                 >
-                  {p.placeholder || 'Input field'}
+                  {p.placeholder || (isImportedInput ? '' : 'Input field')}
                 </span>
               )}
               {isPass && (p.passwordHashed || hashedReady) && (
@@ -998,7 +1056,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                   <span>Protected</span>
                 </span>
               )}
-              {isPass && (
+              {isPass && !isImportedInput && (
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1071,16 +1129,29 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
             >
               {(isPreview ? localChecked : p.checked) && <Check className="w-3 h-3" />}
             </div>
-            <span
-              className="truncate"
-              style={{
-                color: s.color || '#E2E8F0',
-                fontSize: `${s.fontSize || 13}px`,
-                fontWeight: s.fontWeight || 500,
-              }}
-            >
-              {p.text || 'Checkbox'}
-            </span>
+            {p.text ? (
+              <span
+                className="whitespace-nowrap"
+                style={{
+                  color: s.color || '#E2E8F0',
+                  fontSize: `${s.fontSize || 13}px`,
+                  fontWeight: s.fontWeight || 500,
+                }}
+              >
+                {p.text}
+              </span>
+            ) : !p.sourceSelector ? (
+              <span
+                className="truncate"
+                style={{
+                  color: s.color || '#E2E8F0',
+                  fontSize: `${s.fontSize || 13}px`,
+                  fontWeight: s.fontWeight || 500,
+                }}
+              >
+                Checkbox
+              </span>
+            ) : null}
           </div>
         );
 

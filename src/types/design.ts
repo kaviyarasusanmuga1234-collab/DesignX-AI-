@@ -141,6 +141,14 @@ export interface ElementStyle {
   gradient: string;
   borderColor: string;
   borderWidth: number;
+  borderTopWidth?: number;
+  borderRightWidth?: number;
+  borderBottomWidth?: number;
+  borderLeftWidth?: number;
+  borderTopColor?: string;
+  borderRightColor?: string;
+  borderBottomColor?: string;
+  borderLeftColor?: string;
   borderStyle: 'solid' | 'dashed' | 'dotted';
   borderRadius: number;
   useIndividualRadius: boolean;
@@ -153,6 +161,14 @@ export interface ElementStyle {
   neumorphism: boolean;
   blendMode: 'normal' | 'multiply' | 'screen' | 'overlay';
   padding: number;
+  paddingTop?: number;
+  paddingRight?: number;
+  paddingBottom?: number;
+  paddingLeft?: number;
+  whiteSpace?: 'normal' | 'nowrap' | 'pre-wrap';
+  justifyContent?: 'flex-start' | 'center' | 'flex-end';
+  alignItems?: 'flex-start' | 'center' | 'flex-end';
+  placeholderColor?: string;
   // Typography
   fontFamily: string;
   fontSize: number;
