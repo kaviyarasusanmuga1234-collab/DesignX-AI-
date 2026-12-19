@@ -1111,6 +1111,242 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         </div>
       )}
 
+      {/* Selected Component Quick-Action Preset Toolbar */}
+      {selectedFrameId && selectedElementId && selectedElementIds.length <= 1 && (() => {
+        const qFrame = page.frames.find((fr) => fr.id === selectedFrameId);
+        const qEl = qFrame?.elements.find((e) => e.id === selectedElementId);
+        if (!qFrame || !qEl) return null;
+        const patchEl = (patch: Partial<DesignElement>) =>
+          onUpdateElement(qFrame.id, qEl.id, patch, true);
+        const isLiftScale = qEl.animation.hover === 'lift' && Boolean(qEl.style.hoverScaleEnabled);
+        const isGlowBorder = Boolean(qEl.style.glowBorderEnabled);
+        const isDropShadow = Boolean(qEl.style.dropShadowEnabled);
+        const isGlass = Boolean(qEl.style.glassmorphism);
+        const isNeonPulse = qEl.animation.entrance === 'neonPulse';
+        const isBounce = qEl.animation.entrance === 'bounce';
+        const isFloat = qEl.animation.entrance === 'float';
+        return (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute bottom-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2 py-1.5 rounded-2xl bg-[#0A1022]/94 border border-violet-500/40 shadow-[0_14px_40px_rgba(0,0,0,0.72),0_0_24px_rgba(109,74,255,0.22)] backdrop-blur-xl max-w-[calc(100%-2rem)] overflow-x-auto"
+          >
+            <span className="px-2 py-0.5 text-[10px] font-bold text-cyan-200 truncate max-w-[110px] border-r border-white/10 mr-0.5">
+              {qEl.name}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  style: {
+                    ...qEl.style,
+                    hoverScaleEnabled: !isLiftScale,
+                    hoverScaleAmount: 1.05,
+                    hoverScaleDuration: 260,
+                  },
+                  animation: {
+                    ...qEl.animation,
+                    hover: isLiftScale ? 'none' : 'lift',
+                  },
+                })
+              }
+              title="Toggle smooth hover lift & scale animation"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isLiftScale
+                  ? 'bg-violet-600 text-white shadow-[0_0_12px_rgba(139,92,246,0.5)]'
+                  : 'bg-white/5 text-slate-200 hover:bg-violet-500/25'
+              }`}
+            >
+              Lift+Scale
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  style: {
+                    ...qEl.style,
+                    glowBorderEnabled: !isGlowBorder,
+                    glowBorderAnimated: !isGlowBorder,
+                    glowBorderColor: qEl.style.glowBorderColor || '#22D3EE',
+                    glowBorderColor2: qEl.style.glowBorderColor2 || '#A855F7',
+                    glowBorderIntensity: 18,
+                    glowBorderWidth: 2,
+                    glowBorderSpeed: 2.2,
+                  },
+                })
+              }
+              title="Toggle animated glowing border"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isGlowBorder
+                  ? 'bg-cyan-500/35 text-cyan-100 border border-cyan-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-cyan-500/20'
+              }`}
+            >
+              Glow Border
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  style: {
+                    ...qEl.style,
+                    dropShadowEnabled: !isDropShadow,
+                    dropShadowColor: '#000000',
+                    dropShadowOpacity: 0.55,
+                    dropShadowX: 0,
+                    dropShadowY: 16,
+                    dropShadowBlur: 32,
+                    dropShadowSpread: -4,
+                  },
+                })
+              }
+              title="Toggle realistic drop shadow"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isDropShadow
+                  ? 'bg-indigo-500/35 text-indigo-100 border border-indigo-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-indigo-500/20'
+              }`}
+            >
+              Shadow
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  style: {
+                    ...qEl.style,
+                    glassmorphism: !isGlass,
+                    backdropBlur: !isGlass ? 16 : 0,
+                  },
+                })
+              }
+              title="Toggle glass blur surface"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isGlass
+                  ? 'bg-sky-500/35 text-sky-100 border border-sky-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-sky-500/20'
+              }`}
+            >
+              Glass
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  animation: {
+                    ...qEl.animation,
+                    entrance: isNeonPulse ? 'none' : 'neonPulse',
+                    iterationCount: isNeonPulse ? '1' : 'infinite',
+                    duration: 2.0,
+                  },
+                })
+              }
+              title="Toggle neon pulse animation"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isNeonPulse
+                  ? 'bg-fuchsia-500/35 text-fuchsia-100 border border-fuchsia-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-fuchsia-500/20'
+              }`}
+            >
+              Neon
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  animation: {
+                    ...qEl.animation,
+                    entrance: isBounce ? 'none' : 'bounce',
+                    iterationCount: '1',
+                    duration: 0.9,
+                  },
+                })
+              }
+              title="Apply bounce animation"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isBounce
+                  ? 'bg-amber-500/35 text-amber-100 border border-amber-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-amber-500/20'
+              }`}
+            >
+              Bounce
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  animation: {
+                    ...qEl.animation,
+                    entrance: isFloat ? 'none' : 'float',
+                    iterationCount: isFloat ? '1' : 'infinite',
+                    duration: 2.6,
+                  },
+                })
+              }
+              title="Toggle smooth floating animation"
+              className={`px-2 py-1 rounded-lg text-[10px] font-semibold whitespace-nowrap cursor-pointer transition ${
+                isFloat
+                  ? 'bg-emerald-500/35 text-emerald-100 border border-emerald-400/50'
+                  : 'bg-white/5 text-slate-200 hover:bg-emerald-500/20'
+              }`}
+            >
+              Float
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                patchEl({
+                  style: {
+                    ...qEl.style,
+                    hoverScaleEnabled: false,
+                    glowBorderEnabled: false,
+                    glowBorderAnimated: false,
+                    dropShadowEnabled: false,
+                    glassmorphism: false,
+                    backdropBlur: 0,
+                  },
+                  animation: {
+                    ...qEl.animation,
+                    entrance: 'none',
+                    hover: 'none',
+                    fxEffect: 'none',
+                    iterationCount: '1',
+                  },
+                })
+              }
+              title="Reset quick effects"
+              className="px-2 py-1 rounded-lg text-[10px] font-semibold text-slate-300 bg-white/5 hover:bg-white/15 whitespace-nowrap cursor-pointer"
+            >
+              Reset FX
+            </button>
+            <div className="w-px h-4 bg-white/10 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => onDuplicateElement(qFrame.id, qEl.id)}
+              title="Duplicate layer"
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => patchEl({ locked: !qEl.locked })}
+              title={qEl.locked ? 'Unlock layer' : 'Lock layer'}
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              {qEl.locked ? <Lock className="w-3.5 h-3.5 text-amber-300" /> : <Unlock className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onDeleteElement(qFrame.id, qEl.id)}
+              title="Delete layer"
+              className="p-1.5 rounded-lg text-rose-300 hover:text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Ctrl+Alt Floating Responsive Device Switcher HUD */}
       {responsiveHudOpen && (
         <div
@@ -1757,7 +1993,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
                       {/* Live Imported React / HTML Application — Google IDX Preview & Local Server */}
                       {page.importedCode && frame.liveCodePreview && (
-                        <div className="absolute inset-0 z-10 bg-[#0B101C]">
+                        <div
+                          className="absolute inset-0 z-10"
+                          style={{ backgroundColor: frame.backgroundColor || '#FFFFFF' }}
+                        >
                           <IdxWebPreviewFrame
                             importedCode={page.importedCode}
                             title={`IDX Preview · ${page.importedCode.projectName} (${frame.device})`}

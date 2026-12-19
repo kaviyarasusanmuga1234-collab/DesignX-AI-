@@ -2473,8 +2473,11 @@ function JarvisStudioWorkspace() {
                 width: 1280,
                 height: 820,
                 backgroundType: 'solid',
-                backgroundColor: '#0B1022',
-                gradient: 'linear-gradient(135deg,#0B1022,#1E1B4B)',
+                backgroundColor: (() => {
+                  const bgM = (htmlFile.textContent || '').match(/body\s*\{[^}]*background(?:-color)?\s*:\s*([^;}\n]+)/i);
+                  return bgM?.[1]?.trim() || '#FFFFFF';
+                })(),
+                gradient: 'linear-gradient(135deg,#FFFFFF,#F4F5F9)',
                 backgroundBlur: 0,
                 backgroundOpacity: 1,
                 overlayColor: '#000000',
@@ -2514,6 +2517,10 @@ function JarvisStudioWorkspace() {
             setSelectedFrameId(convertedFrames[0]?.id || frameId);
             setSelectedElementId(null);
             setWorkspaceMode('design');
+            setStudioView('canvas');
+            if (convertedFrames[0]?.id) {
+              setTimeout(() => setFocusRequest({ frameId: convertedFrames[0].id, nonce: Date.now() }), 80);
+            }
             replies.push(
               layerCount > 0
                 ? `Analyzed ${codeFiles.map((f) => f.name).join(', ')} and converted it into ${convertedFrames.length} editable frame(s) with ${layerCount} visual layer(s)! Right-click any element to edit colors, sizes, borders, glow, or animations.`
@@ -2584,8 +2591,103 @@ function JarvisStudioWorkspace() {
           }
         }
 
-        // 2. Dynamic AI website / theme code generation
-        if (shouldUseDynamicSiteGenerator(prompt)) {
+        // 1b. Detect raw pasted HTML document / snippet directly in chat prompt
+        const fencedHtmlMatch = prompt.match(/```(?:html|htm)?\s*([\s\S]*?)```/i);
+        const candidateHtml = fencedHtmlMatch ? fencedHtmlMatch[1].trim() : prompt.trim();
+        const looksLikeRawHtml =
+          /<!doctype\s+html/i.test(candidateHtml) ||
+          /<html[\s>]/i.test(candidateHtml) ||
+          (/<style[\s>]/i.test(candidateHtml) && /<[a-z]+[\s>]/i.test(candidateHtml)) ||
+          (/<(nav|section|main|form|header|div)[\s>]/i.test(candidateHtml) && /<\/(nav|section|main|form|header|div)>/i.test(candidateHtml) && candidateHtml.length > 120);
+
+        if (looksLikeRawHtml) {
+          const titleMatch = candidateHtml.match(/<title[^>]*>([^<]+)<\/title>/i);
+          const cleanName = titleMatch?.[1]?.trim() || 'Imported HTML UI';
+          const bgMatch = candidateHtml.match(/body\s*\{[^}]*background(?:-color)?\s*:\s*([^;}\n]+)/i);
+          const detectedBg = bgMatch?.[1]?.trim() || '#F4F5F9';
+          const fullDoc = /<!doctype|<html/i.test(candidateHtml)
+            ? candidateHtml
+            : `<!doctype html><html><head><meta charset="utf-8" /><title>${cleanName}</title></head><body>${candidateHtml}</body></html>`;
+          const pageId = `page_html_${Date.now()}`;
+          const frameId = `frame_html_${Date.now()}`;
+          const meta = {
+            kind: 'html' as const,
+            projectName: cleanName,
+            entryFile: 'index.html',
+            viewingFile: 'index.html',
+            files: [{ path: 'index.html', content: fullDoc }],
+            previewSource: 'browser-runtime' as const,
+            liveRevision: Date.now(),
+          };
+          let convertedFrames: DesignFrame[] = [
+            {
+              id: frameId,
+              name: `${cleanName} · Exact Preview`,
+              device: 'desktop',
+              x: 80,
+              y: 80,
+              width: 1280,
+              height: 820,
+              backgroundType: 'solid',
+              backgroundColor: detectedBg,
+              gradient: `linear-gradient(135deg, ${detectedBg}, #ffffff)`,
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: 12,
+              autoLayout: { enabled: false, mode: 'flex-col', gap: 12, paddingX: 0, paddingY: 0, align: 'start', justify: 'start' },
+              elements: [],
+              liveCodePreview: true,
+            },
+          ];
+          let layerCount = 0;
+          try {
+            const extracted = await extractEditableFramesFromCode(
+              meta.projectName,
+              'html',
+              meta.files,
+              'index.html'
+            );
+            if (extracted.frames?.length) {
+              convertedFrames = extracted.frames.map((fr) => ({
+                ...fr,
+                backgroundColor: fr.backgroundColor && fr.backgroundColor !== '#0B1022' ? fr.backgroundColor : detectedBg,
+              }));
+              layerCount = extracted.frames.reduce((acc, fr) => acc + fr.elements.length, 0);
+            }
+          } catch {
+            // fallback keeps exact live preview frame
+          }
+          const importedPage: DesignPage = {
+            id: pageId,
+            name: cleanName,
+            connections: [],
+            importedCode: meta,
+            frames: convertedFrames,
+          };
+          commitProject((prev) => ({
+            ...prev,
+            activePageId: pageId,
+            pages: [...prev.pages, importedPage],
+          }));
+          setSelectedFrameId(convertedFrames[0]?.id || frameId);
+          setSelectedElementId(null);
+          setWorkspaceMode('design');
+          setStudioView('canvas');
+          if (convertedFrames[0]?.id) {
+            setTimeout(() => setFocusRequest({ frameId: convertedFrames[0].id, nonce: Date.now() }), 80);
+          }
+          replies.push(
+            layerCount > 0
+              ? `Imported ONLY your "${cleanName}" UI into a clean page and reverse-engineered it into ${layerCount} editable layer(s)! Right-click any button, text, input, or card to resize, restyle, animate, or toggle Effects.`
+              : `Imported ONLY your "${cleanName}" UI into a clean live preview page.`
+          );
+        } else if (shouldUseDynamicSiteGenerator(prompt)) {
+          // 2. Dynamic AI website / theme code generation
           const site = generateDynamicWebsite(prompt);
           const pageId = `page_ai_${Date.now()}`;
           const frameId = `frame_ai_${Date.now()}`;

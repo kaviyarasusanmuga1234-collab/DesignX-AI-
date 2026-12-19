@@ -335,6 +335,29 @@ export interface AnimationPreset {
   svgPreview?: string;
 }
 
+export type SoundFxArchetype =
+  | 'tone'
+  | 'fm-bell'
+  | 'whoosh'
+  | 'shutter'
+  | 'glitch'
+  | 'scratch'
+  | 'boing'
+  | 'pop'
+  | 'sub-drop'
+  | 'applause'
+  | 'brass'
+  | 'type-click'
+  | 'water-drop'
+  | 'heartbeat'
+  | 'arp'
+  | 'laser'
+  | 'sparkle'
+  | 'cash'
+  | 'countdown'
+  | 'swipe'
+  | 'snap';
+
 export interface SoundPreset {
   id: string;
   name: string;
@@ -342,6 +365,7 @@ export interface SoundPreset {
   category: string;
   duration: number; // seconds
   synth: {
+    fxType?: SoundFxArchetype;
     wave: OscillatorType | 'noise';
     freqStart: number;
     freqEnd: number;
@@ -351,6 +375,10 @@ export interface SoundPreset {
     decay: number;
     filterFreq?: number;
     filterType?: BiquadFilterType;
+    qFactor?: number;
+    fmRatio?: number;
+    fmIndex?: number;
+    noiseMix?: number;
     modRate?: number;
     modDepth?: number;
     pulses?: number;

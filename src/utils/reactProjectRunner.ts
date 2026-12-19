@@ -242,7 +242,24 @@ export function buildUniversalHtmlPreviewDoc(
     .replace(/<link[^>]+rel=["']stylesheet["'][^>]+href=["'](?!https?:\/\/)[^"']+["'][^>]*>/gi, '')
     .replace(/<script[^>]+src=["'](?!https?:\/\/)[^"']+["'][^>]*><\/script>/gi, '');
 
-  const injectedHead = cssBlocks ? `<style>\n${cssBlocks}\n</style>` : '';
+  const safeAlertShim = `<script>
+(function(){
+  var showToast = function(msg){
+    try {
+      var old = document.getElementById('__dx_safe_toast');
+      if (old) old.remove();
+      var el = document.createElement('div');
+      el.id = '__dx_safe_toast';
+      el.textContent = String(msg == null ? '' : msg);
+      el.style.cssText = 'position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#0f172a;color:#f8fafc;padding:10px 18px;border-radius:10px;font:600 13px/1.3 system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);z-index:2147483647;max-width:85vw;border:1px solid rgba(129,140,248,.45);';
+      (document.body || document.documentElement).appendChild(el);
+      setTimeout(function(){ if (el && el.parentNode) el.remove(); }, 2800);
+    } catch(e){}
+  };
+  try { window.alert = showToast; } catch(e){}
+})();
+</script>`;
+  const injectedHead = `${safeAlertShim}\n${cssBlocks ? `<style>\n${cssBlocks}\n</style>` : ''}`;
   const injectedScript = jsBlocks ? `<script>\n${escapeScriptClose(jsBlocks)}\n</script>` : '';
 
   if (/<\/head>/i.test(html)) {

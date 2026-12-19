@@ -361,6 +361,20 @@
   transform: scale(var(--dx-hs-amt, 1.08));
 }
 
+.dx-hover-lift-scale {
+  transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 260ms ease,
+    border-color 220ms ease;
+  will-change: transform, box-shadow;
+}
+
+.dx-hover-lift-scale:hover {
+  transform: translateY(-6px) scale(var(--dx-hs-amt, 1.045));
+  box-shadow: 0 18px 38px -10px rgba(0, 0, 0, 0.58),
+    0 0 24px -4px rgba(109, 74, 255, 0.38);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .dx-anim-fadeIn,
   .dx-anim-fadeOut,
@@ -378,7 +392,9 @@
   .dx-bg-animated,
   .dx-live-rgb-shape,
   .dx-live-rgb-box,
-  .dx-glow-border-animated {
+  .dx-glow-border-animated,
+  .dx-hover-lift-scale {
     animation: none !important;
+    transition: none !important;
   }
 }

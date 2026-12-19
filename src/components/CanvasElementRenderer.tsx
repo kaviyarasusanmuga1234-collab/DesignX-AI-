@@ -1493,7 +1493,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     <div
       key={`${element.id}_${animationTick}`}
       style={baseStyle}
-      className={`relative ${hasMultiAnim ? '' : animClass} ${fxClass} ${liveRgbClass} ${s.glowBorderEnabled && s.glowBorderAnimated ? 'dx-glow-border-animated' : ''} ${s.hoverScaleEnabled ? 'dx-hover-scale-custom' : hoverClass} ${isPreview || p.backgroundAudio || (element.animation.soundBindings?.length ?? 0) > 0 ? 'cursor-pointer' : ''}`}
+      className={`relative ${hasMultiAnim ? '' : animClass} ${fxClass} ${liveRgbClass} ${s.glowBorderEnabled && s.glowBorderAnimated ? 'dx-glow-border-animated' : ''} ${element.animation.hover === 'lift' && s.hoverScaleEnabled ? 'dx-hover-lift-scale' : s.hoverScaleEnabled ? 'dx-hover-scale-custom' : hoverClass} ${isPreview || p.backgroundAudio || (element.animation.soundBindings?.length ?? 0) > 0 ? 'cursor-pointer' : ''}`}
       onClick={handleClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
