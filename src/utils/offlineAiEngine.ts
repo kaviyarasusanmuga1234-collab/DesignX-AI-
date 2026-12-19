@@ -738,15 +738,100 @@ export function parseDeterministicStyleCommand(payload: {
   const stylePatch: Record<string, unknown> = {};
   const propsPatch: Record<string, unknown> = {};
   const descParts: string[] = [];
+  const isShapeTarget =
+    Boolean(targetEl.props.customShapePath) ||
+    [
+      'triangle',
+      'diamond',
+      'pentagon',
+      'polygon',
+      'octagon',
+      'star',
+      'starburst',
+      'heart',
+      'shield',
+      'lightning',
+      'arch',
+      'blob',
+      'cross',
+      'half-circle',
+      'wave',
+      'arrow',
+      'arrow-left',
+      'arrow-double',
+      'speech-bubble',
+      'ribbon',
+    ].includes(targetEl.type);
+  const wantsShapeOnly = /\bshape\s*color\b|\bshape\b|ஷேப்\s*கலர்|ஷேப்/i.test(rawCmd) && !wantsBg;
+  const wantsLiveRgb = /\blive\s*rgb\b|\brainbow\s*glow\b|\brgb\s*glow\b|\brgb\b/i.test(rawCmd);
+  const wantsOutlineGlow = /\boutline\s*glow\b|\bborder\s*glow\b/i.test(rawCmd);
+  const wantsThickness = /\bthickness\b|\bstroke\s*(?:width)?\b|\boutline\s*width\b/i.test(rawCmd);
+  const wantsOpacity = /\bopacity\b|\btransparent\b|\bfade\b/i.test(rawCmd);
+  const wantsFlipH = /\bflip\s*(?:horizontal|h|left|right)\b/i.test(rawCmd);
+  const wantsFlipV = /\bflip\s*(?:vertical|v|up|down)\b/i.test(rawCmd);
+  const wantsSetBg = /\bset\s*as\s*(?:layer\s*)?background\b|\bmove\s*behind\b/i.test(rawCmd);
+
+  if (wantsLiveRgb) {
+    stylePatch.liveRgbGlow = true;
+    stylePatch.liveRgbSpeed = 3.0;
+    stylePatch.glowIntensity = 22;
+    descParts.push('live RGB glow');
+  }
+
+  if (wantsOutlineGlow) {
+    stylePatch.outlineGlowColor = colorInfo?.hex || '#22D3EE';
+    stylePatch.outlineGlowIntensity = 18;
+    descParts.push(`outline glow ${colorInfo?.label || 'cyan'}`);
+  }
+
+  if (wantsThickness) {
+    const numMatch = rawCmd.match(/(\d{1,2}(?:\.\d)?)/);
+    const val = numMatch ? Math.min(24, Math.max(0, Number(numMatch[1]))) : 4;
+    stylePatch.shapeStrokeWidth = val;
+    if (!stylePatch.shapeStrokeColor && colorInfo) stylePatch.shapeStrokeColor = colorInfo.hex;
+    descParts.push(`stroke thickness ${val}px`);
+  }
+
+  if (wantsOpacity) {
+    const numMatch = rawCmd.match(/(\d{1,3})\s*%?/);
+    const op = numMatch ? Math.min(100, Math.max(0, Number(numMatch[1]))) / 100 : 0.6;
+    stylePatch.shapeOpacity = op;
+    descParts.push(`opacity ${Math.round(op * 100)}%`);
+  }
+
+  if (wantsFlipH) {
+    stylePatch.flipX = !targetEl.style.flipX;
+    descParts.push('flip horizontal');
+  }
+  if (wantsFlipV) {
+    stylePatch.flipY = !targetEl.style.flipY;
+    descParts.push('flip vertical');
+  }
+  if (wantsSetBg) {
+    propsPatch.isLayerBackground = true;
+    descParts.push('set as background layer');
+  }
 
   if (colorInfo) {
     if (wantsGlow) {
-      stylePatch.textGlowColor = colorInfo.hex;
-      stylePatch.textGlowIntensity = 18;
-      descParts.push(`text glow ${colorInfo.label}`);
+      if (isShapeTarget) {
+        stylePatch.glowColor = colorInfo.hex;
+        stylePatch.glowIntensity = 22;
+        descParts.push(`shape glow ${colorInfo.label}`);
+      } else {
+        stylePatch.textGlowColor = colorInfo.hex;
+        stylePatch.textGlowIntensity = 18;
+        stylePatch.glowColor = colorInfo.hex;
+        stylePatch.glowIntensity = 16;
+        descParts.push(`glow ${colorInfo.label}`);
+      }
     } else if (wantsTextColor) {
       stylePatch.color = colorInfo.hex;
       descParts.push(`text color ${colorInfo.label}`);
+    } else if (isShapeTarget && (wantsShapeOnly || !wantsBg)) {
+      stylePatch.shapeFillType = 'solid';
+      stylePatch.shapeColor = colorInfo.hex;
+      descParts.push(`shape color ${colorInfo.label} (${colorInfo.hex})`);
     } else if (wantsBg || !wantsTextColor) {
       if (targetEl.type === 'text' && !wantsBg) {
         stylePatch.color = colorInfo.hex;
@@ -757,10 +842,16 @@ export function parseDeterministicStyleCommand(payload: {
         descParts.push(`background ${colorInfo.label} (${colorInfo.hex})`);
       }
     }
-  } else if (wantsGlow) {
-    stylePatch.textGlowColor = '#22D3EE';
-    stylePatch.textGlowIntensity = 18;
-    descParts.push('cyan text glow');
+  } else if (wantsGlow && !wantsLiveRgb) {
+    if (isShapeTarget) {
+      stylePatch.glowColor = '#22D3EE';
+      stylePatch.glowIntensity = 22;
+      descParts.push('cyan shape glow');
+    } else {
+      stylePatch.textGlowColor = '#22D3EE';
+      stylePatch.textGlowIntensity = 18;
+      descParts.push('cyan text glow');
+    }
   }
 
   if (wantsCorner) {

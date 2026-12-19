@@ -5,6 +5,7 @@ import {
   Box,
   CheckSquare,
   Circle,
+  Code2,
   Copy,
   CreditCard,
   Eye,
@@ -37,6 +38,7 @@ import {
   Upload,
   Wand2,
 } from 'lucide-react';
+import DOMPurify from 'dompurify';
 import {
   COMPONENT_CATALOG,
   GRADIENT_PRESETS,
@@ -67,8 +69,10 @@ import {
   DesignPage,
   DesignProject,
   ElementCategory,
+  ElementStyle,
   ElementType,
   ImportedCodebaseMeta,
+  ImportedLibraryItem,
   LeftSidebarTab,
   SavedCustomColor,
   SocialMediaIconEntry,
@@ -78,6 +82,36 @@ import {
 } from '../types/design';
 import { convertImageToDesign, generateAIAsset, generateBgImage } from '../utils/aiClient';
 import { FileStructureExplorer } from './FileStructureExplorer';
+import { renderComponentIcon } from '../utils/elementIconResolver';
+import {
+  EXTENDED_ARROWS_COUNTS_CATALOG,
+  EXTENDED_CREATIVITY_UI_CATALOG,
+  EXTENDED_SHAPES_CATALOG,
+  getExpandedKitCatalog,
+} from '../data/massiveShapesAndKits';
+import {
+  LIVE_GLOW_EFFECTS,
+  VISUAL_EFFECTS_CATALOG,
+  applyLiveGlowToStyle,
+  applyVisualEffectToStyle,
+  hexToRgb,
+  rgbToHex,
+} from '../data/glowEffectsCatalog';
+import {
+  deleteCustomLibraryItem,
+  importFilesToCustomLibrary,
+  libraryItemToCanvasElement,
+  loadCustomLibrary,
+  renameCustomLibraryItem,
+} from '../utils/customComponentLibrary';
+import { createDefaultStyle } from '../data/presets';
+import { AnimationsLibraryPanel } from './AnimationsLibraryPanel';
+import { SoundsLibraryPanel } from './SoundsLibraryPanel';
+import { CollageStudioPanel } from './CollageStudioPanel';
+import { CodeImportModal, CodeImportMode } from './CodeImportModal';
+import { ORIGINAL_COMPONENT_FAMILIES } from '../data/originalComponentFamilies';
+import { createLayerFromPreset } from '../data/animationsCatalog1000';
+import { AnimationPreset, DesignFrame, ElementAnimationLayer, ElementSoundBinding } from '../types/design';
 
 interface LeftStudioSidebarProps {
   activeTab: LeftSidebarTab;
@@ -110,9 +144,12 @@ interface LeftStudioSidebarProps {
   onCreateProject: () => void;
   onLoadProject: (proj: DesignProject) => void;
   onDeleteProject: (id: string) => void;
+  onDeleteAllProjects?: () => void;
   onDeleteSavedProjectPage: (projectId: string, pageId: string) => void;
   onOpenFolderImport: () => void;
   onDeleteImportedFolder?: () => void;
+  onDeleteAllFiles?: () => void;
+  onApplyStylePatch?: (patch: Partial<ElementStyle>) => void;
   onUpdatePageImportedCode?: (meta: ImportedCodebaseMeta) => void;
   externalOpenFile?: { path: string; nonce: number } | null;
   onOpenTerminalAtPath?: (folderPath: string) => void;
@@ -123,6 +160,8 @@ interface LeftStudioSidebarProps {
   onImportProjectJson: (proj: DesignProject) => void;
   onExportProjectJson: () => void;
   onNotify: (msg: string) => void;
+  onInsertCustomElements?: (elements: DesignElement[], label?: string) => void;
+  onInsertTemplateFrames?: (frames: DesignFrame[], rawHtml: string, name: string) => void;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -172,9 +211,12 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onCreateProject,
   onLoadProject,
   onDeleteProject,
+  onDeleteAllProjects,
   onDeleteSavedProjectPage,
   onOpenFolderImport,
   onDeleteImportedFolder,
+  onDeleteAllFiles,
+  onApplyStylePatch,
   onUpdatePageImportedCode,
   externalOpenFile,
   onOpenTerminalAtPath,
@@ -185,11 +227,25 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onImportProjectJson,
   onExportProjectJson,
   onNotify,
+  onInsertCustomElements,
+  onInsertTemplateFrames,
   isOpen,
   onClose,
 }) => {
   const [search, setSearch] = useState('');
-  const [uiKit, setUiKit] = useState<'canva' | 'figma' | 'openbb'>('canva');
+  const [codeImportMode, setCodeImportMode] = useState<CodeImportMode | null>(null);
+  const [studioFamilyFilter, setStudioFamilyFilter] = useState<'all' | 'creative-studio' | 'dev-pro' | 'animation-pro'>('all');
+  const [uiKit, setUiKit] = useState<'canva' | 'figma' | 'openbb' | 'import'>('canva');
+  const [kitCategory, setKitCategory] = useState<'all' | ElementCategory | 'shapes'>('all');
+  const [kitShowLimit, setKitShowLimit] = useState(48);
+  const [customLibItems, setCustomLibItems] = useState<ImportedLibraryItem[]>(() => loadCustomLibrary());
+  const [importSourceApp, setImportSourceApp] = useState<ImportedLibraryItem['sourceApp']>('VN');
+  const [libCtxMenu, setLibCtxMenu] = useState<{ x: number; y: number; item: ImportedLibraryItem } | null>(null);
+  const [renamingLibId, setRenamingLibId] = useState<string | null>(null);
+  const [renamingLibVal, setRenamingLibVal] = useState('');
+  const customLibInputRef = useRef<HTMLInputElement>(null);
+  const [confirmDeleteAllProj, setConfirmDeleteAllProj] = useState(false);
+
   const [templateFilter, setTemplateFilter] = useState<'All' | TemplateMetadata['styleTag']>('All');
   const [templateMode, setTemplateMode] = useState<'themes' | 'layouts'>('themes');
   const [themeCategory, setThemeCategory] = useState<string>('All');
@@ -207,7 +263,10 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   const [customThemeFont, setCustomThemeFont] = useState('Outfit');
   const [customThemeGlass, setCustomThemeGlass] = useState(true);
 
-  const [elementsSection, setElementsSection] = useState<'shapes' | 'social' | 'colors'>('shapes');
+  const [elementsSection, setElementsSection] = useState<'shapes' | 'arrows' | 'creativity' | 'social' | 'colors' | 'glow'>('shapes');
+  const [elementsSearch, setElementsSearch] = useState('');
+  const [glowTab, setGlowTab] = useState<'glow' | 'effects'>('glow');
+  const [liveRgbColor, setLiveRgbColor] = useState('#22D3EE');
   const [socialSearch, setSocialSearch] = useState('');
   const [socialCat, setSocialCat] = useState<string>('All');
   const [savedColors, setSavedColors] = useState<SavedCustomColor[]>(() => loadSavedCustomColors());
@@ -225,11 +284,15 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   const screenshotInputRef = useRef<HTMLInputElement>(null);
   const jsonInputRef = useRef<HTMLInputElement>(null);
 
+  const expandedKitItems = useMemo(() => {
+    if (uiKit === 'import') return [];
+    return getExpandedKitCatalog(uiKit);
+  }, [uiKit]);
+
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
     return COMPONENT_CATALOG.filter((item) => {
-      // When searching, search across ALL UI kits so every component in the UI can be found & chosen
-      const matchesKit = q ? true : item.uiKit === 'both' || item.uiKit === uiKit;
+      const matchesKit = q ? true : uiKit === 'import' ? false : item.uiKit === 'both' || item.uiKit === uiKit;
       const matchesQuery =
         !q ||
         item.label.toLowerCase().includes(q) ||
@@ -254,6 +317,34 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
     }
     return groups;
   }, [filteredCatalog]);
+
+  const filteredExpandedItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return expandedKitItems.filter((item) => {
+      const catOk = kitCategory === 'all' || item.category === kitCategory;
+      const qOk =
+        !q ||
+        item.label.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.type.toLowerCase().includes(q);
+      return catOk && qOk;
+    });
+  }, [expandedKitItems, kitCategory, search]);
+
+  const expandedCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: expandedKitItems.length };
+    for (const item of expandedKitItems) {
+      counts[item.category] = (counts[item.category] || 0) + 1;
+    }
+    return counts;
+  }, [expandedKitItems]);
+
+  const selectedElementStyle = useMemo(() => {
+    if (!selectedFrameId || !selectedElementId) return null;
+    const f = page.frames.find((fr) => fr.id === selectedFrameId);
+    const el = f?.elements.find((e) => e.id === selectedElementId);
+    return el?.style || null;
+  }, [page.frames, selectedFrameId, selectedElementId]);
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -382,6 +473,9 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
     { id: 'components', label: 'Components', Icon: LayoutGrid },
     { id: 'templates', label: 'Templates', Icon: LayoutTemplate },
     { id: 'elements', label: 'Elements', Icon: Shapes },
+    { id: 'animations', label: 'Animate', Icon: Film },
+    { id: 'sounds', label: 'Sounds', Icon: Music },
+    { id: 'collage', label: 'Collage', Icon: LayoutGrid },
     { id: 'uploads', label: 'Uploads', Icon: Upload },
     { id: 'media', label: 'AI Media', Icon: Sparkles },
     { id: 'layers', label: 'Layers', Icon: Layers },
@@ -441,93 +535,380 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
       <div className="w-[268px] flex flex-col h-full overflow-hidden">
         {activeTab === 'components' && (
           <>
-            <div className="p-3 border-b border-[#182037] space-y-2.5">
+            <div className="p-3 border-b border-[#182037] space-y-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search components..."
-                  className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-violet-500"
+                  placeholder="Search 500+ components..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-violet-500"
                 />
               </div>
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
-                <button
-                  type="button"
-                  onClick={() => setUiKit('canva')}
-                  className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
-                    uiKit === 'canva'
-                      ? 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Canva UI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUiKit('figma')}
-                  className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
-                    uiKit === 'figma'
-                      ? 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Figma UI
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUiKit('openbb')}
-                  className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors ${
-                    uiKit === 'openbb'
-                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
-                      : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  OpenBB
-                </button>
+              <button
+                type="button"
+                onClick={() => setCodeImportMode('component')}
+                className="w-full py-1.5 rounded-lg bg-gradient-to-r from-cyan-500/20 to-violet-600/25 hover:from-cyan-500/35 hover:to-violet-600/40 border border-cyan-400/40 text-cyan-100 text-[10.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <Code2 className="w-3.5 h-3.5 text-cyan-300" />
+                CODE COMPONENTS (Create / Import)
+              </button>
+              {/* Original 3 Distinct Component Families */}
+              <div className="space-y-1.5 p-2 rounded-lg bg-[#0D1325] border border-[#1E2945]">
+                <div className="flex items-center justify-between text-[9.5px] font-bold text-slate-300 uppercase tracking-wider">
+                  <span>Original Studio Kits</span>
+                  <div className="flex gap-1">
+                    {([
+                      ['all', 'All'],
+                      ['creative-studio', 'Design'],
+                      ['dev-pro', 'Dev'],
+                      ['animation-pro', 'Anim'],
+                    ] as const).map(([fid, lbl]) => (
+                      <button
+                        key={fid}
+                        type="button"
+                        onClick={() => setStudioFamilyFilter(fid)}
+                        className={`px-1.5 py-0.5 rounded text-[8.5px] cursor-pointer ${
+                          studioFamilyFilter === fid ? 'bg-violet-600 text-white' : 'bg-white/5 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-1 max-h-36 overflow-y-auto pr-0.5">
+                  {ORIGINAL_COMPONENT_FAMILIES.filter((c) => studioFamilyFilter === 'all' || c.family === studioFamilyFilter).map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => {
+                        const el = entry.buildElement();
+                        if (onInsertCustomElements) {
+                          onInsertCustomElements([el], entry.name);
+                        } else {
+                          onAddElement('code-element', el);
+                        }
+                        onNotify(`Added "${entry.name}" (${entry.familyLabel})`);
+                      }}
+                      className="text-left p-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-cyan-400/50 transition cursor-pointer"
+                      title={entry.description}
+                    >
+                      <div className="flex items-center justify-between gap-1 mb-0.5">
+                        <span className="text-[8px] font-mono px-1 rounded" style={{ background: `${entry.accentColor}28`, color: entry.accentColor }}>
+                          {entry.badge}
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] font-semibold text-slate-100 truncate">{entry.name}</div>
+                    </button>
+                  ))}
+                </div>
               </div>
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
+                {(
+                  [
+                    { id: 'canva', label: 'Canva' },
+                    { id: 'figma', label: 'Figma' },
+                    { id: 'openbb', label: 'OpenBB' },
+                    { id: 'import', label: 'Import' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setUiKit(tab.id);
+                      setKitCategory('all');
+                      setKitShowLimit(48);
+                    }}
+                    className={`py-1.5 rounded-md text-[10px] font-semibold transition-colors cursor-pointer ${
+                      uiKit === tab.id
+                        ? tab.id === 'openbb'
+                          ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
+                          : tab.id === 'import'
+                            ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
+                            : 'bg-violet-600/30 text-violet-200 border border-violet-500/40'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {uiKit !== 'import' && (
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'basic', label: 'Basics' },
+                      { id: 'shapes', label: 'Shapes' },
+                      { id: 'media', label: 'Media' },
+                      { id: 'cards', label: 'Cards' },
+                      { id: 'form', label: 'Forms' },
+                      { id: 'navigation', label: 'Nav' },
+                      { id: 'charts', label: 'Charts' },
+                      { id: 'layout', label: 'Layout' },
+                    ] as const
+                  )
+                    .filter((c) => c.id === 'all' || (expandedCounts[c.id] || 0) > 0)
+                    .map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setKitCategory(c.id);
+                          setKitShowLimit(48);
+                        }}
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold transition-colors cursor-pointer ${
+                          kitCategory === c.id
+                            ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-400/45'
+                            : 'bg-[#11172A] text-slate-400 hover:text-white border border-white/5'
+                        }`}
+                      >
+                        {c.label} ({expandedCounts[c.id] || 0})
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-4">
-              {(Object.keys(groupedCatalog) as ElementCategory[]).map((cat) => {
-                const items = groupedCatalog[cat];
-                if (!items.length) return null;
-                return (
-                  <div key={cat}>
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-xs font-semibold text-slate-200">{categoryTitles[cat]}</span>
-                      <span className="text-[11px] text-slate-500 tabular-nums">{items.length}</span>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      {items.map((item) => {
-                        const IconComp = ELEMENT_ICON_MAP[item.type] || Box;
-                        return (
-                          <button
-                            key={`${item.type}_${item.label}`}
-                            type="button"
-                            draggable
-                            onDragStart={(e) => {
-                              e.dataTransfer.setData('application/designx-element', item.type);
-                              e.dataTransfer.effectAllowed = 'copy';
-                            }}
-                            onClick={() => onAddElement(item.type, item.overrides)}
-                            title={`Click or drag ${item.label} onto canvas`}
-                            className="group p-2 rounded-xl bg-[#11172A] hover:bg-[#17203B] border border-[#1E2744] hover:border-violet-500/50 flex flex-col items-center justify-center gap-1.5 transition-all cursor-grab active:cursor-grabbing"
-                          >
-                            <div className="w-8 h-8 rounded-lg bg-[#0B1020] border border-white/5 flex items-center justify-center text-cyan-300 group-hover:text-violet-300 transition-colors">
-                              <IconComp className="w-4 h-4" />
-                            </div>
-                            <span className="text-[11px] text-slate-300 group-hover:text-white truncate max-w-full">
-                              {item.label}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+            {uiKit === 'import' ? (
+              <div
+                className="flex-1 overflow-y-auto p-3 space-y-3 relative"
+                onClick={() => setLibCtxMenu(null)}
+              >
+                <input
+                  ref={customLibInputRef}
+                  type="file"
+                  multiple
+                  accept=".json,.svg,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.wav,.html,.htm,.jsx,.tsx"
+                  onChange={async (e) => {
+                    const files = e.target.files;
+                    if (!files?.length) return;
+                    const next = await importFilesToCustomLibrary(files, importSourceApp);
+                    setCustomLibItems(next);
+                    onNotify(`Imported ${files.length} item(s) into ${importSourceApp} library`);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+
+                <div className="p-2.5 rounded-xl bg-[#10182E] border border-emerald-500/35 space-y-2">
+                  <div className="text-[11px] font-bold text-white">VN / CapCut / Custom Library</div>
+                  <div className="flex flex-wrap gap-1">
+                    {(['VN', 'CapCut', 'Canva', 'Figma', 'Custom'] as const).map((src) => (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => setImportSourceApp(src)}
+                        className={`px-2 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+                          importSourceApp === src
+                            ? 'bg-emerald-500/30 text-emerald-100 border border-emerald-400/50'
+                            : 'bg-[#090E1A] text-slate-400 hover:text-white border border-white/10'
+                        }`}
+                      >
+                        {src}
+                      </button>
+                    ))}
                   </div>
-                );
-              })}
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => customLibInputRef.current?.click()}
+                    className="w-full py-2 px-3 rounded-lg bg-emerald-600/85 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import {importSourceApp} Components / Stickers</span>
+                  </button>
+                  <p className="text-[9px] text-slate-400">
+                    Supports JSON packs, SVG, PNG/GIF/WebP, MP4, MP3, HTML &amp; JSX. Right-click any item to Rename or Delete.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  {customLibItems
+                    .filter((item) => !search.trim() || item.name.toLowerCase().includes(search.toLowerCase()) || item.sourceApp.toLowerCase().includes(search.toLowerCase()))
+                    .map((item) => (
+                      <div
+                        key={item.id}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setLibCtxMenu({ x: e.clientX, y: e.clientY, item });
+                        }}
+                        className="rounded-xl bg-[#11172A] hover:bg-[#182240] border border-[#1E2744] hover:border-emerald-400/50 p-2 flex flex-col gap-1.5 cursor-pointer group transition-all"
+                        onClick={() => {
+                          if (renamingLibId === item.id) return;
+                          const converted = libraryItemToCanvasElement(item);
+                          onAddElement(converted.type, converted.overrides);
+                          onNotify(`Added "${item.name}" to canvas`);
+                        }}
+                        title={`${item.name} (${item.sourceApp}) — Right-click to rename/delete`}
+                      >
+                        <div className="h-14 rounded-lg bg-[#080C18] border border-white/5 flex items-center justify-center overflow-hidden p-1">
+                          {item.dataUrl && item.kind === 'image' ? (
+                            <img src={item.dataUrl} alt={item.name} className="w-full h-full object-contain" />
+                          ) : item.svgMarkup ? (
+                            <div
+                              className="w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full"
+                              dangerouslySetInnerHTML={{
+                                __html: DOMPurify.sanitize(item.svgMarkup, { USE_PROFILES: { svg: true } }),
+                              }}
+                            />
+                          ) : (
+                            <span className="text-[10px] font-bold text-emerald-300">{item.kind.toUpperCase()}</span>
+                          )}
+                        </div>
+                        {renamingLibId === item.id ? (
+                          <input
+                            autoFocus
+                            value={renamingLibVal}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenamingLibVal(e.target.value)}
+                            onBlur={() => {
+                              setCustomLibItems(renameCustomLibraryItem(item.id, renamingLibVal));
+                              setRenamingLibId(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                setCustomLibItems(renameCustomLibraryItem(item.id, renamingLibVal));
+                                setRenamingLibId(null);
+                              }
+                              if (e.key === 'Escape') setRenamingLibId(null);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-[#080C18] border border-emerald-400 text-[10px] text-white outline-none"
+                          />
+                        ) : (
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] text-slate-200 truncate font-medium">{item.name}</span>
+                            <span className="text-[8px] font-bold px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 shrink-0">
+                              {item.sourceApp}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </div>
+
+                {libCtxMenu && (
+                  <div
+                    style={{ position: 'fixed', left: Math.min(window.innerWidth - 150, libCtxMenu.x), top: Math.min(window.innerHeight - 90, libCtxMenu.y), zIndex: 9999 }}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-36 rounded-lg bg-[#0D1428] border border-[#2A3864] shadow-2xl p-1 space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenamingLibId(libCtxMenu.item.id);
+                        setRenamingLibVal(libCtxMenu.item.name);
+                        setLibCtxMenu(null);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded text-left text-[11px] text-slate-200 hover:bg-white/10"
+                    >
+                      Rename
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomLibItems(deleteCustomLibraryItem(libCtxMenu.item.id));
+                        onNotify(`Deleted "${libCtxMenu.item.name}"`);
+                        setLibCtxMenu(null);
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded text-left text-[11px] text-rose-300 hover:bg-rose-500/20"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-3 space-y-4">
+                {/* Core starter items with unique icons */}
+                {kitCategory === 'all' &&
+                  (Object.keys(groupedCatalog) as ElementCategory[]).map((cat) => {
+                    const items = groupedCatalog[cat];
+                    if (!items.length) return null;
+                    return (
+                      <div key={`core_${cat}`}>
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-[11px] font-semibold text-slate-200">
+                            {categoryTitles[cat]} · Featured
+                          </span>
+                          <span className="text-[10px] text-slate-500 tabular-nums">{items.length}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {items.map((item) => (
+                            <button
+                              key={`${item.type}_${item.label}`}
+                              type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData('application/designx-element', item.type);
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
+                              onClick={() => onAddElement(item.type, item.overrides)}
+                              title={`Click or drag ${item.label} onto canvas`}
+                              className="group p-2 rounded-xl bg-[#11172A] hover:bg-[#17203B] border border-[#1E2744] hover:border-violet-500/50 flex flex-col items-center justify-center gap-1 transition-all cursor-grab active:cursor-grabbing"
+                            >
+                              <div className="w-7 h-7 rounded-lg bg-[#0B1020] border border-white/5 flex items-center justify-center text-cyan-300 group-hover:text-violet-300 transition-colors">
+                                {renderComponentIcon(item.type, item.label, undefined, 'w-4 h-4')}
+                              </div>
+                              <span className="text-[10px] text-slate-300 group-hover:text-white truncate max-w-full">
+                                {item.label}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {/* Expanded 50+ / 100+ UI Kit Catalog */}
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-cyan-200">
+                      {uiKit.toUpperCase()} {kitCategory === 'all' ? 'Full Library' : kitCategory.toUpperCase()}
+                    </span>
+                    <span className="text-[10px] text-cyan-400 tabular-nums">{filteredExpandedItems.length}</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {filteredExpandedItems.slice(0, kitShowLimit).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/designx-element', item.type);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onClick={() => onAddElement(item.type, item.overrides)}
+                        title={`Insert ${item.label}`}
+                        className="group p-2 rounded-xl bg-[#11172A] hover:bg-[#17203B] border border-[#1E2744] hover:border-cyan-400/50 flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
+                      >
+                        <div
+                          className="w-7 h-7 rounded-lg bg-[#0B1020] border border-white/5 flex items-center justify-center transition-colors"
+                          style={{ color: item.accentColor }}
+                        >
+                          {renderComponentIcon(item.type, item.label, item.previewPath, 'w-4 h-4', item.strokeOnly)}
+                        </div>
+                        <span className="text-[9px] text-slate-300 group-hover:text-white truncate max-w-full">
+                          {item.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  {filteredExpandedItems.length > kitShowLimit && (
+                    <button
+                      type="button"
+                      onClick={() => setKitShowLimit((n) => n + 60)}
+                      className="mt-2.5 w-full py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-[10px] font-semibold text-cyan-200 cursor-pointer"
+                    >
+                      Show more ({filteredExpandedItems.length - kitShowLimit} remaining)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         )}
 
@@ -618,6 +999,15 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
 
           return (
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* CODE TEMPLATES Button */}
+              <button
+                type="button"
+                onClick={() => setCodeImportMode('template')}
+                className="w-full py-1.5 rounded-lg bg-gradient-to-r from-emerald-500/20 to-cyan-500/25 hover:from-emerald-500/35 hover:to-cyan-500/40 border border-emerald-400/40 text-emerald-100 text-[10.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <Code2 className="w-3.5 h-3.5 text-emerald-300" />
+                CODE TEMPLATES (Analyze & Convert)
+              </button>
               {/* Mode Switch: Themes (100+) vs Screen Layouts */}
               <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
                 <button
@@ -926,109 +1316,290 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
 
           return (
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
-              {/* Sub-tabs inside Elements */}
+              {/* CODE ELEMENTS Button */}
+              <button
+                type="button"
+                onClick={() => setCodeImportMode('element')}
+                className="w-full py-1.5 rounded-lg bg-gradient-to-r from-pink-500/20 to-violet-600/25 hover:from-pink-500/35 hover:to-violet-600/40 border border-pink-400/40 text-pink-100 text-[10.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+              >
+                <Code2 className="w-3.5 h-3.5 text-pink-300" />
+                CODE ELEMENTS (HTML / CSS / JS / JSX)
+              </button>
+              {/* Sub-tabs inside Elements (6 libraries: Shapes 120+, Arrows & Counts 110+, UI & FX 110+, Social 120+, Colors, Live Glow 120+) */}
               <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
-                <button
-                  type="button"
-                  onClick={() => setElementsSection('shapes')}
-                  className={`py-1 rounded-md text-[10px] font-semibold ${
-                    elementsSection === 'shapes'
-                      ? 'bg-violet-600/35 text-white border border-violet-500/45'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Shapes
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setElementsSection('social')}
-                  className={`py-1 rounded-md text-[10px] font-semibold ${
-                    elementsSection === 'social'
-                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Social ({SOCIAL_MEDIA_ICONS.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setElementsSection('colors')}
-                  className={`py-1 rounded-md text-[10px] font-semibold ${
-                    elementsSection === 'colors'
-                      ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Colors ({COLOR_FAMILIES.length})
-                </button>
+                {(
+                  [
+                    { id: 'shapes', label: `Shapes (${EXTENDED_SHAPES_CATALOG.length})`, activeCls: 'bg-violet-600/35 text-white border border-violet-500/45' },
+                    { id: 'arrows', label: `Arrows (${EXTENDED_ARROWS_COUNTS_CATALOG.length})`, activeCls: 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45' },
+                    { id: 'creativity', label: `UI & FX (${EXTENDED_CREATIVITY_UI_CATALOG.length})`, activeCls: 'bg-pink-500/25 text-pink-200 border border-pink-400/45' },
+                    { id: 'social', label: `Social (${SOCIAL_MEDIA_ICONS.length})`, activeCls: 'bg-sky-500/25 text-sky-200 border border-sky-400/45' },
+                    { id: 'colors', label: `Colors (${COLOR_FAMILIES.length})`, activeCls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45' },
+                    { id: 'glow', label: `Glow (${LIVE_GLOW_EFFECTS.length})`, activeCls: 'bg-amber-500/25 text-amber-100 border border-amber-400/45' },
+                  ] as const
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setElementsSection(t.id)}
+                    className={`py-1 px-1 rounded-md text-[9.5px] font-semibold truncate cursor-pointer ${
+                      elementsSection === t.id ? t.activeCls : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {t.label}
+                  </button>
+                ))}
               </div>
 
-              {elementsSection === 'shapes' && (
-                <div className="space-y-4">
-                  {(['Basic Geometric', 'Arrows & Callouts', 'Decorative & UI'] as const).map((family) => {
-                    const shapes = SHAPES_FAMILY_CATALOG.filter((s) => s.family === family);
-                    return (
-                      <div key={family}>
-                        <div className="flex items-center justify-between mb-2">
-                          <h3 className="text-xs font-semibold text-white">{family}</h3>
-                          <span className="text-[10px] text-slate-500 tabular-nums">{shapes.length}</span>
-                        </div>
-                        <div className="grid grid-cols-3 gap-1.5">
-                          {shapes.map((shape) => (
-                            <button
-                              key={shape.type}
-                              type="button"
-                              draggable
-                              onDragStart={(e) => {
-                                e.dataTransfer.setData('application/designx-element', shape.type);
-                                e.dataTransfer.effectAllowed = 'copy';
-                              }}
-                              onClick={() => onAddElement(shape.type)}
-                              title={`Insert ${shape.label}`}
-                              className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/50 hover:bg-[#17203B] flex flex-col items-center gap-1.5 transition-all group"
-                            >
-                              <svg
-                                viewBox="0 0 24 24"
-                                className="w-5 h-5 text-cyan-300 group-hover:text-violet-300 transition-colors"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="1.8"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
+              {(elementsSection === 'shapes' || elementsSection === 'arrows' || elementsSection === 'creativity') && (() => {
+                const sourceList =
+                  elementsSection === 'shapes'
+                    ? EXTENDED_SHAPES_CATALOG
+                    : elementsSection === 'arrows'
+                      ? EXTENDED_ARROWS_COUNTS_CATALOG
+                      : EXTENDED_CREATIVITY_UI_CATALOG;
+                const eq = elementsSearch.trim().toLowerCase();
+                const filtered = sourceList.filter(
+                  (it) => !eq || it.label.toLowerCase().includes(eq) || it.subGroup.toLowerCase().includes(eq)
+                );
+                const subGroups = Array.from(new Set(filtered.map((it) => it.subGroup)));
+                const insertExtItem = (item: (typeof sourceList)[number]) => {
+                  onAddElement(item.type, {
+                    name: item.label,
+                    width: item.width || 104,
+                    height: item.height || 104,
+                    style: createDefaultStyle({
+                      fillType: 'none',
+                      backgroundColor: 'transparent',
+                      shapeFillType: 'solid',
+                      shapeColor: item.defaultColor,
+                      shapeStrokeColor: item.strokeOnly ? item.defaultColor : '#FFFFFF',
+                      shapeStrokeWidth: item.strokeOnly ? 2.5 : 0,
+                      shapeOpacity: 1,
+                      borderWidth: 0,
+                      color: '#FFFFFF',
+                    }),
+                    props: {
+                      customShapePath: item.path,
+                      customShapeViewBox: '0 0 24 24',
+                      customShapeStrokeOnly: item.strokeOnly,
+                      badgeCount: item.badgeCount,
+                      text: item.badgeCount || '',
+                    },
+                  });
+                };
+
+                return (
+                  <div className="space-y-3">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={elementsSearch}
+                        onChange={(e) => setElementsSearch(e.target.value)}
+                        placeholder={`Search ${sourceList.length} items...`}
+                        className="w-full pl-8 pr-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-[11px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                      />
+                    </div>
+                    {subGroups.map((sg) => {
+                      const items = filtered.filter((x) => x.subGroup === sg);
+                      return (
+                        <div key={sg}>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <h3 className="text-[11px] font-semibold text-white">{sg}</h3>
+                            <span className="text-[10px] text-slate-500 tabular-nums">{items.length}</span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {items.map((shape) => (
+                              <button
+                                key={shape.id}
+                                type="button"
+                                onClick={() => insertExtItem(shape)}
+                                title={`Insert ${shape.label}`}
+                                className="p-1.5 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group cursor-pointer"
                               >
-                                <path d={shape.previewPath} />
-                              </svg>
-                              <span className="text-[10px] text-slate-300 group-hover:text-white truncate max-w-full">
-                                {shape.label}
-                              </span>
+                                <div className="relative w-6 h-6 flex items-center justify-center" style={{ color: shape.defaultColor }}>
+                                  <svg
+                                    viewBox="0 0 24 24"
+                                    className="w-5 h-5"
+                                    fill={shape.strokeOnly ? 'none' : 'currentColor'}
+                                    fillOpacity={shape.strokeOnly ? 0 : 0.85}
+                                    stroke={shape.strokeOnly ? 'currentColor' : 'none'}
+                                    strokeWidth={shape.strokeOnly ? '2' : '0'}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  >
+                                    <path d={shape.path} />
+                                  </svg>
+                                  {shape.badgeCount && (
+                                    <span className="absolute inset-0 flex items-center justify-center text-[8px] font-black text-white">
+                                      {shape.badgeCount}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[8.5px] text-slate-300 group-hover:text-white truncate max-w-full">
+                                  {shape.label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {elementsSection === 'shapes' && (
+                      <div>
+                        <h3 className="text-xs font-semibold text-white">Frame Gradients</h3>
+                        <div className="grid grid-cols-2 gap-2 mt-2">
+                          {GRADIENT_PRESETS.map((g) => (
+                            <button
+                              key={g.name}
+                              type="button"
+                              onClick={() =>
+                                onApplyFrameBackground({ backgroundType: 'gradient', gradient: g.value })
+                              }
+                              className="h-11 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end cursor-pointer"
+                              style={{ background: g.value }}
+                            >
+                              <span className="text-[10px] font-semibold text-white drop-shadow">{g.name}</span>
                             </button>
                           ))}
                         </div>
                       </div>
-                    );
-                  })}
-
-                  <div>
-                    <h3 className="text-xs font-semibold text-white">Frame Gradients</h3>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Click to apply to active frame</p>
-                    <div className="grid grid-cols-2 gap-2 mt-2">
-                      {GRADIENT_PRESETS.map((g) => (
-                        <button
-                          key={g.name}
-                          type="button"
-                          onClick={() =>
-                            onApplyFrameBackground({ backgroundType: 'gradient', gradient: g.value })
-                          }
-                          className="h-12 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end"
-                          style={{ background: g.value }}
-                        >
-                          <span className="text-[10px] font-semibold text-white drop-shadow">{g.name}</span>
-                        </button>
-                      ))}
-                    </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
+
+              {elementsSection === 'glow' && (() => {
+                const rgb = hexToRgb(liveRgbColor);
+                const applyGlowPatch = (patch: Partial<ElementStyle>, label: string) => {
+                  if (onApplyStylePatch) {
+                    onApplyStylePatch(patch);
+                    onNotify(`Applied ${label}`);
+                  } else if (selectedFrameId && selectedElementId && selectedElementStyle) {
+                    onUpdateElement(selectedFrameId, selectedElementId, {
+                      style: { ...selectedElementStyle, ...patch },
+                    });
+                    onNotify(`Applied ${label}`);
+                  } else {
+                    onNotify('Select an element on canvas to apply glow/effect');
+                  }
+                };
+                return (
+                  <div className="space-y-3">
+                    {/* Live RGB Color Builder */}
+                    <div className="p-2.5 rounded-xl bg-[#10172B] border border-cyan-500/35 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-white">Live Color RGB</span>
+                        <span className="text-[10px] font-mono text-cyan-300">{liveRgbColor}</span>
+                      </div>
+                      {(['r', 'g', 'b'] as const).map((ch) => (
+                        <div key={ch} className="flex items-center gap-2 text-[10px]">
+                          <span className={`w-3 font-bold uppercase ${ch === 'r' ? 'text-rose-400' : ch === 'g' ? 'text-emerald-400' : 'text-sky-400'}`}>
+                            {ch}
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={255}
+                            value={rgb[ch]}
+                            onChange={(e) => {
+                              const next = { ...rgb, [ch]: Number(e.target.value) };
+                              const hex = rgbToHex(next.r, next.g, next.b);
+                              setLiveRgbColor(hex);
+                              if (onApplyCustomColor) onApplyCustomColor(hex);
+                            }}
+                            className="flex-1 h-1.5 accent-cyan-400 cursor-pointer"
+                          />
+                          <span className="w-6 text-right font-mono text-slate-400">{rgb[ch]}</span>
+                        </div>
+                      ))}
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => applyGlowPatch({ liveRgbGlow: true, glowIntensity: 20, liveRgbSpeed: 3.0 }, 'Live RGB Glow')}
+                          className="py-1.5 rounded-lg bg-gradient-to-r from-pink-500 via-violet-500 to-cyan-400 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          Live RGB ON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyGlowPatch({ liveRgbGlow: false, glowIntensity: 0, outlineGlowIntensity: 0, bgGlowIntensity: 0 }, 'Cleared Glow')}
+                          className="py-1.5 rounded-lg bg-white/8 hover:bg-white/15 text-slate-200 text-[10px] font-semibold cursor-pointer"
+                        >
+                          Clear Glow
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
+                      <button
+                        type="button"
+                        onClick={() => setGlowTab('glow')}
+                        className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${glowTab === 'glow' ? 'bg-amber-500/25 text-amber-100' : 'text-slate-400'}`}
+                      >
+                        Live Glow ({LIVE_GLOW_EFFECTS.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGlowTab('effects')}
+                        className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${glowTab === 'effects' ? 'bg-violet-500/25 text-violet-100' : 'text-slate-400'}`}
+                      >
+                        Effects ({VISUAL_EFFECTS_CATALOG.length})
+                      </button>
+                    </div>
+
+                    {glowTab === 'glow' ? (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {LIVE_GLOW_EFFECTS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => {
+                              const patch = applyLiveGlowToStyle(selectedElementStyle || createDefaultStyle(), preset);
+                              e.dataTransfer.setData('application/designx-effect', JSON.stringify({ name: preset.name, patch }));
+                              e.dataTransfer.effectAllowed = 'copy';
+                            }}
+                            onClick={() => applyGlowPatch(applyLiveGlowToStyle(selectedElementStyle || createDefaultStyle(), preset), preset.name)}
+                            className="p-1.5 rounded-xl bg-[#11172A] border border-white/10 hover:border-cyan-400/60 flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing"
+                            title={`${preset.name} (${preset.category}) · Click or drag onto canvas element`}
+                          >
+                            <div
+                              className={`w-full h-7 rounded-md ${preset.liveRgb ? 'dx-live-rgb-box' : ''}`}
+                              style={{ background: preset.previewBg }}
+                            />
+                            <span className="text-[8.5px] text-slate-200 truncate max-w-full">{preset.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {VISUAL_EFFECTS_CATALOG.map((fx) => (
+                          <button
+                            key={fx.id}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => {
+                              const patch = applyVisualEffectToStyle(selectedElementStyle || createDefaultStyle(), fx);
+                              e.dataTransfer.setData('application/designx-effect', JSON.stringify({ name: fx.name, patch }));
+                              e.dataTransfer.effectAllowed = 'copy';
+                            }}
+                            onClick={() => applyGlowPatch(applyVisualEffectToStyle(selectedElementStyle || createDefaultStyle(), fx), fx.name)}
+                            className="p-1.5 rounded-xl bg-[#11172A] border border-white/10 hover:border-violet-400/60 flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing"
+                            title={`${fx.name} (${fx.category}) · Click or drag onto canvas element`}
+                          >
+                            <div
+                              className="w-8 h-6 rounded-md bg-slate-800 border border-white/15"
+                              style={{ boxShadow: fx.previewCss }}
+                            />
+                            <span className="text-[8.5px] text-slate-200 truncate max-w-full">{fx.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {elementsSection === 'social' && (
                 <div className="space-y-2.5">
@@ -1148,8 +1719,14 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                           >
                             <button
                               type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData('application/designx-color', JSON.stringify({ value: sc.value, target: 'auto' }));
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
                               onClick={() => handleColorPick(sc.value)}
-                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                              className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-grab active:cursor-grabbing"
+                              title="Click to apply or drag onto any element"
                             >
                               <span
                                 className="w-4 h-4 rounded-md border border-white/25 shrink-0"
@@ -1183,9 +1760,14 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                             <button
                               key={`${fam.id}_${hex}`}
                               type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData('application/designx-color', JSON.stringify({ value: hex, target: 'auto' }));
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
                               onClick={() => handleColorPick(hex)}
-                              title={`${fam.name}: ${hex} (click to apply)`}
-                              className="h-5 rounded border border-white/15 hover:scale-110 hover:border-white transition-transform"
+                              title={`${fam.name}: ${hex} (click or drag onto any canvas element)`}
+                              className="h-5 rounded border border-white/15 hover:scale-110 hover:border-white transition-transform cursor-grab active:cursor-grabbing"
                               style={{ background: hex }}
                             />
                           ))}
@@ -1195,6 +1777,98 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                   </div>
                 </div>
               )}
+            </div>
+          );
+        })()}
+
+        {activeTab === 'animations' && (() => {
+          const selFrame = page.frames.find((f) => f.id === selectedFrameId);
+          const selEl = selFrame?.elements.find((e) => e.id === selectedElementId) || null;
+          return (
+            <div className="flex-1 overflow-hidden">
+              <AnimationsLibraryPanel
+                selectedElement={selEl}
+                onNotify={onNotify}
+                onAddAnimationLayer={(preset: AnimationPreset, customLayer?: ElementAnimationLayer) => {
+                  if (!selFrame || !selEl) {
+                    onNotify('Select or drag onto a canvas element to apply animation');
+                    return;
+                  }
+                  const nextLayer = customLayer || createLayerFromPreset(preset);
+                  const existing = selEl.animation.multiAnimations || [];
+                  onUpdateElement(selFrame.id, selEl.id, {
+                    animation: {
+                      ...selEl.animation,
+                      multiAnimations: [...existing, nextLayer],
+                    },
+                  });
+                  onNotify(`Added animation "${preset.name}" to ${selEl.name}`);
+                }}
+                onUpdateAnimationLayers={(layers) => {
+                  if (!selFrame || !selEl) return;
+                  onUpdateElement(selFrame.id, selEl.id, {
+                    animation: {
+                      ...selEl.animation,
+                      multiAnimations: layers,
+                    },
+                  });
+                }}
+              />
+            </div>
+          );
+        })()}
+
+        {activeTab === 'sounds' && (() => {
+          const selFrame = page.frames.find((f) => f.id === selectedFrameId);
+          const selEl = selFrame?.elements.find((e) => e.id === selectedElementId) || null;
+          return (
+            <div className="flex-1 overflow-hidden">
+              <SoundsLibraryPanel
+                selectedElement={selEl}
+                onNotify={onNotify}
+                onBindSound={(binding: ElementSoundBinding) => {
+                  if (!selFrame || !selEl) {
+                    onNotify('Select or drag onto a canvas element to bind sound');
+                    return;
+                  }
+                  const existing = selEl.animation.soundBindings || [];
+                  onUpdateElement(selFrame.id, selEl.id, {
+                    animation: {
+                      ...selEl.animation,
+                      soundBindings: [...existing, binding],
+                    },
+                  });
+                }}
+                onUpdateSoundBindings={(bindings) => {
+                  if (!selFrame || !selEl) return;
+                  onUpdateElement(selFrame.id, selEl.id, {
+                    animation: {
+                      ...selEl.animation,
+                      soundBindings: bindings,
+                    },
+                  });
+                }}
+              />
+            </div>
+          );
+        })()}
+
+        {activeTab === 'collage' && (() => {
+          const selFrame = page.frames.find((f) => f.id === selectedFrameId) || page.frames[0];
+          return (
+            <div className="flex-1 overflow-hidden">
+              <CollageStudioPanel
+                frameWidth={selFrame?.width || 1280}
+                frameHeight={selFrame?.height || 720}
+                onInsertCollageToCanvas={(elements, _bgCss, name) => {
+                  if (onInsertCustomElements) {
+                    onInsertCustomElements(elements, name);
+                  } else {
+                    elements.forEach((el) => onAddElement(el.type, el));
+                  }
+                  onNotify(`Inserted "${name}" collage (${elements.length - 1} editable slots)!`);
+                }}
+              />
             </div>
           );
         })()}
@@ -1567,6 +2241,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
             externalOpenFile={externalOpenFile}
             onOpenFolderImport={onOpenFolderImport}
             onDeleteImportedFolder={onDeleteImportedFolder}
+            onDeleteAllFiles={onDeleteAllFiles}
             onOpenTerminalAtPath={onOpenTerminalAtPath}
             onRunFileInTerminal={onRunFileInTerminal}
             onViewFileOnCanvas={onViewFileOnCanvas}
@@ -1677,8 +2352,42 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
             )}
 
             <div className="pt-2 border-t border-white/10 space-y-2">
-              <div className="text-xs font-semibold text-slate-300">
-                Saved Projects ({savedProjects.length})
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Saved Projects ({savedProjects.length})
+                </div>
+                {onDeleteAllProjects && savedProjects.length > 0 && (
+                  confirmDeleteAllProj ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDeleteAllProjects();
+                          setConfirmDeleteAllProj(false);
+                        }}
+                        className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[9.5px] font-bold cursor-pointer"
+                      >
+                        Confirm
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAllProj(false)}
+                        className="px-1.5 py-0.5 rounded bg-white/10 text-slate-300 text-[9.5px] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAllProj(true)}
+                      className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/30 text-rose-200 text-[9.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-2.5 h-2.5" />
+                      <span>Delete All</span>
+                    </button>
+                  )
+                )}
               </div>
               {savedProjects.map((p) => (
                 <div
@@ -1701,16 +2410,14 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                         {new Date(p.updatedAt).toLocaleDateString()}
                       </div>
                     </button>
-                    {p.id !== project.id && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteProject(p.id)}
-                        className="p-1 text-slate-500 hover:text-rose-400"
-                        title="Delete entire project"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onDeleteProject(p.id)}
+                      className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-500/15 rounded cursor-pointer"
+                      title={`Delete project "${p.name}"`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
 
                   {/* Individual Pages inside Saved Project (each independently deletable) */}
@@ -1753,6 +2460,30 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           </div>
         )}
       </div>
+
+      {/* Unified Code Import Studio Modal (Elements / Templates / Components) */}
+      {codeImportMode && (
+        <CodeImportModal
+          isOpen={Boolean(codeImportMode)}
+          mode={codeImportMode}
+          onClose={() => setCodeImportMode(null)}
+          onNotify={onNotify}
+          onInsertCodeElement={(el) => {
+            if (onInsertCustomElements) {
+              onInsertCustomElements([el], el.name);
+            } else {
+              onAddElement('code-element', el);
+            }
+          }}
+          onInsertTemplateFrames={(frames, rawHtml, tplName) => {
+            if (onInsertTemplateFrames) {
+              onInsertTemplateFrames(frames, rawHtml, tplName);
+            } else if (frames[0]) {
+              onImportScreenshotFrame(frames[0]);
+            }
+          }}
+        />
+      )}
     </aside>
   );
 };

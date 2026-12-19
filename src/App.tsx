@@ -25,6 +25,7 @@ import {
   Redo2,
   Replace,
   Save,
+  Settings,
   ShieldCheck,
   Terminal,
   Undo2,
@@ -137,6 +138,15 @@ import {
   type LiveToolCall,
   type StudioVoiceContext,
 } from './components/FloatingLiveVoiceMic';
+import {
+  MicQuickChatPopup,
+  type QuickChatAttachment,
+  type QuickChatMessage,
+} from './components/MicQuickChatPopup';
+import {
+  generateDynamicWebsite,
+  shouldUseDynamicSiteGenerator,
+} from './utils/dynamicSiteGenerator';
 import { FolderImportModal } from './components/FolderImportModal';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { MovableContextPopup } from './components/MovableContextPopup';
@@ -158,10 +168,18 @@ import {
   saveStoredUserProfile,
   type CustomUserProfile,
 } from './components/UserProfileModal';
+import { StudioSettingsModal } from './components/StudioSettingsModal';
+import {
+  chatWithLocalOllama,
+  loadAISettingsPrefs,
+  speakOfflineLocalVoice,
+  type ActiveAIEngine,
+} from './utils/ollamaLocalClient';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallBanner';
 import { TerminalModal } from './components/TerminalModal';
 import { BuildStudioPreviewWorkspace } from './components/BuildStudioPreviewWorkspace';
-import { generateEditableFramesFromAnalysis } from './utils/uiDesignAnalyzer';
+import { extractEditableFramesFromCode } from './utils/domLayoutExtractor';
+import { syncCanvasPageToImportedCode } from './utils/importedSourceSync';
 
 const LOCAL_STORAGE_KEY = 'designx_ai_active_project_v1';
 const LOCAL_PROJECTS_KEY = 'designx_ai_saved_projects_v1';
@@ -357,9 +375,16 @@ function JarvisStudioWorkspace() {
   const [mcpConnected, setMcpConnected] = useState(false);
   const [mcpRecentEvents, setMcpRecentEvents] = useState<McpEventEntry[]>([]);
   const [voiceProcessingCount, setVoiceProcessingCount] = useState(0);
+  const [quickChatOpen, setQuickChatOpen] = useState(false);
+  const [quickChatPos, setQuickChatPos] = useState<{ x: number; y: number }>({ x: 760, y: 96 });
+  const [quickChatBusy, setQuickChatBusy] = useState(false);
+  const [quickChatMessages, setQuickChatMessages] = useState<QuickChatMessage[]>([]);
+  const quickChatLiveRef = useRef<((call: LiveToolCall) => Promise<{ verified?: boolean; message?: string } | void>) | null>(null);
   const [aiStage, setAiStage] = useState<AIBuildStage>('idle');
   const stageResetTimerRef = useRef<number | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [activeAiEngine, setActiveAiEngine] = useState<ActiveAIEngine>(() => loadAISettingsPrefs().engine);
   const [customProfile, setCustomProfile] = useState<CustomUserProfile | null>(() =>
     loadStoredUserProfile()
   );
@@ -491,7 +516,13 @@ function JarvisStudioWorkspace() {
       commitProject(
         (prev) => ({
           ...prev,
-          pages: prev.pages.map((p) => (p.id === prev.activePageId ? updater(p) : p)),
+          pages: prev.pages.map((p) => {
+            if (p.id !== prev.activePageId) return p;
+            const nextPage = updater(p);
+            return recordHistory && nextPage.importedCode && nextPage.frames !== p.frames
+              ? syncCanvasPageToImportedCode(nextPage)
+              : nextPage;
+          }),
         }),
         recordHistory
       );
@@ -1332,17 +1363,25 @@ function JarvisStudioWorkspace() {
     const offset = (targetFrame.elements.length % 6) * 20;
     const el = createElementFromType(
       type,
-      Math.min(targetFrame.width - 140, 28 + offset),
-      Math.min(targetFrame.height - 80, 90 + offset),
+      Math.min(Math.max(40, targetFrame.width - 140), 28 + offset),
+      Math.min(Math.max(40, targetFrame.height - 80), 90 + offset),
       targetFrame.elements.length + 2,
       extraOverrides
     );
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
-        f.id === targetFrame.id ? { ...f, elements: [...f.elements, el] } : f
+        f.id === targetFrame.id
+          ? {
+              ...f,
+              // Ensure imported HTML/React iframe preview never blocks newly inserted elements
+              liveCodePreview: false,
+              elements: [...f.elements, el],
+            }
+          : f
       ),
     }));
+    if (workspaceMode !== 'design') setWorkspaceMode('design');
     setSelectedFrameId(targetFrame.id);
     setSelectedElementId(el.id);
     setSelectedElementIds([el.id]);
@@ -1355,9 +1394,16 @@ function JarvisStudioWorkspace() {
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
-        f.id === frameId ? { ...f, elements: [...f.elements, el] } : f
+        f.id === frameId
+          ? {
+              ...f,
+              liveCodePreview: false,
+              elements: [...f.elements, el],
+            }
+          : f
       ),
     }));
+    if (workspaceMode !== 'design') setWorkspaceMode('design');
     setSelectedFrameId(frameId);
     setSelectedElementId(el.id);
     setSelectedElementIds([el.id]);
@@ -2316,11 +2362,378 @@ function JarvisStudioWorkspace() {
     async (prompt: string) => {
       const clean = prompt.trim();
       if (!clean) return;
+      if (shouldUseDynamicSiteGenerator(clean)) {
+        const site = generateDynamicWebsite(clean);
+        const pageId = `page_ai_${Date.now()}`;
+        const frameId = `frame_ai_${Date.now()}`;
+        const newPage: DesignPage = {
+          id: pageId,
+          name: site.projectName,
+          connections: [],
+          importedCode: {
+            kind: 'html',
+            projectName: site.projectName,
+            entryFile: 'index.html',
+            viewingFile: 'index.html',
+            files: site.files,
+            previewSource: 'browser-runtime',
+            liveRevision: Date.now(),
+          },
+          frames: [
+            {
+              id: frameId,
+              name: `${site.projectName} · Desktop`,
+              device: 'desktop',
+              x: 80,
+              y: 80,
+              width: 1280,
+              height: 820,
+              backgroundType: 'solid',
+              backgroundColor: site.palette.bg,
+              gradient: `linear-gradient(135deg, ${site.palette.bg}, ${site.palette.primary})`,
+              backgroundBlur: 0,
+              backgroundOpacity: 1,
+              overlayColor: '#000000',
+              overlayOpacity: 0,
+              animatedBackground: false,
+              clipContent: true,
+              locked: false,
+              borderRadius: 14,
+              autoLayout: {
+                enabled: false,
+                mode: 'flex-col',
+                gap: 12,
+                paddingX: 0,
+                paddingY: 0,
+                align: 'start',
+                justify: 'start',
+              },
+              elements: [],
+              liveCodePreview: true,
+            },
+          ],
+        };
+        commitProject((prev) => ({
+          ...prev,
+          activePageId: pageId,
+          pages: [...prev.pages, newPage],
+        }));
+        setSelectedFrameId(frameId);
+        setSelectedElementId(null);
+        setWorkspaceMode('design');
+        notify(`Built custom ${site.themeLabel} website!`);
+        return;
+      }
       notify(`Generating "${clean}" theme...`);
       const theme = await generateAIThemeWithServer(clean);
       handleApplyThemePreset(theme);
     },
-    [handleApplyThemePreset, notify]
+    [commitProject, handleApplyThemePreset, notify]
+  );
+
+  const handleQuickChatSend = useCallback(
+    async (prompt: string, attachments: QuickChatAttachment[]) => {
+      const userMsg: QuickChatMessage = {
+        id: `qc_u_${Date.now()}`,
+        role: 'user',
+        text: prompt,
+        attachments: attachments.length ? attachments : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      setQuickChatMessages((prev) => [...prev, userMsg]);
+      setQuickChatBusy(true);
+
+      const replies: string[] = [];
+
+      try {
+        // 1. Handle uploaded files from '+' button
+        if (attachments.length > 0) {
+          const targetFrame = selectedFrame || activePage.frames[0];
+          const codeFiles = attachments.filter((a) => a.kind === 'code' && a.textContent);
+          if (codeFiles.length > 0) {
+            const htmlFile = codeFiles.find((f) => /\.html?$/i.test(f.name)) || codeFiles[0];
+            const pageId = `page_up_${Date.now()}`;
+            const frameId = `frame_up_${Date.now()}`;
+            const meta = {
+              kind: (/\.tsx?|\.jsx?$/i.test(htmlFile.name) ? 'react' : 'html') as 'react' | 'html',
+              projectName: htmlFile.name,
+              entryFile: htmlFile.name,
+              viewingFile: htmlFile.name,
+              files: codeFiles.map((f) => ({ path: f.name, content: f.textContent || '' })),
+              previewSource: 'browser-runtime' as const,
+              liveRevision: Date.now(),
+            };
+            let convertedFrames: DesignFrame[] = [
+              {
+                id: frameId,
+                name: `${htmlFile.name} · Preview`,
+                device: 'desktop',
+                x: 80,
+                y: 80,
+                width: 1280,
+                height: 820,
+                backgroundType: 'solid',
+                backgroundColor: '#0B1022',
+                gradient: 'linear-gradient(135deg,#0B1022,#1E1B4B)',
+                backgroundBlur: 0,
+                backgroundOpacity: 1,
+                overlayColor: '#000000',
+                overlayOpacity: 0,
+                animatedBackground: false,
+                clipContent: true,
+                locked: false,
+                borderRadius: 12,
+                autoLayout: { enabled: false, mode: 'flex-col', gap: 12, paddingX: 0, paddingY: 0, align: 'start', justify: 'start' },
+                elements: [],
+                liveCodePreview: true,
+              },
+            ];
+            let layerCount = 0;
+            try {
+              const extracted = await extractEditableFramesFromCode(
+                meta.projectName,
+                meta.kind,
+                meta.files,
+                meta.entryFile
+              );
+              if (extracted.frames?.length) {
+                convertedFrames = extracted.frames;
+                layerCount = extracted.frames.reduce((acc, fr) => acc + fr.elements.length, 0);
+              }
+            } catch {
+              // Keep live preview fallback if extraction fails
+            }
+            const importedPage: DesignPage = {
+              id: pageId,
+              name: htmlFile.name.replace(/\.[^.]+$/, ''),
+              connections: [],
+              importedCode: meta,
+              frames: convertedFrames,
+            };
+            commitProject((prev) => ({ ...prev, activePageId: pageId, pages: [...prev.pages, importedPage] }));
+            setSelectedFrameId(convertedFrames[0]?.id || frameId);
+            setSelectedElementId(null);
+            setWorkspaceMode('design');
+            replies.push(
+              layerCount > 0
+                ? `Analyzed ${codeFiles.map((f) => f.name).join(', ')} and converted it into ${convertedFrames.length} editable frame(s) with ${layerCount} visual layer(s)! Right-click any element to edit colors, sizes, borders, glow, or animations.`
+                : `Imported ${codeFiles.map((f) => f.name).join(', ')} into live preview.`
+            );
+          }
+
+          if (targetFrame) {
+            attachments.forEach((att, idx) => {
+              if ((att.kind === 'image' || att.kind === 'video' || att.kind === 'audio') && att.dataUrl) {
+                const elType: ElementType = att.kind;
+                const el = createElementFromType(
+                  elType,
+                  60 + idx * 24,
+                  80 + idx * 24,
+                  targetFrame.elements.length + 1 + idx,
+                  {
+                    name: att.name,
+                    width: att.kind === 'audio' ? 260 : 240,
+                    height: att.kind === 'audio' ? 68 : 170,
+                    props:
+                      att.kind === 'image'
+                        ? { imageSrc: att.dataUrl, text: '' }
+                        : att.kind === 'video'
+                          ? { videoSrc: att.dataUrl, text: att.name }
+                          : { audioSrc: att.dataUrl, text: att.name },
+                  }
+                );
+                updateActivePage(
+                  (p) => ({
+                    ...p,
+                    frames: p.frames.map((f) =>
+                      f.id === targetFrame.id
+                        ? { ...f, liveCodePreview: false, elements: [...f.elements, el] }
+                        : f
+                    ),
+                  }),
+                  true
+                );
+                replies.push(`Added ${att.kind} "${att.name}" to canvas.`);
+              } else if (att.kind === 'svg' && att.textContent) {
+                const el = createElementFromType(
+                  'svg',
+                  80 + idx * 24,
+                  90 + idx * 24,
+                  targetFrame.elements.length + 1 + idx,
+                  {
+                    name: att.name,
+                    width: 120,
+                    height: 120,
+                    props: { svgMarkup: att.textContent, text: att.name },
+                  }
+                );
+                updateActivePage(
+                  (p) => ({
+                    ...p,
+                    frames: p.frames.map((f) =>
+                      f.id === targetFrame.id
+                        ? { ...f, liveCodePreview: false, elements: [...f.elements, el] }
+                        : f
+                    ),
+                  }),
+                  true
+                );
+                replies.push(`Inserted SVG "${att.name}" onto canvas.`);
+              }
+            });
+          }
+        }
+
+        // 2. Dynamic AI website / theme code generation
+        if (shouldUseDynamicSiteGenerator(prompt)) {
+          const site = generateDynamicWebsite(prompt);
+          const pageId = `page_ai_${Date.now()}`;
+          const frameId = `frame_ai_${Date.now()}`;
+          const newPage: DesignPage = {
+            id: pageId,
+            name: site.projectName,
+            connections: [],
+            importedCode: {
+              kind: 'html',
+              projectName: site.projectName,
+              entryFile: 'index.html',
+              viewingFile: 'index.html',
+              files: site.files,
+              previewSource: 'browser-runtime',
+              liveRevision: Date.now(),
+            },
+            frames: [
+              {
+                id: frameId,
+                name: `${site.projectName} · Desktop`,
+                device: 'desktop',
+                x: 80,
+                y: 80,
+                width: 1280,
+                height: 820,
+                backgroundType: 'solid',
+                backgroundColor: site.palette.bg,
+                gradient: `linear-gradient(135deg, ${site.palette.bg}, ${site.palette.primary})`,
+                backgroundBlur: 0,
+                backgroundOpacity: 1,
+                overlayColor: '#000000',
+                overlayOpacity: 0,
+                animatedBackground: false,
+                clipContent: true,
+                locked: false,
+                borderRadius: 14,
+                autoLayout: {
+                  enabled: false,
+                  mode: 'flex-col',
+                  gap: 12,
+                  paddingX: 0,
+                  paddingY: 0,
+                  align: 'start',
+                  justify: 'start',
+                },
+                elements: [],
+                liveCodePreview: true,
+              },
+            ],
+          };
+          commitProject((prev) => ({
+            ...prev,
+            activePageId: pageId,
+            pages: [...prev.pages, newPage],
+          }));
+          setSelectedFrameId(frameId);
+          setSelectedElementId(null);
+          setWorkspaceMode('design');
+          replies.push(site.summary);
+        } else if (prompt.trim() && !(attachments.length > 0 && /^import uploaded file/i.test(prompt.trim()))) {
+          // 3. Direct background glow / style / component / AI command
+          const bgGlowMatch = prompt.match(/background\s+glow(?:\s+([#a-zA-Z0-9]+))?/i);
+          if (bgGlowMatch && selectedFrame && selectedElement) {
+            const colorWord = (bgGlowMatch[1] || 'cyan').toLowerCase();
+            const colorMap: Record<string, string> = {
+              cyan: '#22D3EE',
+              blue: '#3B82F6',
+              red: '#EF4444',
+              green: '#10B981',
+              emerald: '#10B981',
+              purple: '#A855F7',
+              violet: '#8B5CF6',
+              pink: '#EC4899',
+              gold: '#F59E0B',
+              yellow: '#EAB308',
+              orange: '#F97316',
+              white: '#FFFFFF',
+            };
+            const glowHex = colorWord.startsWith('#') ? colorWord : colorMap[colorWord] || '#22D3EE';
+            handleUpdateElement(selectedFrame.id, selectedElement.id, {
+              style: {
+                ...selectedElement.style,
+                bgGlowColor: glowHex,
+                bgGlowIntensity: 32,
+                bgGlowBlur: 32,
+                bgGlowSpread: 22,
+                bgGlowOpacity: 0.85,
+                bgGlowAnimated: true,
+              },
+            });
+            replies.push(`Applied animated ${colorWord} Background Glow to ${selectedElement.name}.`);
+          } else {
+            const aiPrefs = loadAISettingsPrefs();
+            const looksLikeCanvasCmd =
+              /(add|insert|change|color|glow|delete|resize|move|button|card|navbar|theme|shape|font|opacity|flip|border|shadow|சேர்|மாத்து|கலர்|பட்டன்|தீம்)/i.test(prompt);
+            if (aiPrefs.engine === 'ollama' && !looksLikeCanvasCmd) {
+              const olRes = await chatWithLocalOllama(prompt, {
+                baseUrl: aiPrefs.ollamaUrl,
+                model: aiPrefs.ollamaModel,
+                lang: aiPrefs.offlineVoiceLang,
+              });
+              if (olRes.ok && olRes.reply) {
+                replies.push(olRes.reply);
+                if (aiPrefs.offlineVoiceEnabled) {
+                  speakOfflineLocalVoice(olRes.reply, {
+                    lang: aiPrefs.offlineVoiceLang,
+                    rate: aiPrefs.offlineVoiceRate,
+                  });
+                }
+              } else {
+                replies.push(olRes.error || 'Local Ollama is not connected. Open Settings → AI & Ollama Voice.');
+              }
+            } else {
+              const res = quickChatLiveRef.current
+                ? await quickChatLiveRef.current({
+                    name: 'self_update_canvas',
+                    args: { instruction: prompt },
+                  })
+                : undefined;
+              replies.push(res?.message || 'Done! Applied your request to the canvas.');
+            }
+          }
+        }
+
+        setQuickChatMessages((prev) => [
+          ...prev,
+          {
+            id: `qc_a_${Date.now()}`,
+            role: 'assistant',
+            text: replies.join('\n') || 'Done!',
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      } catch (err) {
+        setQuickChatMessages((prev) => [
+          ...prev,
+          {
+            id: `qc_e_${Date.now()}`,
+            role: 'assistant',
+            text: err instanceof Error ? err.message : 'Something went wrong while running your command.',
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      } finally {
+        setQuickChatBusy(false);
+      }
+    },
+    [activePage.frames, commitProject, handleUpdateElement, selectedElement, selectedFrame, updateActivePage]
   );
 
   const handleInsertSocialIcon = useCallback(
@@ -2378,6 +2791,31 @@ function JarvisStudioWorkspace() {
           selectedElement.type === 'text' ||
           selectedElement.type === 'icon' ||
           selectedElement.type === 'svg';
+        const isVectorShape =
+          Boolean(selectedElement.props.customShapePath) ||
+          [
+            'triangle',
+            'diamond',
+            'pentagon',
+            'polygon',
+            'octagon',
+            'star',
+            'starburst',
+            'heart',
+            'shield',
+            'lightning',
+            'arch',
+            'blob',
+            'cross',
+            'half-circle',
+            'wave',
+            'arrow',
+            'arrow-left',
+            'arrow-double',
+            'speech-bubble',
+            'ribbon',
+          ].includes(selectedElement.type);
+
         if (isTextOrIcon) {
           handleUpdateElement(
             selectedFrame.id,
@@ -2388,6 +2826,20 @@ function JarvisStudioWorkspace() {
                 ...(isGrad
                   ? { textFillMode: 'gradient', textGradient: val }
                   : { textFillMode: 'solid', color: val }),
+              },
+            },
+            true
+          );
+        } else if (isVectorShape) {
+          // Only change the shape itself — leave container backgroundColor untouched!
+          handleUpdateElement(
+            selectedFrame.id,
+            selectedElement.id,
+            {
+              style: {
+                ...selectedElement.style,
+                shapeFillType: 'solid',
+                shapeColor: val,
               },
             },
             true
@@ -3169,7 +3621,7 @@ function JarvisStudioWorkspace() {
     notify(`Deleted imported folder "${removedName}" — ready to import a new project folder.`);
   }, [activePage.importedCode, updateActivePage, notify]);
 
-  const handleGenerateEditableUiFromImported = useCallback(() => {
+  const handleGenerateEditableUiFromImported = useCallback(async () => {
     const baseFiles =
       activePage.importedCode && activePage.importedCode.files.length > 0
         ? activePage.importedCode.files
@@ -3178,9 +3630,21 @@ function JarvisStudioWorkspace() {
             content: f.content,
           }));
     const projTitle = activePage.importedCode?.projectName || activePage.name || project.name;
-    const { analysis, frames } = generateEditableFramesFromAnalysis(
+    const entryFile =
+      activePage.importedCode?.entryFile ||
+      baseFiles.find((f) => /\.html?$/i.test(f.path))?.path ||
+      baseFiles.find((f) => /app\.(tsx|jsx)$/i.test(f.path))?.path ||
+      baseFiles[0]?.path ||
+      'index.html';
+    const kind: 'react' | 'html' =
+      activePage.importedCode?.kind || (/\.html?$/i.test(entryFile) ? 'html' : 'react');
+
+    notify(`Analyzing "${projTitle}" layout → converting to editable Canva layers...`);
+    const { frames, method } = await extractEditableFramesFromCode(
       projTitle,
+      kind,
       baseFiles,
+      entryFile,
       activePage.importedCode?.assets || {},
       activeDeviceTarget
     );
@@ -3192,7 +3656,13 @@ function JarvisStudioWorkspace() {
       connections: [],
       importedCode: activePage.importedCode
         ? { ...activePage.importedCode, viewingFile: null, liveRevision: Date.now() }
-        : undefined,
+        : {
+            kind,
+            projectName: projTitle,
+            entryFile,
+            files: baseFiles,
+            liveRevision: Date.now(),
+          },
     };
 
     commitProject((prev) => ({
@@ -3210,7 +3680,7 @@ function JarvisStudioWorkspace() {
       setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 90);
     }
     notify(
-      `Deeply analyzed ${analysis.uiFileCount} UI files (${analysis.palette.theme} theme, ${analysis.fontFamily}) → generated ${frames.length} editable screen${frames.length === 1 ? '' : 's'}!`
+      `Converted "${projTitle}" (${method === 'dom-measured' ? 'exact DOM layout' : 'UI analysis'}, ${frames[0]?.elements.length || 0} layers) — right-click or resize any button/element on Canvas!`
     );
   }, [activePage, project, activeDeviceTarget, commitProject, notify]);
 
@@ -4005,6 +4475,7 @@ function JarvisStudioWorkspace() {
   const liveToolRef = useRef(handleLiveToolCall);
   useEffect(() => {
     liveToolRef.current = handleLiveToolCall;
+    quickChatLiveRef.current = handleLiveToolCall;
   }, [handleLiveToolCall]);
 
   useEffect(() => {
@@ -4350,15 +4821,6 @@ function JarvisStudioWorkspace() {
           </TopIconButton>
 
           <TopIconButton
-            title="MCP Server (Claude / ChatGPT / Gemini)"
-            definition="Connect Claude Code, ChatGPT, Gemini CLI & Antigravity to live-control DesignX via MCP."
-            active={mcpModalOpen}
-            onClick={() => setMcpModalOpen(true)}
-          >
-            <Plug className={`w-3.5 h-3.5 ${mcpConnected ? 'text-emerald-300' : 'text-violet-300'}`} />
-          </TopIconButton>
-
-          <TopIconButton
             title="Import Folder (React / HTML)"
             definition="Import an entire React or HTML project folder, run live React preview, edit code, and convert to editable canvas."
             active={folderImportOpen}
@@ -4368,15 +4830,6 @@ function JarvisStudioWorkspace() {
             }}
           >
             <FolderOpen className="w-3.5 h-3.5 text-emerald-300" />
-          </TopIconButton>
-
-          <TopIconButton
-            title="User Guide & Shortcuts"
-            definition="Searchable manual covering DesignX voice, MCP server, URL reverse-engineering & keyboard shortcuts."
-            active={userGuideOpen}
-            onClick={() => setUserGuideOpen(true)}
-          >
-            <BookOpen className="w-3.5 h-3.5 text-cyan-300" />
           </TopIconButton>
         </nav>
 
@@ -4590,36 +5043,25 @@ function JarvisStudioWorkspace() {
 
           <PWAInstallButton />
 
-          {/* Editable Creator Profile & Google Account Button */}
+          {/* Unified Settings Hub Button (Profile/Login, MCP Servers, User Manual, Gemini & Offline Ollama Voice) */}
           <button
             type="button"
-            onClick={() => setProfileModalOpen(true)}
-            title={
-              customProfile?.displayName || authUser?.displayName || authUser?.email
-                ? `${customProfile?.displayName || authUser?.displayName || authUser?.email} · Click to edit profile & photo`
-                : 'Profile & Google Sign-In · Click to set photo or sign in'
-            }
-            className="h-7 xl:h-8 w-7 xl:w-8 2xl:w-auto 2xl:pl-1 2xl:pr-2 rounded-lg bg-[#0F162B] hover:bg-[#17213E] border border-[#24325B] flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer"
+            onClick={() => setSettingsOpen(true)}
+            title="Settings (Profile & Login · AI Engine & Offline Ollama Voice · MCP Servers · User Manual)"
+            className={`relative h-7 xl:h-8 px-2 rounded-lg border flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+              settingsOpen
+                ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                : 'bg-[#0F162B] hover:bg-[#17213E] border-[#24325B] text-slate-200'
+            }`}
           >
-            {customProfile?.photoURL || authUser?.photoURL ? (
-              <img
-                src={customProfile?.photoURL || authUser?.photoURL || STUDIO_ASSETS.avatar}
-                alt="Profile"
-                referrerPolicy="no-referrer"
-                className="w-5 h-5 xl:w-6 xl:h-6 rounded-full object-cover border border-cyan-400/60"
-              />
-            ) : (
-              <span className="w-5 h-5 xl:w-6 xl:h-6 rounded-full bg-gradient-to-tr from-violet-600 to-cyan-400 flex items-center justify-center text-[10px] font-bold text-white">
-                {authUser ? (
-                  (authUser.displayName || authUser.email || 'U').slice(0, 1).toUpperCase()
-                ) : (
-                  <LogIn className="w-3 h-3" />
-                )}
-              </span>
-            )}
-            <span className="hidden 2xl:inline text-[11px] font-semibold text-slate-200 max-w-[76px] truncate">
-              {customProfile?.displayName || authUser?.displayName || (authUser ? 'Account' : 'Profile')}
-            </span>
+            <Settings className="w-3.5 h-3.5 text-cyan-300" />
+            <span className="hidden 2xl:inline text-[11px] font-semibold">Settings</span>
+            <span
+              className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full border border-[#090D19] ${
+                activeAiEngine === 'ollama' ? 'bg-emerald-400' : authUser ? 'bg-cyan-400' : 'bg-violet-400'
+              }`}
+              title={activeAiEngine === 'ollama' ? 'Ollama Offline Mode Active' : 'Gemini Cloud Mode'}
+            />
           </button>
 
           <TopIconButton
@@ -4679,6 +5121,50 @@ function JarvisStudioWorkspace() {
             notify(`Updated background for ${target.name}`);
           }}
           onImportScreenshotFrame={handleImportScreenshotFrame}
+          onInsertCustomElements={(elements, label) => {
+            const target = selectedFrame || activePage.frames[0];
+            if (!target) return;
+            const baseZ = target.elements.length + 1;
+            const stamped = elements.map((el, i) => ({ ...el, zIndex: el.zIndex || baseZ + i }));
+            updateActivePage(
+              (p) => ({
+                ...p,
+                frames: p.frames.map((f) =>
+                  f.id === target.id ? { ...f, elements: [...f.elements, ...stamped] } : f
+                ),
+              }),
+              true
+            );
+            const last = stamped[stamped.length - 1];
+            if (last) {
+              setSelectedFrameId(target.id);
+              setSelectedElementId(last.id);
+            }
+            if (label) notify(`Added "${label}" to ${target.name}`);
+          }}
+          onInsertTemplateFrames={(frames, rawHtml, name) => {
+            const pageId = `page_tpl_${Date.now()}`;
+            const newPage: DesignPage = {
+              id: pageId,
+              name,
+              connections: [],
+              frames,
+              importedCode: {
+                kind: 'html',
+                projectName: name,
+                entryFile: 'index.html',
+                viewingFile: 'index.html',
+                files: [{ path: 'index.html', content: rawHtml }],
+                previewSource: 'browser-runtime',
+                liveRevision: Date.now(),
+              },
+            };
+            commitProject((prev) => ({ ...prev, activePageId: pageId, pages: [...prev.pages, newPage] }));
+            setSelectedFrameId(frames[0]?.id || null);
+            setSelectedElementId(null);
+            setWorkspaceMode('design');
+            notify(`Converted "${name}" into ${frames.length} editable frame(s)`);
+          }}
           onCreateProject={() => {
             const fresh = createInitialProject();
             fresh.id = uid('proj');
@@ -4695,13 +5181,41 @@ function JarvisStudioWorkspace() {
             notify(`Opened "${proj.name}"`);
           }}
           onDeleteProject={async (id) => {
+            let remainingList: DesignProject[] = [];
             setSavedProjects((prev) => {
               const next = prev.filter((p) => p.id !== id);
+              remainingList = next;
               localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(next));
               return next;
             });
             await deleteServerProject(id);
-            notify('Deleted saved project');
+            if (id === project.id) {
+              if (remainingList.length > 0) {
+                setProject(remainingList[0]);
+                setSelectedFrameId(remainingList[0].pages[0]?.frames[0]?.id || null);
+              } else {
+                const fresh = createInitialProject();
+                fresh.id = uid('proj');
+                fresh.name = 'Untitled Project 1';
+                setProject(fresh);
+                setSelectedFrameId(fresh.pages[0]?.frames[0]?.id || null);
+              }
+              setSelectedElementId(null);
+            }
+            notify('Deleted project');
+          }}
+          onDeleteAllProjects={async () => {
+            const idsToDelete = savedProjects.map((p) => p.id);
+            setSavedProjects([]);
+            localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify([]));
+            await Promise.all(idsToDelete.map((pid) => deleteServerProject(pid).catch(() => {})));
+            const fresh = createInitialProject();
+            fresh.id = uid('proj');
+            fresh.name = 'Untitled Project 1';
+            setProject(fresh);
+            setSelectedFrameId(fresh.pages[0]?.frames[0]?.id || null);
+            setSelectedElementId(null);
+            notify('Deleted all projects and started fresh');
           }}
           onDeleteSavedProjectPage={handleDeleteSavedProjectPage}
           onOpenFolderImport={() => {
@@ -4709,6 +5223,36 @@ function JarvisStudioWorkspace() {
             setFolderImportOpen(true);
           }}
           onDeleteImportedFolder={handleDeleteImportedFolder}
+          onDeleteAllFiles={() => {
+            updateActivePage(
+              (p) => ({
+                ...p,
+                importedCode: undefined,
+                frames: p.frames.map((f) => ({
+                  ...f,
+                  liveCodePreview: false,
+                  elements: [],
+                })),
+              }),
+              true
+            );
+            setFolderSimMeta(null);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+            notify('Deleted all files & cleared workspace');
+          }}
+          onApplyStylePatch={(patch) => {
+            if (!selectedFrame || !selectedElement) {
+              notify('Select an element on canvas first');
+              return;
+            }
+            handleUpdateElement(
+              selectedFrame.id,
+              selectedElement.id,
+              { style: { ...selectedElement.style, ...patch } },
+              true
+            );
+          }}
           onUpdatePageImportedCode={(meta) => {
             updateActivePage((p) => ({ ...p, importedCode: meta }), false);
           }}
@@ -5119,6 +5663,22 @@ function JarvisStudioWorkspace() {
         isProcessing={voiceProcessingCount > 0}
         aiStage={aiStage}
         studioContext={studioVoiceContext}
+        onOpenQuickChat={(pos) => {
+          setQuickChatPos(pos);
+          setQuickChatOpen(true);
+        }}
+      />
+
+      {/* Right-Click Mic -> Keyboard / AI Chat Assistant Floating Popup */}
+      <MicQuickChatPopup
+        open={quickChatOpen}
+        onClose={() => setQuickChatOpen(false)}
+        initialX={quickChatPos.x}
+        initialY={quickChatPos.y}
+        isProcessing={quickChatBusy}
+        messages={quickChatMessages}
+        onSend={handleQuickChatSend}
+        onClearHistory={() => setQuickChatMessages([])}
       />
 
       {/* Live MCP Server Integration Modal (Claude Code / ChatGPT / Gemini CLI / Antigravity) */}
@@ -5159,10 +5719,13 @@ function JarvisStudioWorkspace() {
           setSelectedElementIds([]);
           setLeftTab('files');
           setLeftPanelOpen(true);
-          if (importedPage.frames.some((f) => f.liveCodePreview)) {
+          if (importedPage.frames.some((f) => f.liveCodePreview && f.elements.length === 0)) {
             setStudioView('preview');
-          } else if (firstFrameId) {
-            setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+          } else {
+            setStudioView('canvas');
+            if (firstFrameId) {
+              setTimeout(() => setFocusRequest({ frameId: firstFrameId, nonce: Date.now() }), 80);
+            }
           }
         }}
         onUpdatePageImportedCode={(meta) => {
@@ -5467,88 +6030,58 @@ function JarvisStudioWorkspace() {
           }
           notify(`Running "${shortName}" live on Editing Dashboard!`);
         }}
-        onImportSingleFileAndRun={(loadedFile) => {
+        onImportSingleFileAndRun={async (loadedFile) => {
           const prevFiles =
             activePage.importedCode && activePage.importedCode.files.length > 0
               ? activePage.importedCode.files.filter((f) => f.path !== loadedFile.path)
               : [];
           const nextFiles = [...prevFiles, loadedFile];
           const isHtml = /\.html?$/i.test(loadedFile.path);
+          const kind: 'react' | 'html' = isHtml ? 'html' : 'react';
+          const projTitle =
+            activePage.importedCode?.projectName ||
+            loadedFile.path.replace(/\.[^.]+$/, '') ||
+            'Imported File';
           const nextMeta: ImportedCodebaseMeta = {
-            kind: isHtml ? 'html' : 'react',
-            projectName:
-              activePage.importedCode?.projectName ||
-              loadedFile.path.replace(/\.[^.]+$/, '') ||
-              'PowerShell Live File',
+            kind,
+            projectName: projTitle,
             entryFile: loadedFile.path,
             files: nextFiles,
             assets: activePage.importedCode?.assets,
             liveRevision: Date.now(),
           };
-          let targetFrameId = activePage.frames.find((f) => f.liveCodePreview)?.id || null;
 
-          updateActivePage((p) => {
-            const existingLive = p.frames.find((f) => f.liveCodePreview);
-            if (existingLive) {
-              targetFrameId = existingLive.id;
-              return {
-                ...p,
-                importedCode: nextMeta,
-                frames: p.frames.map((f) =>
-                  f.id === existingLive.id ? { ...f, name: `Live: ${loadedFile.path}` } : f
-                ),
-              };
-            }
-            const rightMostX = p.frames.reduce((acc, f) => Math.max(acc, f.x + f.width), 0);
-            const liveFrame: DesignFrame = {
-              id: uid('frame'),
-              name: `Live: ${loadedFile.path}`,
-              device: 'desktop',
-              x: p.frames.length > 0 ? rightMostX + 80 : 60,
-              y: 60,
-              width: 1280,
-              height: 800,
-              backgroundType: 'solid',
-              backgroundColor: '#090D18',
-              gradient: 'linear-gradient(135deg, #090D18 0%, #111827 100%)',
-              backgroundBlur: 0,
-              backgroundOpacity: 1,
-              overlayColor: '#000000',
-              overlayOpacity: 0,
-              animatedBackground: false,
-              clipContent: true,
-              locked: false,
-              borderRadius: 16,
-              autoLayout: {
-                enabled: false,
-                mode: 'flex-col',
-                gap: 16,
-                paddingX: 20,
-                paddingY: 20,
-                align: 'stretch',
-                justify: 'start',
-              },
-              elements: [],
-              liveCodePreview: true,
-            };
-            targetFrameId = liveFrame.id;
-            return {
+          const { frames, method } = await extractEditableFramesFromCode(
+            projTitle,
+            kind,
+            nextFiles,
+            loadedFile.path,
+            activePage.importedCode?.assets || {},
+            activeDeviceTarget
+          );
+          const firstId = frames[0]?.id || null;
+          updateActivePage(
+            (p) => ({
               ...p,
               importedCode: nextMeta,
-              frames: [...p.frames, liveFrame],
-            };
-          }, true);
+              frames,
+            }),
+            true
+          );
 
-          if (targetFrameId) {
-            setSelectedFrameId(targetFrameId);
+          setStudioView('canvas');
+          if (firstId) {
+            setSelectedFrameId(firstId);
             setSelectedElementId(null);
             setSelectedElementIds([]);
-            setTimeout(() => setFocusRequest({ frameId: targetFrameId!, nonce: Date.now() }), 90);
+            setTimeout(() => setFocusRequest({ frameId: firstId, nonce: Date.now() }), 90);
           }
           setLeftTab('files');
           setLeftPanelOpen(true);
           setExternalOpenFile({ path: loadedFile.path, nonce: Date.now() });
-          notify(`Loaded & running "${loadedFile.path}" on Editing Dashboard!`);
+          notify(
+            `Converted "${loadedFile.path}" (${method === 'dom-measured' ? 'exact DOM layout' : 'UI analysis'}) into editable Canvas layers!`
+          );
         }}
         onRunAiCommand={async (prompt) => {
           // 1. Automatically run any matching headless background AI skill (Detector, Claude Coder, Pro Max, Layered SVG, Research, Chat, Doc, Transcribe, Site, Llamafile/VibeVoice)
@@ -5659,6 +6192,60 @@ function JarvisStudioWorkspace() {
           await signOutUser();
           notify('Signed out of Google account');
         }}
+      />
+
+      {/* Unified Settings Hub (Profile & Login, AI Engine & Offline Ollama Voice, MCP Servers, User Manual) */}
+      <StudioSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        isSignedIn={Boolean(authUser)}
+        email={authUser?.email}
+        displayName={
+          customProfile?.displayName || authUser?.displayName || authUser?.email?.split('@')[0] || 'Studio Designer'
+        }
+        photoURL={customProfile?.photoURL || authUser?.photoURL || STUDIO_ASSETS.avatar}
+        onSaveProfile={async (next) => {
+          setCustomProfile(next);
+          saveStoredUserProfile(next);
+          if (authUser) {
+            await updateFirebaseUserProfile(next.displayName, next.photoURL);
+          }
+          notify(`Profile updated for ${next.displayName}`);
+        }}
+        onSignInGoogle={async () => {
+          try {
+            const user = await signInWithGoogle();
+            if (user) {
+              notify(`Welcome, ${user.displayName || user.email}`);
+            }
+          } catch (err) {
+            if (err instanceof GoogleAuthError) {
+              notify(err.info.message);
+            } else {
+              notify('Google sign-in failed. Please try again.');
+            }
+            throw err;
+          }
+        }}
+        onSignInGoogleRedirect={async () => {
+          try {
+            await signInWithGoogleRedirect();
+          } catch (err) {
+            if (err instanceof GoogleAuthError) {
+              notify(err.info.message);
+            }
+            throw err;
+          }
+        }}
+        onSignOut={async () => {
+          await signOutUser();
+          notify('Signed out of Google account');
+        }}
+        mcpConnected={mcpConnected}
+        onOpenMcpServer={() => setMcpModalOpen(true)}
+        onOpenUserGuide={() => setUserGuideOpen(true)}
+        onAIPrefsChange={(next) => setActiveAiEngine(next.engine)}
+        onNotify={notify}
       />
 
       {/* Offline PWA Status Indicator */}

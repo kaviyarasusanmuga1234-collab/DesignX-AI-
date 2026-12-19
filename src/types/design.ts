@@ -4,6 +4,9 @@ export type LeftSidebarTab =
   | 'components'
   | 'templates'
   | 'elements'
+  | 'animations'
+  | 'sounds'
+  | 'collage'
   | 'uploads'
   | 'media'
   | 'layers'
@@ -104,6 +107,7 @@ export type ElementType =
   | 'slider'
   | 'gallery'
   | 'lottie'
+  | 'code-element'
   | 'container';
 
 export type AnimationType =
@@ -171,6 +175,251 @@ export interface ElementStyle {
   textStrokeWidth?: number;
   textStrokeColor?: string;
   textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize';
+  // Dedicated Shape Fill, Stroke Thickness & Opacity (strictly separated from outer Background Color)
+  shapeFillType?: 'solid' | 'linear-gradient' | 'radial-gradient' | 'none';
+  shapeColor?: string;
+  shapeGradient?: string;
+  shapeStrokeColor?: string;
+  shapeStrokeWidth?: number;
+  shapeOpacity?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  // Live Colors, RGB Glow, Outline Glow, Background Glow, Inner Glow & Shadow Color
+  glowColor?: string;
+  glowIntensity?: number;
+  glowSpread?: number;
+  glowOpacity?: number;
+  glowPosX?: number;
+  glowPosY?: number;
+  glowDuration?: number;
+  glowDirection?: 'normal' | 'reverse' | 'alternate';
+  glowAnimated?: boolean;
+  glowMode?: 'outer' | 'inner' | 'border' | 'bg' | 'neon' | 'multi' | 'gradient' | 'text';
+  innerGlowColor?: string;
+  innerGlowIntensity?: number;
+  bgGlowColor?: string;
+  bgGlowIntensity?: number;
+  bgGlowBlur?: number;
+  bgGlowSpread?: number;
+  bgGlowOpacity?: number;
+  bgGlowPosX?: number;
+  bgGlowPosY?: number;
+  bgGlowAnimated?: boolean;
+  bgGlowSpeed?: number;
+  outlineGlowColor?: string;
+  outlineGlowIntensity?: number;
+  shadowColor?: string;
+  shadowBlur?: number;
+  shadowX?: number;
+  shadowY?: number;
+  liveRgbGlow?: boolean;
+  liveRgbSpeed?: number;
+  liveEffectId?: string;
+  // Layer Background pan / scale
+  bgPositionX?: number;
+  bgPositionY?: number;
+  bgScale?: number;
+  // Image Filters, Transparency, Crop & Background Removal
+  imageBrightness?: number;
+  imageContrast?: number;
+  imageSaturate?: number;
+  imageHueRotate?: number;
+  imageSepia?: number;
+  imageGrayscale?: number;
+  imageInvert?: number;
+  imageFilterPreset?: string;
+  imageBgRemove?: boolean;
+  imageBgRemoveTolerance?: number;
+  imageBgRemoveColor?: string;
+  imageObjectFit?: 'cover' | 'contain' | 'fill' | 'scale-down';
+  imageMask?: 'none' | 'circle' | 'rounded' | 'diamond' | 'heart' | 'arch' | 'hex' | 'star' | 'blob';
+  // Advanced Hover Scale Effect
+  hoverScaleEnabled?: boolean;
+  hoverScaleAmount?: number; // e.g. 1.08
+  hoverScaleDuration?: number; // ms e.g. 220
+  hoverScaleEasing?: 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'cubic-bezier(0.16, 1, 0.3, 1)';
+  hoverScaleDelay?: number; // ms e.g. 0
+  // Advanced Glowing Border Effect
+  glowBorderEnabled?: boolean;
+  glowBorderColor?: string;
+  glowBorderColor2?: string;
+  glowBorderIntensity?: number; // px blur
+  glowBorderWidth?: number; // px
+  glowBorderSpeed?: number; // seconds
+  glowBorderAnimated?: boolean;
+  // Realistic Drop Shadow Effect
+  dropShadowEnabled?: boolean;
+  dropShadowColor?: string;
+  dropShadowX?: number;
+  dropShadowY?: number;
+  dropShadowBlur?: number;
+  dropShadowSpread?: number;
+  dropShadowOpacity?: number; // 0..1
+  dropShadowInset?: boolean;
+}
+
+export type SoundTriggerType =
+  | 'onClick'
+  | 'onHover'
+  | 'onMouseEnter'
+  | 'onMouseLeave'
+  | 'onPageLoad'
+  | 'onNotification'
+  | 'onAnimStart'
+  | 'onAnimEnd';
+
+export interface ElementSoundBinding {
+  id: string;
+  soundId: string;
+  name: string;
+  trigger: SoundTriggerType;
+  volume: number; // 0..1
+  playbackRate: number; // 0.5..2
+  fadeIn: number; // seconds
+  fadeOut: number; // seconds
+  loop: boolean;
+  duration?: number; // max seconds, optional
+  customAudioUrl?: string;
+}
+
+export interface ElementAnimationLayer {
+  id: string;
+  presetId: string;
+  name: string;
+  category: string;
+  keyframeName: string;
+  keyframesCss?: string;
+  duration: number; // seconds
+  delay: number; // seconds
+  startTime?: number; // seconds
+  endTime?: number; // seconds
+  speed: number; // 0.25..4
+  repeatCount: number | 'infinite';
+  easing: string;
+  direction: 'normal' | 'reverse' | 'alternate' | 'alternate-reverse';
+  fillMode?: 'none' | 'forwards' | 'backwards' | 'both';
+  holdBeforeFade?: number; // e.g. 2 means hold visible 2s then fade out
+  opacityFrom?: number;
+  opacityTo?: number;
+  rotateDeg?: number;
+  scaleFrom?: number;
+  scaleTo?: number;
+  translateX?: number;
+  translateY?: number;
+  enabled: boolean;
+}
+
+export interface AnimationPreset {
+  id: string;
+  name: string;
+  category:
+    | 'Rotation'
+    | 'Merging & Transform'
+    | 'Opacity & Visibility'
+    | 'Movement & Slide'
+    | 'Advanced FX'
+    | 'Hover & 3D'
+    | 'Text & Reveal'
+    | 'Custom';
+  keyframeName: string;
+  keyframesCss?: string;
+  defaultDuration: number;
+  defaultDelay?: number;
+  defaultEasing: string;
+  defaultRepeat: number | 'infinite';
+  defaultDirection?: 'normal' | 'reverse' | 'alternate' | 'alternate-reverse';
+  holdBeforeFade?: number;
+  tags: string[];
+  description: string;
+  isCustom?: boolean;
+  svgPreview?: string;
+}
+
+export interface SoundPreset {
+  id: string;
+  name: string;
+  library: 'sfx' | 'social' | 'custom';
+  category: string;
+  duration: number; // seconds
+  synth: {
+    wave: OscillatorType | 'noise';
+    freqStart: number;
+    freqEnd: number;
+    freqMid?: number;
+    chord?: number[];
+    attack: number;
+    decay: number;
+    filterFreq?: number;
+    filterType?: BiquadFilterType;
+    modRate?: number;
+    modDepth?: number;
+    pulses?: number;
+    gain?: number;
+  };
+  customAudioUrl?: string;
+  tags: string[];
+}
+
+export type MusicGenreCategory =
+  | 'Cinematic'
+  | 'Electronic'
+  | 'Synthwave'
+  | 'Ambient'
+  | 'Futuristic'
+  | 'Cyberpunk'
+  | 'Orchestral'
+  | 'Piano'
+  | 'Acoustic'
+  | 'Nature'
+  | 'Atmospheric'
+  | 'Gaming'
+  | 'Adventure'
+  | 'Technology'
+  | 'Minimal'
+  | 'Documentary'
+  | 'Corporate'
+  | 'Inspirational'
+  | 'Dramatic'
+  | 'Experimental';
+
+export type SocialAudioCategory =
+  | 'Short Intro'
+  | 'Logo Reveal'
+  | 'Transition'
+  | 'Background Music'
+  | 'Notification'
+  | 'Cinematic Intro'
+  | 'Product Showcase'
+  | 'Video Presentation'
+  | 'Gaming Intro'
+  | 'Outro';
+
+export interface MusicTrackPreset {
+  id: string;
+  name: string;
+  library: 'music' | 'social-audio' | 'open-license';
+  category: MusicGenreCategory | SocialAudioCategory;
+  bpm: number;
+  keyRoot: number; // MIDI root note e.g. 48 (C3)
+  scale: number[]; // semitone offsets
+  chordProgression: number[][]; // array of chord degree offsets
+  leadPattern: number[]; // 16-step melody degrees (-1 = rest)
+  bassPattern: number[]; // 16-step bass degrees (-1 = rest)
+  kickPattern: number[]; // 16-step 0/1
+  snarePattern: number[]; // 16-step 0/1
+  hatPattern: number[]; // 16-step 0/1
+  padWave: OscillatorType;
+  leadWave: OscillatorType;
+  bassWave: OscillatorType;
+  reverbMix: number; // 0..0.8
+  filterCutoff: number; // Hz
+  duration: number; // seconds
+  swing?: number; // 0..0.3
+  license: 'Original Procedural (CC0)' | 'CC0 1.0' | 'CC-BY 4.0' | 'Public Domain';
+  attribution?: string;
+  sourceUrl?: string;
+  description: string;
+  tags: string[];
 }
 
 export interface ElementAnimation {
@@ -186,6 +435,8 @@ export interface ElementAnimation {
   customKeyframesCss?: string;
   fxEffect?: FxEffectType;
   fxColor?: string;
+  multiAnimations?: ElementAnimationLayer[];
+  soundBindings?: ElementSoundBinding[];
 }
 
 export interface ElementProps {
@@ -231,6 +482,57 @@ export interface ElementProps {
   // Custom JavaScript behavior & Input Validation Rules
   customScript?: string;
   inputValidation?: InputValidationRule;
+  // Imported HTML / React DOM Source Tracking for bidirectional sync
+  sourceSelector?: string;
+  sourceTag?: string;
+  sourceClass?: string;
+  sourceId?: string;
+  inputType?: string;
+  sourceOrigText?: string;
+  sourceOrigRect?: { x: number; y: number; width: number; height: number };
+  // Extended Vector Shapes, Arrows, Counts, Stickers & Canva/Figma Layer Flags
+  customShapePath?: string;
+  customShapeViewBox?: string;
+  customShapeStrokeOnly?: boolean;
+  badgeCount?: string;
+  isLayerBackground?: boolean;
+  lockedAspect?: boolean;
+  note?: string;
+  kitSource?: 'canva' | 'figma' | 'openbb' | 'custom' | 'creative-studio' | 'dev-pro' | 'animation-pro';
+  // Code Element / Custom Component Markup (sandboxed iframe preview)
+  codeHtml?: string;
+  codeCss?: string;
+  codeJs?: string;
+  codeKind?: 'html' | 'css' | 'js' | 'jsx' | 'tsx' | 'svg' | 'json';
+  codeTitle?: string;
+  // Video Controls & Poster Thumbnail
+  videoPoster?: string;
+  videoPlaybackRate?: number;
+  videoLoop?: boolean;
+  videoMuted?: boolean;
+  videoControls?: boolean;
+  videoAutoPlay?: boolean;
+  // Collage Metadata
+  collageId?: string;
+  collageSlotIndex?: number;
+  collageBg?: string;
+  // Audio Binding Metadata
+  musicTrackId?: string;
+  audioTrimStart?: number;
+  audioTrimEnd?: number;
+}
+
+export interface ImportedLibraryItem {
+  id: string;
+  name: string;
+  sourceApp: 'VN' | 'CapCut' | 'Custom' | 'Figma' | 'Canva';
+  kind: 'component' | 'sticker' | 'image' | 'video' | 'audio' | 'svg' | 'effect';
+  category: string;
+  dataUrl?: string;
+  svgMarkup?: string;
+  htmlSnippet?: string;
+  elementTemplate?: Partial<DesignElement>;
+  createdAt: string;
 }
 
 export type InputValidationMode =

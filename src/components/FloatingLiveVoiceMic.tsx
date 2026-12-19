@@ -4,6 +4,7 @@ import {
   Check,
   Code2,
   FlaskConical,
+  Keyboard,
   Languages,
   Loader2,
   Mic,
@@ -24,6 +25,12 @@ import {
 } from '../utils/offlineAiEngine';
 import { detectBackgroundSkill } from '../utils/backgroundAiOrchestrator';
 import { MovableContextPopup } from './MovableContextPopup';
+import {
+  chatWithLocalOllama,
+  loadAISettingsPrefs,
+  speakOfflineLocalVoice,
+  stopOfflineLocalVoice,
+} from '../utils/ollamaLocalClient';
 
 export type AIBuildStage =
   | 'idle'
@@ -63,6 +70,7 @@ interface FloatingLiveVoiceMicProps {
   isProcessing?: boolean;
   aiStage?: AIBuildStage;
   studioContext?: StudioVoiceContext;
+  onOpenQuickChat?: (pos: { x: number; y: number }) => void;
 }
 
 type OrbitalIconKey = 'research' | 'design' | 'code' | 'bugfix' | 'test';
@@ -256,6 +264,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
   isProcessing = false,
   aiStage = 'idle',
   studioContext,
+  onOpenQuickChat,
 }) => {
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
   const [voiceLang, setVoiceLang] = useState<'en-US' | 'ta-IN'>(() => {
@@ -442,6 +451,7 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
   const stopPlaybackQueue = useCallback(() => {
     stopVibeVoiceSpeech();
+    stopOfflineLocalVoice();
     for (const src of activeSourcesRef.current) {
       try {
         src.stop();
@@ -458,8 +468,21 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
 
   const speakReply = useCallback((replyText: string, overrideLang?: 'en-US' | 'ta-IN') => {
     if (!replyText.trim() || mutedOutputRef.current) return;
+    const aiPrefs = loadAISettingsPrefs();
+    const effectiveLang = overrideLang || voiceLangRef.current;
+    if (aiPrefs.engine === 'ollama' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      if (!aiPrefs.offlineVoiceEnabled) return;
+      const spoke = speakOfflineLocalVoice(replyText, {
+        lang: effectiveLang,
+        rate: aiPrefs.offlineVoiceRate,
+        pitch: aiPrefs.offlineVoicePitch,
+        onStart: () => setAiSpeaking(true),
+        onEnd: () => setAiSpeaking(false),
+      });
+      if (spoke) return;
+    }
     speakWithVibeVoice(replyText, undefined, {
-      lang: overrideLang || voiceLangRef.current,
+      lang: effectiveLang,
       onStart: () => setAiSpeaking(true),
       onEnd: () => setAiSpeaking(false),
     });
@@ -628,8 +651,32 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
       const isTa = voiceLangRef.current === 'ta-IN' || hasTamilCue;
       const effectiveLang: 'en-US' | 'ta-IN' = isTa ? 'ta-IN' : 'en-US';
 
+      const aiPrefs = loadAISettingsPrefs();
+      // 0.5 Offline Local Ollama Voice Engine (zero internet / API key required!)
+      if (aiPrefs.engine === 'ollama') {
+        const isPureCanvasEdit =
+          /(add|insert|create|build|change|color|glow|delete|resize|move|button|card|theme|சேர்|மாத்து|கலர்|பட்டன்|தீம்)/i.test(clean);
+        if (!isPureCanvasEdit) {
+          const ollamaRes = await chatWithLocalOllama(clean, {
+            baseUrl: aiPrefs.ollamaUrl,
+            model: aiPrefs.ollamaModel,
+            lang: effectiveLang,
+            history: voiceHistoryRef.current,
+          });
+          if (ollamaRes.ok && ollamaRes.reply) {
+            voiceHistoryRef.current = [
+              ...voiceHistoryRef.current.slice(-5),
+              { role: 'user', text: clean },
+              { role: 'assistant', text: ollamaRes.reply },
+            ];
+            speakReply(ollamaRes.reply, effectiveLang);
+            return;
+          }
+        }
+      }
+
       // 1. HTTPS Serverless Gemini Voice Router (/api/voice-command — works identically on Vercel & Node!)
-      if (typeof navigator === 'undefined' || navigator.onLine) {
+      if (aiPrefs.engine !== 'ollama' && (typeof navigator === 'undefined' || navigator.onLine)) {
         try {
           const resp = await fetch('/api/voice-command', {
             method: 'POST',
@@ -1411,6 +1458,21 @@ export const FloatingLiveVoiceMic: React.FC<FloatingLiveVoiceMicProps> = ({
           className="w-[300px] rounded-2xl bg-[#0D1326]/95 border border-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.65)] backdrop-blur-xl overflow-hidden text-xs text-slate-200"
         >
           <div className="p-3.5 space-y-3.5">
+            {/* 0. Quick Keyboard / AI Chat Assistant Button */}
+            {onOpenQuickChat && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenQuickChat({ x: Math.max(12, orbPos.x - 360), y: Math.max(58, orbPos.y + 42) });
+                  setSettingsOpen(false);
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-violet-600/90 to-cyan-500/90 hover:brightness-110 border border-white/25 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
+              >
+                <Keyboard className="w-4 h-4" />
+                Keyboard / AI Chat Assistant
+              </button>
+            )}
+
             {/* 1. Language Switcher */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">

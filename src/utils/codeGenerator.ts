@@ -7,6 +7,7 @@ import {
   InputValidationRule,
   PrototypeConnection,
 } from '../types/design';
+import { syncCanvasPageToImportedCode } from './importedSourceSync';
 
 function buildGoogleFontsHrefForPage(page: DesignPage): string {
   const families = new Set<string>(['Outfit', 'Plus Jakarta Sans']);
@@ -1994,9 +1995,10 @@ export interface GenerateProjectOptions {
 
 export function generateStructuredDeveloperProject(
   project: DesignProject,
-  page: DesignPage,
+  rawPage: DesignPage,
   options: GenerateProjectOptions = {}
 ): VirtualProjectFile[] {
+  const page = syncCanvasPageToImportedCode(rawPage);
   const language: ExportLanguage = options.language || 'react-ts';
   const bundleMediaAssets = options.bundleMediaAssets ?? false;
   const slug = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'designx-project';
@@ -2021,6 +2023,61 @@ export function generateStructuredDeveloperProject(
             : `[Bundled ${m.kind.toUpperCase()} Asset: ${m.filename} (${m.mimeType})]`,
       }))
     : [];
+
+  // Export synced imported HTML + CSS + JS project with live canvas overrides preserved
+  if (language === 'html' && page.importedCode?.kind === 'html' && page.importedCode.files.length > 0) {
+    const exportedImported: VirtualProjectFile[] = page.importedCode.files
+      .filter((f) => !/(^|\/)\.env(\.|$)/i.test(f.path))
+      .map((f) => {
+        const ext = (f.path.split('.').pop() || 'txt').toLowerCase();
+        const cat: VirtualProjectFile['category'] =
+          ext === 'css' || ext === 'scss'
+            ? 'styles'
+            : ext === 'html' || ext === 'htm' || ext === 'js'
+              ? 'app'
+              : 'config';
+        return {
+          path: f.path,
+          language: ext,
+          content: f.content,
+          category: cat,
+        };
+      });
+
+    const entryFileObj = exportedImported.find((f) => f.path === page.importedCode?.entryFile);
+    if (entryFileObj && !exportedImported.some((f) => /^index\.html?$/i.test(f.path))) {
+      exportedImported.unshift({
+        path: 'index.html',
+        language: 'html',
+        content: entryFileObj.content,
+        category: 'app',
+      });
+    }
+    return [...exportedImported, ...mediaVirtualFiles];
+  }
+
+  // Export raw imported React codebase when no converted canvas layers exist yet
+  if (
+    (language === 'react-ts' || language === 'react-js') &&
+    page.importedCode?.kind === 'react' &&
+    page.importedCode.files.length > 0 &&
+    page.frames.every((f) => f.elements.length === 0)
+  ) {
+    return [
+      ...page.importedCode.files
+        .filter((f) => !/(^|\/)\.env(\.|$)/i.test(f.path))
+        .map((f) => {
+          const ext = (f.path.split('.').pop() || 'txt').toLowerCase();
+          return {
+            path: f.path,
+            language: ext,
+            content: f.content,
+            category: (ext === 'css' ? 'styles' : ext === 'json' ? 'config' : 'app') as VirtualProjectFile['category'],
+          };
+        }),
+      ...mediaVirtualFiles,
+    ];
+  }
 
   const tokensCss = `/* Design Tokens — ${project.name} */
 :root {

@@ -100,6 +100,17 @@ function hydrateRawElement(raw: Record<string, unknown>, idx: number): DesignEle
     stylePatch.glassmorphism = raw.glassmorphism;
     if (raw.glassmorphism) stylePatch.backdropBlur = 12;
   }
+  if (typeof raw.shapeColor === 'string') stylePatch.shapeColor = raw.shapeColor;
+  if (typeof raw.shapeStrokeColor === 'string') stylePatch.shapeStrokeColor = raw.shapeStrokeColor;
+  if (typeof raw.shapeStrokeWidth === 'number') stylePatch.shapeStrokeWidth = raw.shapeStrokeWidth;
+  if (typeof raw.shapeOpacity === 'number') stylePatch.shapeOpacity = raw.shapeOpacity;
+  if (typeof raw.glowColor === 'string') stylePatch.glowColor = raw.glowColor;
+  if (typeof raw.glowIntensity === 'number') stylePatch.glowIntensity = raw.glowIntensity;
+  if (typeof raw.outlineGlowColor === 'string') stylePatch.outlineGlowColor = raw.outlineGlowColor;
+  if (typeof raw.outlineGlowIntensity === 'number') stylePatch.outlineGlowIntensity = raw.outlineGlowIntensity;
+  if (typeof raw.liveRgbGlow === 'boolean') stylePatch.liveRgbGlow = raw.liveRgbGlow;
+  if (typeof raw.flipX === 'boolean') stylePatch.flipX = raw.flipX;
+  if (typeof raw.flipY === 'boolean') stylePatch.flipY = raw.flipY;
 
   const propsPatch: Partial<DesignElement['props']> = {};
   if (typeof raw.text === 'string') propsPatch.text = raw.text;

@@ -32,6 +32,7 @@ interface FileStructureExplorerProps {
   externalOpenFile?: { path: string; nonce: number } | null;
   onOpenFolderImport: () => void;
   onDeleteImportedFolder?: () => void;
+  onDeleteAllFiles?: () => void;
   onOpenTerminalAtPath?: (folderPath: string) => void;
   onRunFileInTerminal?: (filePath: string) => void;
   onViewFileOnCanvas?: (filePath: string) => void;
@@ -125,6 +126,7 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
   externalOpenFile,
   onOpenFolderImport,
   onDeleteImportedFolder,
+  onDeleteAllFiles,
   onOpenTerminalAtPath,
   onRunFileInTerminal,
   onViewFileOnCanvas,
@@ -137,6 +139,7 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
   const [editorOpen, setEditorOpen] = useState(false);
   const [draftContent, setDraftContent] = useState('');
   const [creatingFile, setCreatingFile] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [treeContextMenu, setTreeContextMenu] = useState<{
     x: number;
@@ -547,6 +550,44 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
             </button>
           )}
         </div>
+        {onDeleteAllFiles && (
+          <div className="flex items-center gap-1.5">
+            {confirmClearAll ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAllFiles();
+                    setSelectedPath(null);
+                    setEditorOpen(false);
+                    setConfirmClearAll(false);
+                  }}
+                  className="flex-1 py-1.5 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-300/60 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Confirm Delete All</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="py-1.5 px-2.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-slate-300 text-[11px] font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                title="Delete all files from the Files explorer and clear imported code"
+                className="w-full py-1.5 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25 text-rose-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                <span>Delete All Files</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Right-Click Context Menu on Files & Folders */}

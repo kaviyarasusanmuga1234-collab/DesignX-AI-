@@ -301,33 +301,45 @@ export function createElementFromType(
     case 'arch':
     case 'blob':
     case 'cross':
-    case 'half-circle':
+    case 'half-circle': {
+      const defaultShapeColor =
+        type === 'heart'
+          ? '#F43F5E'
+          : type === 'lightning'
+            ? '#FACC15'
+            : type === 'shield'
+              ? '#10B981'
+              : type === 'blob'
+                ? '#8B5CF6'
+                : type === 'star' || type === 'starburst'
+                  ? '#F59E0B'
+                  : '#7C3AED';
       base.width = 104;
       base.height = 104;
       base.style = createDefaultStyle({
         fillType: 'none',
-        backgroundColor:
-          type === 'heart'
-            ? '#F43F5E'
-            : type === 'lightning'
-              ? '#FACC15'
-              : type === 'shield'
-                ? '#10B981'
-                : type === 'blob'
-                  ? '#8B5CF6'
-                  : type === 'star' || type === 'starburst'
-                    ? '#F59E0B'
-                    : '#7C3AED',
+        backgroundColor: 'transparent',
+        shapeFillType: 'solid',
+        shapeColor: defaultShapeColor,
+        shapeStrokeColor: '#FFFFFF',
+        shapeStrokeWidth: 0,
+        shapeOpacity: 1,
         borderWidth: 0,
       });
       break;
+    }
     case 'wave':
       base.name = 'Wave Divider';
       base.width = 320;
       base.height = 90;
       base.style = createDefaultStyle({
         fillType: 'none',
-        backgroundColor: '#6D4AFF',
+        backgroundColor: 'transparent',
+        shapeFillType: 'solid',
+        shapeColor: '#6D4AFF',
+        shapeStrokeColor: '#FFFFFF',
+        shapeStrokeWidth: 0,
+        shapeOpacity: 1,
         borderWidth: 0,
       });
       break;
@@ -335,7 +347,11 @@ export function createElementFromType(
       base.width = 220;
       base.height = 4;
       base.style = createDefaultStyle({
+        fillType: 'solid',
         backgroundColor: '#38BDF8',
+        shapeColor: '#38BDF8',
+        shapeStrokeWidth: 0,
+        shapeOpacity: 1,
         borderWidth: 0,
         borderRadius: 4,
       });
@@ -347,6 +363,12 @@ export function createElementFromType(
       base.height = 30;
       base.style = createDefaultStyle({
         fillType: 'none',
+        backgroundColor: 'transparent',
+        shapeFillType: 'solid',
+        shapeColor: '#22D3EE',
+        shapeStrokeColor: '#22D3EE',
+        shapeStrokeWidth: 3,
+        shapeOpacity: 1,
         borderWidth: 0,
         color: '#22D3EE',
       });
@@ -357,7 +379,12 @@ export function createElementFromType(
       base.height = 106;
       base.style = createDefaultStyle({
         fillType: 'none',
-        backgroundColor: '#1E293B',
+        backgroundColor: 'transparent',
+        shapeFillType: 'solid',
+        shapeColor: '#1E293B',
+        shapeStrokeColor: 'rgba(255,255,255,0.22)',
+        shapeStrokeWidth: 2,
+        shapeOpacity: 1,
         color: '#F8FAFC',
         borderWidth: 0,
         fontSize: 13,
@@ -372,7 +399,12 @@ export function createElementFromType(
       base.height = 46;
       base.style = createDefaultStyle({
         fillType: 'none',
-        backgroundColor: '#7C3AED',
+        backgroundColor: 'transparent',
+        shapeFillType: 'solid',
+        shapeColor: '#7C3AED',
+        shapeStrokeColor: '#FFFFFF',
+        shapeStrokeWidth: 0,
+        shapeOpacity: 1,
         color: '#FFFFFF',
         borderWidth: 0,
         fontSize: 12,

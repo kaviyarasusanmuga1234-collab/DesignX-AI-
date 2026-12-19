@@ -47,6 +47,14 @@ import {
   RightInspectorTab,
 } from '../types/design';
 import { downloadFrameSVG, exportFrameRaster } from '../utils/codeGenerator';
+import {
+  LIVE_GLOW_EFFECTS,
+  VISUAL_EFFECTS_CATALOG,
+  applyLiveGlowToStyle,
+  applyVisualEffectToStyle,
+  hexToRgb,
+  rgbToHex,
+} from '../data/glowEffectsCatalog';
 
 interface RightInspectorPanelProps {
   activeTab: RightInspectorTab;
@@ -92,6 +100,8 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
   const [exportScale, setExportScale] = useState<1 | 2 | 3 | 4>(3);
   const [bgAiPrompt, setBgAiPrompt] = useState('');
   const [generatingBg, setGeneratingBg] = useState(false);
+  const [showEffectsCatalog, setShowEffectsCatalog] = useState(false);
+  const [effectsTab, setEffectsTab] = useState<'glow' | 'fx'>('glow');
   const elBgImgRef = useRef<HTMLInputElement>(null);
   const elBgVidRef = useRef<HTMLInputElement>(null);
   const elBgAudRef = useRef<HTMLInputElement>(null);
@@ -654,10 +664,341 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               )}
             </div>
 
-            {/* Advanced Color & Gradient Generator */}
+            {/* Dedicated Shape Color / Thickness / Opacity (strictly separate from Box Background) */}
+            {(Boolean(selectedElement.props.customShapePath) ||
+              [
+                'triangle',
+                'diamond',
+                'pentagon',
+                'polygon',
+                'octagon',
+                'star',
+                'starburst',
+                'heart',
+                'shield',
+                'lightning',
+                'arch',
+                'blob',
+                'cross',
+                'half-circle',
+                'wave',
+                'arrow',
+                'arrow-left',
+                'arrow-double',
+                'speech-bubble',
+                'ribbon',
+              ].includes(selectedElement.type)) && (
+              <div className="space-y-2.5 pb-3.5 border-b border-white/8 p-2.5 rounded-xl bg-violet-500/8 border border-violet-500/25">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-violet-200">Shape Color &amp; Stroke</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateElStyle({
+                        shapeFillType: selectedElement.style.shapeFillType === 'none' ? 'solid' : 'none',
+                      })
+                    }
+                    className="text-[10px] px-1.5 py-0.5 rounded bg-white/8 hover:bg-white/15 text-slate-200 cursor-pointer"
+                  >
+                    {selectedElement.style.shapeFillType === 'none' ? 'Fill Off' : 'Fill On'}
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={
+                      (selectedElement.style.shapeColor || '#7C3AED').startsWith('#')
+                        ? (selectedElement.style.shapeColor || '#7C3AED').slice(0, 7)
+                        : '#7C3AED'
+                    }
+                    onChange={(e) =>
+                      updateElStyle({ shapeFillType: 'solid', shapeColor: e.target.value })
+                    }
+                    className="w-8 h-8 rounded-lg bg-transparent cursor-pointer border-0"
+                    title="Shape Color (changes ONLY the shape)"
+                  />
+                  <input
+                    value={selectedElement.style.shapeColor || '#7C3AED'}
+                    onChange={(e) =>
+                      updateElStyle({ shapeFillType: 'solid', shapeColor: e.target.value })
+                    }
+                    className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0D1326] border border-[#243054] text-xs font-mono text-white outline-none"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-300">Thickness (Stroke)</span>
+                    <span className="font-mono text-cyan-300">{selectedElement.style.shapeStrokeWidth ?? 0}px</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0}
+                      max={20}
+                      step={0.5}
+                      value={selectedElement.style.shapeStrokeWidth ?? 0}
+                      onChange={(e) => updateElStyle({ shapeStrokeWidth: Number(e.target.value) })}
+                      className="flex-1 accent-cyan-400 cursor-pointer"
+                    />
+                    <input
+                      type="color"
+                      value={
+                        (selectedElement.style.shapeStrokeColor || '#FFFFFF').startsWith('#')
+                          ? (selectedElement.style.shapeStrokeColor || '#FFFFFF').slice(0, 7)
+                          : '#FFFFFF'
+                      }
+                      onChange={(e) => updateElStyle({ shapeStrokeColor: e.target.value })}
+                      className="w-6 h-6 rounded bg-transparent cursor-pointer border-0"
+                      title="Shape Stroke Color"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-slate-300">Shape Opacity</span>
+                    <span className="font-mono text-cyan-300">
+                      {Math.round((selectedElement.style.shapeOpacity ?? 1) * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round((selectedElement.style.shapeOpacity ?? 1) * 100)}
+                    onChange={(e) => updateElStyle({ shapeOpacity: Number(e.target.value) / 100 })}
+                    className="w-full accent-violet-400 cursor-pointer"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Live RGB Color, Glow & 120+ Visual Effects */}
+            <div className="space-y-2 pb-3.5 border-b border-white/8">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-amber-200 flex items-center gap-1">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  Live Glow &amp; Effects
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateElStyle({
+                      liveRgbGlow: !selectedElement.style.liveRgbGlow,
+                      glowIntensity: !selectedElement.style.liveRgbGlow ? Math.max(18, selectedElement.style.glowIntensity || 20) : selectedElement.style.glowIntensity,
+                    })
+                  }
+                  className={`text-[9.5px] px-2 py-0.5 rounded font-bold cursor-pointer ${
+                    selectedElement.style.liveRgbGlow
+                      ? 'bg-gradient-to-r from-pink-500 via-violet-500 to-cyan-400 text-white'
+                      : 'bg-white/8 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {selectedElement.style.liveRgbGlow ? 'RGB Live ON' : 'RGB Live'}
+                </button>
+              </div>
+
+              {/* RGB Sliders bound to Shape Color (for shapes) or Box BG (for boxes) */}
+              {(() => {
+                const isShapeEl =
+                  Boolean(selectedElement.props.customShapePath) ||
+                  ['triangle', 'diamond', 'pentagon', 'polygon', 'octagon', 'star', 'starburst', 'heart', 'shield', 'lightning', 'arch', 'blob', 'cross', 'half-circle', 'wave', 'arrow', 'arrow-left', 'arrow-double', 'speech-bubble', 'ribbon'].includes(selectedElement.type);
+                const activeHex = isShapeEl
+                  ? selectedElement.style.shapeColor || '#7C3AED'
+                  : selectedElement.style.backgroundColor || '#6D4AFF';
+                const rgb = hexToRgb(activeHex);
+                return (
+                  <div className="p-2 rounded-lg bg-[#0E1427] border border-white/8 space-y-1">
+                    <div className="flex items-center justify-between text-[9px] text-slate-400">
+                      <span>{isShapeEl ? 'Shape RGB' : 'Fill RGB'}</span>
+                      <span className="font-mono text-cyan-300">{activeHex.toUpperCase()}</span>
+                    </div>
+                    {(['r', 'g', 'b'] as const).map((ch) => (
+                      <div key={ch} className="flex items-center gap-1.5 text-[9px]">
+                        <span className={`w-2.5 font-bold uppercase ${ch === 'r' ? 'text-rose-400' : ch === 'g' ? 'text-emerald-400' : 'text-sky-400'}`}>
+                          {ch}
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={255}
+                          value={rgb[ch]}
+                          onChange={(e) => {
+                            const next = { ...rgb, [ch]: Number(e.target.value) };
+                            const hex = rgbToHex(next.r, next.g, next.b);
+                            updateElStyle(
+                              isShapeEl
+                                ? { shapeFillType: 'solid', shapeColor: hex }
+                                : { fillType: 'solid', backgroundColor: hex }
+                            );
+                          }}
+                          className="flex-1 h-1 accent-cyan-400 cursor-pointer"
+                        />
+                        <span className="w-6 text-right font-mono text-slate-400">{rgb[ch]}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+
+              {/* Glow Controls */}
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="p-1.5 rounded-lg bg-[#11172A] border border-white/8 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Glow</span>
+                    <input
+                      type="color"
+                      value={(selectedElement.style.glowColor || '#22D3EE').slice(0, 7)}
+                      onChange={(e) =>
+                        updateElStyle({
+                          glowColor: e.target.value,
+                          glowIntensity: Math.max(12, selectedElement.style.glowIntensity || 18),
+                        })
+                      }
+                      className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={48}
+                    value={selectedElement.style.glowIntensity ?? 0}
+                    onChange={(e) => updateElStyle({ glowIntensity: Number(e.target.value) })}
+                    className="w-full h-1 accent-cyan-400 cursor-pointer"
+                  />
+                </label>
+                <label className="p-1.5 rounded-lg bg-[#11172A] border border-white/8 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Outline Glow</span>
+                    <input
+                      type="color"
+                      value={(selectedElement.style.outlineGlowColor || '#A855F7').slice(0, 7)}
+                      onChange={(e) =>
+                        updateElStyle({
+                          outlineGlowColor: e.target.value,
+                          outlineGlowIntensity: Math.max(10, selectedElement.style.outlineGlowIntensity || 16),
+                        })
+                      }
+                      className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={48}
+                    value={selectedElement.style.outlineGlowIntensity ?? 0}
+                    onChange={(e) => updateElStyle({ outlineGlowIntensity: Number(e.target.value) })}
+                    className="w-full h-1 accent-violet-400 cursor-pointer"
+                  />
+                </label>
+                <label className="p-1.5 rounded-lg bg-[#11172A] border border-white/8 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">BG Glow</span>
+                    <input
+                      type="color"
+                      value={(selectedElement.style.bgGlowColor || '#EC4899').slice(0, 7)}
+                      onChange={(e) =>
+                        updateElStyle({
+                          bgGlowColor: e.target.value,
+                          bgGlowIntensity: Math.max(16, selectedElement.style.bgGlowIntensity || 24),
+                        })
+                      }
+                      className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={60}
+                    value={selectedElement.style.bgGlowIntensity ?? 0}
+                    onChange={(e) => updateElStyle({ bgGlowIntensity: Number(e.target.value) })}
+                    className="w-full h-1 accent-pink-400 cursor-pointer"
+                  />
+                </label>
+                <label className="p-1.5 rounded-lg bg-[#11172A] border border-white/8 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-300">Shadow</span>
+                    <input
+                      type="color"
+                      value={(selectedElement.style.shadowColor || '#000000').startsWith('#') ? (selectedElement.style.shadowColor || '#000000').slice(0, 7) : '#000000'}
+                      onChange={(e) =>
+                        updateElStyle({
+                          shadowColor: e.target.value,
+                          shadowBlur: Math.max(10, selectedElement.style.shadowBlur || 16),
+                        })
+                      }
+                      className="w-4 h-4 rounded border-0 bg-transparent cursor-pointer"
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={60}
+                    value={selectedElement.style.shadowBlur ?? 0}
+                    onChange={(e) => updateElStyle({ shadowBlur: Number(e.target.value) })}
+                    className="w-full h-1 accent-slate-300 cursor-pointer"
+                  />
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowEffectsCatalog((v) => !v)}
+                className="w-full py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] font-bold text-amber-100 cursor-pointer"
+              >
+                {showEffectsCatalog ? 'Hide Glow & Effects Library' : `Browse ${LIVE_GLOW_EFFECTS.length} Glow + ${VISUAL_EFFECTS_CATALOG.length} Effects`}
+              </button>
+
+              {showEffectsCatalog && (
+                <div className="space-y-2 p-2 rounded-xl bg-[#090E1C] border border-white/10 max-h-56 overflow-y-auto">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEffectsTab('glow')}
+                      className={`py-1 rounded text-[9.5px] font-semibold cursor-pointer ${effectsTab === 'glow' ? 'bg-amber-500/30 text-amber-100' : 'bg-white/5 text-slate-400'}`}
+                    >
+                      Live Glow ({LIVE_GLOW_EFFECTS.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEffectsTab('fx')}
+                      className={`py-1 rounded text-[9.5px] font-semibold cursor-pointer ${effectsTab === 'fx' ? 'bg-violet-500/30 text-violet-100' : 'bg-white/5 text-slate-400'}`}
+                    >
+                      Effects ({VISUAL_EFFECTS_CATALOG.length})
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {effectsTab === 'glow'
+                      ? LIVE_GLOW_EFFECTS.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            title={p.name}
+                            onClick={() => updateElStyle(applyLiveGlowToStyle(selectedElement.style, p))}
+                            className={`h-7 rounded border border-white/15 hover:scale-105 transition-transform cursor-pointer ${p.liveRgb ? 'dx-live-rgb-box' : ''}`}
+                            style={{ background: p.previewBg }}
+                          />
+                        ))
+                      : VISUAL_EFFECTS_CATALOG.map((fx) => (
+                          <button
+                            key={fx.id}
+                            type="button"
+                            title={fx.name}
+                            onClick={() => updateElStyle(applyVisualEffectToStyle(selectedElement.style, fx))}
+                            className="p-1 rounded bg-slate-900 border border-white/10 hover:border-violet-400 text-[8px] text-slate-300 truncate cursor-pointer"
+                            style={{ boxShadow: fx.previewCss }}
+                          >
+                            {fx.name.split(' ')[0]}
+                          </button>
+                        ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Advanced Color & Gradient Generator (Container Box Background) */}
             <div className="space-y-2.5 pb-3.5 border-b border-white/8">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">Fill & Palette</span>
+                <span className="text-xs font-semibold text-slate-200">Box Background Fill</span>
                 <select
                   value={selectedElement.style.fillType}
                   onChange={(e) =>

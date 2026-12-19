@@ -21,6 +21,8 @@ import {
 import DOMPurify from 'dompurify';
 import { DesignElement } from '../types/design';
 import { evaluatePasswordStrength, hashPasswordSha256 } from '../utils/securityAuditor';
+import { buildElementMultiAnimationCss } from '../data/animationsCatalog1000';
+import { soundSynthEngine } from '../utils/soundSynthEngine';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Sparkles,
@@ -78,12 +80,54 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     ? `${s.corners.tl}px ${s.corners.tr}px ${s.corners.br}px ${s.corners.bl}px`
     : `${s.borderRadius}px`;
 
-  const background =
-    s.fillType === 'none'
+  const VECTOR_SHAPE_TYPES = new Set([
+    'triangle',
+    'diamond',
+    'pentagon',
+    'polygon',
+    'octagon',
+    'star',
+    'starburst',
+    'heart',
+    'shield',
+    'lightning',
+    'arch',
+    'blob',
+    'cross',
+    'half-circle',
+    'wave',
+    'arrow',
+    'arrow-left',
+    'arrow-double',
+    'speech-bubble',
+    'ribbon',
+  ]);
+  const isVectorShape = Boolean(p.customShapePath) || VECTOR_SHAPE_TYPES.has(element.type);
+
+  // Strictly separate shape color vs container box background color
+  const background = isVectorShape
+    ? s.fillType === 'linear-gradient' || s.fillType === 'radial-gradient'
+      ? s.gradient
+      : s.fillType === 'solid' && s.backgroundColor && s.backgroundColor !== 'transparent'
+        ? s.backgroundColor
+        : 'transparent'
+    : s.fillType === 'none'
       ? 'transparent'
       : s.fillType === 'linear-gradient' || s.fillType === 'radial-gradient'
         ? s.gradient
         : s.backgroundColor;
+
+  const resolvedShapeColor =
+    s.shapeColor ||
+    (s.backgroundColor && s.backgroundColor !== 'transparent'
+      ? s.backgroundColor
+      : element.type.startsWith('arrow')
+        ? s.color || '#22D3EE'
+        : '#7C3AED');
+  const shapeFill = s.shapeFillType === 'none' ? 'none' : resolvedShapeColor;
+  const shapeStroke = s.shapeStrokeColor || s.color || '#FFFFFF';
+  const shapeStrokeW = Math.max(0, Number(s.shapeStrokeWidth ?? 0));
+  const shapeOpac = Math.max(0, Math.min(1, Number(s.shapeOpacity ?? 1)));
 
   const shadows: string[] = [];
   if (s.neumorphism) {
@@ -91,8 +135,45 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   } else if (s.shadow && s.shadow !== 'none') {
     shadows.push(s.shadow);
   }
+  if (s.shadowColor && ((s.shadowBlur ?? 0) > 0 || (s.shadowX ?? 0) !== 0 || (s.shadowY ?? 0) !== 0)) {
+    shadows.push(`${s.shadowX ?? 0}px ${s.shadowY ?? 4}px ${s.shadowBlur ?? 14}px ${s.shadowColor}`);
+  }
+  if ((s.outlineGlowIntensity ?? 0) > 0 && s.outlineGlowColor) {
+    const og = Math.max(2, s.outlineGlowIntensity ?? 0);
+    shadows.push(`0 0 0 1px ${s.outlineGlowColor}, 0 0 ${Math.round(og * 0.6)}px ${s.outlineGlowColor}, 0 0 ${og}px ${s.outlineGlowColor}`);
+  }
+  if ((s.innerGlowIntensity ?? 0) > 0 && s.innerGlowColor) {
+    const ig = Math.max(2, s.innerGlowIntensity ?? 0);
+    shadows.push(`inset 0 0 ${Math.round(ig * 0.55)}px ${s.innerGlowColor}, inset 0 0 ${ig}px ${s.innerGlowColor}`);
+  }
+  if (!isVectorShape && (s.glowIntensity ?? 0) > 0 && s.glowColor) {
+    const gl = Math.max(2, s.glowIntensity ?? 0);
+    const gx = s.glowPosX ?? 0;
+    const gy = s.glowPosY ?? 0;
+    const gs = s.glowSpread ?? 0;
+    shadows.push(`${gx}px ${gy}px ${Math.round(gl * 0.45)}px ${gs}px ${s.glowColor}, ${gx}px ${gy}px ${gl}px ${Math.round(gs * 1.4)}px ${s.glowColor}`);
+  }
   if (s.innerShadow && s.innerShadow !== 'none') {
     shadows.push(s.innerShadow);
+  }
+  // Realistic Drop Shadow (supports Opacity, Spread & Inset)
+  if (s.dropShadowEnabled) {
+    const rawHex = (s.dropShadowColor || '#000000').replace('#', '');
+    const r = parseInt(rawHex.slice(0, 2) || '00', 16) || 0;
+    const g = parseInt(rawHex.slice(2, 4) || '00', 16) || 0;
+    const b = parseInt(rawHex.slice(4, 6) || '00', 16) || 0;
+    const op = Math.max(0, Math.min(1, s.dropShadowOpacity ?? 0.52));
+    const dx = s.dropShadowX ?? 0;
+    const dy = s.dropShadowY ?? 14;
+    const db = s.dropShadowBlur ?? 28;
+    const ds = s.dropShadowSpread ?? -2;
+    shadows.push(`${s.dropShadowInset ? 'inset ' : ''}${dx}px ${dy}px ${db}px ${ds}px rgba(${r}, ${g}, ${b}, ${op})`);
+  }
+  // Static Glowing Border shadow when enabled and not animated
+  if (s.glowBorderEnabled && !s.glowBorderAnimated) {
+    const gbc = s.glowBorderColor || '#22D3EE';
+    const gbi = Math.max(4, s.glowBorderIntensity ?? 16);
+    shadows.push(`0 0 ${gbi}px ${gbc}, inset 0 0 ${Math.round(gbi * 0.45)}px ${gbc}`);
   }
 
   const hasCustomAnim = Boolean(
@@ -147,23 +228,41 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     (textFillMode === 'image' && Boolean(p.textImageSrc)) ||
     (textFillMode === 'video' && Boolean(p.textVideoSrc));
 
-  const customAnimStyle: React.CSSProperties = hasCustomAnim
+  const multiAnimResult = buildElementMultiAnimationCss(element.animation.multiAnimations);
+  const hasMultiAnim = Boolean(multiAnimResult.animationValue);
+
+  const customAnimStyle: React.CSSProperties = hasMultiAnim
     ? {
-        animationName: element.animation.customAnimationName,
-        animationDuration: `${element.animation.duration || 2.2}s`,
-        animationTimingFunction: element.animation.easing || 'cubic-bezier(0.16, 1, 0.3, 1)',
-        animationDelay: `${element.animation.delay || 0}s`,
-        animationIterationCount: element.animation.iterationCount || '1',
-        animationFillMode: 'both',
+        animation: multiAnimResult.animationValue,
       }
-    : {};
+    : hasCustomAnim
+      ? {
+          animationName: element.animation.customAnimationName,
+          animationDuration: `${element.animation.duration || 2.2}s`,
+          animationTimingFunction: element.animation.easing || 'cubic-bezier(0.16, 1, 0.3, 1)',
+          animationDelay: `${element.animation.delay || 0}s`,
+          animationIterationCount: element.animation.iterationCount || '1',
+          animationFillMode: 'both',
+        }
+      : {};
 
   const effectiveBorder =
     isPreview && validationError
       ? '1.5px solid #FB7185'
-      : s.borderWidth > 0
-        ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}`
-        : 'none';
+      : s.glowBorderEnabled
+        ? `${Math.max(1, s.glowBorderWidth ?? 2)}px solid ${s.glowBorderColor || '#22D3EE'}`
+        : s.borderWidth > 0
+          ? `${s.borderWidth}px ${s.borderStyle} ${s.borderColor}`
+          : 'none';
+
+  const filterParts: string[] = [];
+  if (s.blur > 0) filterParts.push(`blur(${s.blur}px)`);
+  if (isVectorShape && (s.glowIntensity ?? 0) > 0 && s.glowColor && !s.liveRgbGlow) {
+    const gAmt = Math.max(2, s.glowIntensity ?? 0);
+    filterParts.push(`drop-shadow(0 0 ${Math.round(gAmt * 0.4)}px ${s.glowColor}) drop-shadow(0 0 ${gAmt}px ${s.glowColor})`);
+  }
+  const flipTransform =
+    s.flipX || s.flipY ? `scale(${s.flipX ? -1 : 1}, ${s.flipY ? -1 : 1})` : undefined;
 
   const baseStyle: React.CSSProperties = {
     width: '100%',
@@ -172,7 +271,8 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     border: effectiveBorder,
     borderRadius,
     boxShadow: shadows.length ? shadows.join(', ') : undefined,
-    filter: s.blur > 0 ? `blur(${s.blur}px)` : undefined,
+    filter: filterParts.length ? filterParts.join(' ') : undefined,
+    transform: flipTransform,
     backdropFilter:
       s.glassmorphism || s.backdropBlur > 0 ? `blur(${s.backdropBlur || 12}px)` : undefined,
     mixBlendMode: s.blendMode,
@@ -191,12 +291,23 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       (s.textStrokeWidth ?? 0) > 0
         ? `${s.textStrokeWidth}px ${s.textStrokeColor || '#0F172A'}`
         : undefined,
-    overflow: 'hidden',
+    overflow: isVectorShape && ((s.glowIntensity ?? 0) > 0 || s.liveRgbGlow) || (s.bgGlowIntensity ?? 0) > 0 ? 'visible' : 'hidden',
     ['--dx-dur' as string]: `${element.animation.duration}s`,
     ['--dx-delay' as string]: `${element.animation.delay}s`,
     ['--dx-ease' as string]: element.animation.easing,
     ['--dx-iter' as string]: element.animation.iterationCount,
-    ['--dx-fx-color' as string]: element.animation.fxColor || '#8B5CF6',
+    ['--dx-fx-color' as string]: s.glowColor || element.animation.fxColor || '#8B5CF6',
+    ['--dx-rgb-speed' as string]: `${Math.max(0.8, s.liveRgbSpeed ?? 3.5)}s`,
+    ['--dx-glow-sz' as string]: `${Math.max(8, s.glowIntensity || 18)}px`,
+    ['--dx-hs-amt' as string]: String(s.hoverScaleAmount ?? 1.08),
+    ['--dx-hs-dur' as string]: `${s.hoverScaleDuration ?? 220}ms`,
+    ['--dx-hs-ease' as string]: s.hoverScaleEasing || 'cubic-bezier(0.16, 1, 0.3, 1)',
+    ['--dx-hs-delay' as string]: `${s.hoverScaleDelay ?? 0}ms`,
+    ['--dx-gb-c1' as string]: s.glowBorderColor || '#22D3EE',
+    ['--dx-gb-c2' as string]: s.glowBorderColor2 || '#A855F7',
+    ['--dx-gb-int' as string]: `${Math.max(4, s.glowBorderIntensity ?? 16)}px`,
+    ['--dx-gb-w' as string]: `${Math.max(1, s.glowBorderWidth ?? 2)}px`,
+    ['--dx-gb-spd' as string]: `${Math.max(0.6, s.glowBorderSpeed ?? 2.4)}s`,
     ...customAnimStyle,
   };
 
@@ -317,6 +428,20 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   const [audioPlaying, setAudioPlaying] = useState(false);
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
 
+  const fireBoundSounds = (trigger: 'onClick' | 'onHover' | 'onMouseEnter' | 'onMouseLeave' | 'onPageLoad' | 'onAnimStart' | 'onAnimEnd') => {
+    const bindings = element.animation.soundBindings;
+    if (!bindings || bindings.length === 0) return;
+    bindings
+      .filter((b) => b.trigger === trigger || (trigger === 'onMouseEnter' && b.trigger === 'onHover'))
+      .forEach((b) => soundSynthEngine.playBinding(b));
+  };
+
+  React.useEffect(() => {
+    if (!isPreview) return;
+    fireBoundSounds('onPageLoad');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPreview, element.id]);
+
   const handleClick = (e: React.MouseEvent) => {
     if (p.backgroundAudio && audioRef.current) {
       if (audioPlaying) {
@@ -328,6 +453,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       }
     }
     if (isPreview) {
+      fireBoundSounds('onClick');
       if (onPreviewClick) {
         e.stopPropagation();
         onPreviewClick(element, e);
@@ -350,12 +476,65 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   };
 
   const handleMouseEnter = () => {
-    if (isPreview && onTriggerInteraction) {
-      onTriggerInteraction('onHover');
+    if (isPreview) {
+      fireBoundSounds('onMouseEnter');
+      if (onTriggerInteraction) {
+        onTriggerInteraction('onHover');
+      }
+    }
+  };
+
+  const handleMouseLeave = () => {
+    if (isPreview) {
+      fireBoundSounds('onMouseLeave');
     }
   };
 
   const renderContent = () => {
+    // Generic custom vector path support for 100+ shapes, arrows, counts & creativity library
+    if (p.customShapePath) {
+      const vb = p.customShapeViewBox || '0 0 100 100';
+      const strokeOnly = Boolean(p.customShapeStrokeOnly);
+      const effectiveStrokeW = strokeOnly ? Math.max(2, shapeStrokeW || 4) : shapeStrokeW;
+      const effectiveFill = strokeOnly ? 'none' : shapeFill;
+      const effectiveStroke = strokeOnly
+        ? shapeStrokeW > 0
+          ? s.shapeStrokeColor || resolvedShapeColor
+          : resolvedShapeColor
+        : shapeStrokeW > 0
+          ? shapeStroke
+          : 'none';
+      return (
+        <div className="relative w-full h-full flex items-center justify-center" style={{ opacity: shapeOpac }}>
+          <svg
+            viewBox={vb}
+            className="w-full h-full overflow-visible"
+            preserveAspectRatio={element.type === 'wave' ? 'none' : 'xMidYMid meet'}
+          >
+            <path
+              d={p.customShapePath}
+              fill={effectiveFill}
+              stroke={effectiveStroke}
+              strokeWidth={effectiveStrokeW}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {p.badgeCount && (
+            <span
+              className="absolute inset-0 flex items-center justify-center font-extrabold pointer-events-none select-none"
+              style={{
+                color: s.color || '#FFFFFF',
+                fontSize: `${Math.max(12, Math.round(Math.min(element.width, element.height) * 0.36))}px`,
+              }}
+            >
+              {p.badgeCount}
+            </span>
+          )}
+        </div>
+      );
+    }
+
     switch (element.type) {
       case 'rectangle':
       case 'rounded-rect':
@@ -367,164 +546,193 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
 
       case 'triangle':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="50,6 96,94 4,94" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="50,6 96,94 4,94" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'diamond':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="50,4 96,50 50,96 4,50" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="50,4 96,50 50,96 4,50" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'pentagon':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="50,5 95,38 78,94 22,94 5,38" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="50,5 95,38 78,94 22,94 5,38" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'polygon':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="50,4 94,28 94,72 50,96 6,72 6,28" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="50,4 94,28 94,72 50,96 6,72 6,28" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'octagon':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="30,5 70,5 95,30 95,70 70,95 30,95 5,70 5,30" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="30,5 70,5 95,30 95,70 70,95 30,95 5,70 5,30" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'star':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <polygon
               points="50,5 63,36 96,38 71,60 79,93 50,75 21,93 29,60 4,38 37,36"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'starburst':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <polygon
               points="50,2 60,18 78,10 78,28 96,32 84,48 96,64 78,68 78,86 60,78 50,96 40,78 22,86 22,68 4,64 16,48 4,32 22,28 22,10 40,18"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'heart':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <path
               d="M50 88 C50 88 10 62 10 34 C10 18 22 8 35 8 C43 8 48 13 50 18 C52 13 57 8 65 8 C78 8 90 18 90 34 C90 62 50 88 50 88 Z"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'shield':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <path
               d="M50 6 L88 20 V50 C88 72 70 87 50 95 C30 87 12 72 12 50 V20 L50 6 Z"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'lightning':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <polygon points="56,4 16,56 46,56 40,96 84,42 54,42" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <polygon points="56,4 16,56 46,56 40,96 84,42 54,42" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'arch':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full" preserveAspectRatio="none">
-            <path d="M10,96 V46 A40,40 0 0 1 90,46 V96 Z" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" preserveAspectRatio="none" style={{ opacity: shapeOpac }}>
+            <path d="M10,96 V46 A40,40 0 0 1 90,46 V96 Z" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'blob':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <path
               d="M64,12 C82,18 94,38 89,58 C84,78 65,92 44,91 C23,90 6,74 8,52 C10,30 24,14 42,10 C50,8 57,10 64,12 Z"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'cross':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
             <polygon
               points="36,8 64,8 64,36 92,36 92,64 64,64 64,92 36,92 36,64 8,64 8,36 36,36"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
+              strokeLinejoin="round"
             />
           </svg>
         );
 
       case 'half-circle':
         return (
-          <svg viewBox="0 0 100 100" className="w-full h-full">
-            <path d="M6,75 A44,44 0 0 1 94,75 Z" fill={s.backgroundColor} />
+          <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <path d="M6,75 A44,44 0 0 1 94,75 Z" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} strokeLinejoin="round" />
           </svg>
         );
 
       case 'wave':
         return (
-          <svg viewBox="0 0 320 90" className="w-full h-full" preserveAspectRatio="none">
+          <svg viewBox="0 0 320 90" className="w-full h-full overflow-visible" preserveAspectRatio="none" style={{ opacity: shapeOpac }}>
             <path
               d="M0,44 C64,8 128,80 192,44 C244,16 286,62 320,38 L320,90 L0,90 Z"
-              fill={s.backgroundColor}
+              fill={shapeFill}
+              stroke={shapeStrokeW > 0 ? shapeStroke : 'none'}
+              strokeWidth={shapeStrokeW}
             />
           </svg>
         );
 
-      case 'arrow':
+      case 'arrow': {
+        const aw = Math.max(1.5, shapeStrokeW || 3);
+        const ac = s.shapeColor || s.color || '#22D3EE';
         return (
-          <svg viewBox="0 0 180 28" className="w-full h-full">
-            <line x1="4" y1="14" x2="162" y2="14" stroke={s.color} strokeWidth="3" strokeLinecap="round" />
-            <polyline points="152,5 166,14 152,23" fill="none" stroke={s.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+          <svg viewBox="0 0 180 28" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <line x1="4" y1="14" x2="162" y2="14" stroke={ac} strokeWidth={aw} strokeLinecap="round" />
+            <polyline points="152,5 166,14 152,23" fill="none" stroke={ac} strokeWidth={aw} strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         );
+      }
 
-      case 'arrow-left':
+      case 'arrow-left': {
+        const aw = Math.max(1.5, shapeStrokeW || 3);
+        const ac = s.shapeColor || s.color || '#22D3EE';
         return (
-          <svg viewBox="0 0 180 28" className="w-full h-full">
-            <line x1="18" y1="14" x2="176" y2="14" stroke={s.color} strokeWidth="3" strokeLinecap="round" />
-            <polyline points="28,5 14,14 28,23" fill="none" stroke={s.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+          <svg viewBox="0 0 180 28" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <line x1="18" y1="14" x2="176" y2="14" stroke={ac} strokeWidth={aw} strokeLinecap="round" />
+            <polyline points="28,5 14,14 28,23" fill="none" stroke={ac} strokeWidth={aw} strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         );
+      }
 
-      case 'arrow-double':
+      case 'arrow-double': {
+        const aw = Math.max(1.5, shapeStrokeW || 3);
+        const ac = s.shapeColor || s.color || '#22D3EE';
         return (
-          <svg viewBox="0 0 180 28" className="w-full h-full">
-            <line x1="18" y1="14" x2="162" y2="14" stroke={s.color} strokeWidth="3" strokeLinecap="round" />
-            <polyline points="28,5 14,14 28,23" fill="none" stroke={s.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-            <polyline points="152,5 166,14 152,23" fill="none" stroke={s.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+          <svg viewBox="0 0 180 28" className="w-full h-full overflow-visible" style={{ opacity: shapeOpac }}>
+            <line x1="18" y1="14" x2="162" y2="14" stroke={ac} strokeWidth={aw} strokeLinecap="round" />
+            <polyline points="28,5 14,14 28,23" fill="none" stroke={ac} strokeWidth={aw} strokeLinecap="round" strokeLinejoin="round" />
+            <polyline points="152,5 166,14 152,23" fill="none" stroke={ac} strokeWidth={aw} strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         );
+      }
 
       case 'speech-bubble':
         return (
           <div className="relative w-full h-full flex items-center justify-center">
-            <svg viewBox="0 0 210 106" className="absolute inset-0 w-full h-full" preserveAspectRatio="none">
+            <svg viewBox="0 0 210 106" className="absolute inset-0 w-full h-full overflow-visible" preserveAspectRatio="none" style={{ opacity: shapeOpac }}>
               <path
                 d="M16,6 H194 A12,12 0 0 1 206,18 V70 A12,12 0 0 1 194,82 H54 L24,102 V82 H16 A12,12 0 0 1 4,70 V18 A12,12 0 0 1 16,6 Z"
-                fill={s.backgroundColor}
-                stroke="rgba(255,255,255,0.18)"
-                strokeWidth="2"
+                fill={shapeFill}
+                stroke={shapeStrokeW > 0 ? shapeStroke : 'rgba(255,255,255,0.18)'}
+                strokeWidth={shapeStrokeW > 0 ? shapeStrokeW : 2}
               />
             </svg>
             <span className="relative z-10 px-4 pb-4 text-center">{p.text || 'Callout'}</span>
@@ -534,8 +742,8 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
       case 'ribbon':
         return (
           <div className="relative w-full h-full flex items-center justify-center">
-            <svg viewBox="0 0 230 46" className="absolute inset-0 w-full h-full" preserveAspectRatio="none">
-              <polygon points="0,4 230,4 216,23 230,42 0,42 14,23" fill={s.backgroundColor} />
+            <svg viewBox="0 0 230 46" className="absolute inset-0 w-full h-full overflow-visible" preserveAspectRatio="none" style={{ opacity: shapeOpac }}>
+              <polygon points="0,4 230,4 216,23 230,42 0,42 14,23" fill={shapeFill} stroke={shapeStrokeW > 0 ? shapeStroke : 'none'} strokeWidth={shapeStrokeW} />
             </svg>
             <span className="relative z-10 px-6 tracking-wider">{p.text || 'FEATURED'}</span>
           </div>
@@ -586,14 +794,42 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
           />
         );
 
-      case 'image':
+      case 'image': {
+        const imgFilters: string[] = [];
+        if (s.imageBrightness !== undefined && s.imageBrightness !== 100) imgFilters.push(`brightness(${s.imageBrightness}%)`);
+        if (s.imageContrast !== undefined && s.imageContrast !== 100) imgFilters.push(`contrast(${s.imageContrast}%)`);
+        if (s.imageSaturate !== undefined && s.imageSaturate !== 100) imgFilters.push(`saturate(${s.imageSaturate}%)`);
+        if (s.imageHueRotate) imgFilters.push(`hue-rotate(${s.imageHueRotate}deg)`);
+        if (s.imageSepia) imgFilters.push(`sepia(${s.imageSepia}%)`);
+        if (s.imageGrayscale) imgFilters.push(`grayscale(${s.imageGrayscale}%)`);
+        if (s.imageInvert) imgFilters.push(`invert(${s.imageInvert}%)`);
+        if (s.imageBgRemove) {
+          imgFilters.push('contrast(118%) brightness(106%)');
+        }
+        const maskClipMap: Record<string, string | undefined> = {
+          none: undefined,
+          circle: 'circle(48% at 50% 50%)',
+          rounded: 'inset(0 round 22px)',
+          diamond: 'polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%)',
+          heart: 'polygon(50% 92%, 10% 52%, 4% 28%, 22% 8%, 40% 12%, 50% 28%, 60% 12%, 78% 8%, 96% 28%, 90% 52%)',
+          arch: 'polygon(0% 100%, 0% 45%, 8% 22%, 25% 8%, 50% 2%, 75% 8%, 92% 22%, 100% 45%, 100% 100%)',
+          hex: 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)',
+          star: 'polygon(50% 2%, 61% 35%, 96% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 4% 35%, 39% 35%)',
+          blob: 'polygon(18% 12%, 48% 4%, 82% 14%, 95% 44%, 84% 78%, 54% 94%, 20% 84%, 6% 52%)',
+        };
+        const clipPath = s.imageMask ? maskClipMap[s.imageMask] : undefined;
         return p.imageSrc ? (
-          <div className="relative w-full h-full">
+          <div className="relative w-full h-full" style={{ clipPath }}>
             <img
               src={p.imageSrc}
               alt={p.text || element.name}
               referrerPolicy="no-referrer"
-              className="w-full h-full object-cover select-none pointer-events-none"
+              style={{
+                objectFit: s.imageObjectFit || 'cover',
+                filter: imgFilters.length ? imgFilters.join(' ') : undefined,
+                mixBlendMode: s.imageBgRemove ? 'multiply' : undefined,
+              }}
+              className="w-full h-full select-none pointer-events-none"
             />
             {p.text && element.height > 120 && (
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/35 to-transparent p-3">
@@ -602,28 +838,33 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
             )}
           </div>
         ) : (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-slate-900/70 text-slate-400">
+          <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-slate-900/70 text-slate-400" style={{ clipPath }}>
             <ImageIcon className="w-6 h-6" />
             <span className="text-xs">{p.text || 'Image'}</span>
           </div>
         );
+      }
 
       case 'video':
         return p.videoSrc ? (
           <video
             src={p.videoSrc}
-            controls={isPreview}
-            muted
-            loop
-            autoPlay
+            poster={p.videoPoster || p.imageSrc || undefined}
+            controls={p.videoControls ?? isPreview}
+            muted={p.videoMuted ?? true}
+            loop={p.videoLoop ?? true}
+            autoPlay={p.videoAutoPlay ?? true}
             playsInline
+            ref={(node) => {
+              if (node && p.videoPlaybackRate) node.playbackRate = p.videoPlaybackRate;
+            }}
             className="w-full h-full object-cover"
           />
         ) : (
           <div className="relative w-full h-full bg-slate-950 flex items-center justify-center">
-            {p.imageSrc && (
+            {(p.videoPoster || p.imageSrc) && (
               <img
-                src={p.imageSrc}
+                src={p.videoPoster || p.imageSrc}
                 alt="Video poster"
                 referrerPolicy="no-referrer"
                 className="absolute inset-0 w-full h-full object-cover opacity-55"
@@ -637,6 +878,20 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
             </div>
           </div>
         );
+
+      case 'code-element': {
+        const htmlDoc = `<!doctype html><html><head><style>${p.codeCss || ''}</style></head><body>${p.codeHtml || ''}${p.codeJs ? `<script>${p.codeJs}</script>` : ''}</body></html>`;
+        return (
+          <div className="relative w-full h-full overflow-hidden rounded-[inherit]">
+            <iframe
+              title={p.codeTitle || element.name}
+              sandbox="allow-scripts"
+              srcDoc={htmlDoc}
+              className={`w-full h-full border-0 bg-transparent ${isPreview ? 'pointer-events-auto' : 'pointer-events-none'}`}
+            />
+          </div>
+        );
+      }
 
       case 'audio':
         return (
@@ -727,7 +982,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                   style={{ color: s.color || '#F8FAFC' }}
                 />
               ) : (
-                <span className="text-sm text-slate-400 truncate flex-1">
+                <span
+                  className="truncate flex-1 opacity-55"
+                  style={{ color: s.color || '#64748B', fontSize: `${s.fontSize || 14}px` }}
+                >
                   {p.placeholder || 'Input field'}
                 </span>
               )}
@@ -802,18 +1060,27 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                 setLocalChecked((v) => !v);
               }
             }}
-            className="w-full h-full flex items-center gap-2.5 cursor-pointer select-none"
+            className="w-full h-full flex items-center gap-2 cursor-pointer select-none"
           >
             <div
-              className={`w-4.5 h-4.5 rounded flex items-center justify-center border transition-colors ${
+              className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 transition-colors ${
                 (isPreview ? localChecked : p.checked)
                   ? 'bg-violet-600 border-violet-500 text-white'
-                  : 'border-slate-500 bg-slate-900'
+                  : 'border-slate-400 bg-white/90'
               }`}
             >
               {(isPreview ? localChecked : p.checked) && <Check className="w-3 h-3" />}
             </div>
-            <span className="text-sm text-slate-200 truncate">{p.text || 'Checkbox'}</span>
+            <span
+              className="truncate"
+              style={{
+                color: s.color || '#E2E8F0',
+                fontSize: `${s.fontSize || 13}px`,
+                fontWeight: s.fontWeight || 500,
+              }}
+            >
+              {p.text || 'Checkbox'}
+            </span>
           </div>
         );
 
@@ -1207,24 +1474,63 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   const hasBgMedia = Boolean(p.backgroundImage || p.backgroundVideo);
   const overlayOpacity = p.backgroundOverlayOpacity ?? (hasBgMedia ? 0.35 : 0);
 
+  const liveRgbClass = s.liveRgbGlow
+    ? isVectorShape
+      ? 'dx-live-rgb-shape'
+      : 'dx-live-rgb-box'
+    : '';
+  const hasBgGlow = (s.bgGlowIntensity ?? 0) > 0 && Boolean(s.bgGlowColor);
+  const bgGlowSpreadPx = Math.max(8, s.bgGlowSpread ?? 18);
+  const bgGlowBlurPx = Math.max(6, s.bgGlowBlur ?? s.bgGlowIntensity ?? 22);
+  const bgGlowOpacity = Math.max(0.05, Math.min(1, s.bgGlowOpacity ?? 0.78));
+  const bgGlowPosX = s.bgGlowPosX ?? 50;
+  const bgGlowPosY = s.bgGlowPosY ?? 50;
+  const bgPosX = s.bgPositionX ?? 50;
+  const bgPosY = s.bgPositionY ?? 50;
+  const bgScale = s.bgScale ?? 100;
+
   return (
     <div
       key={`${element.id}_${animationTick}`}
       style={baseStyle}
-      className={`relative ${animClass} ${fxClass} ${hoverClass} ${isPreview || p.backgroundAudio ? 'cursor-pointer' : ''}`}
+      className={`relative ${hasMultiAnim ? '' : animClass} ${fxClass} ${liveRgbClass} ${s.glowBorderEnabled && s.glowBorderAnimated ? 'dx-glow-border-animated' : ''} ${s.hoverScaleEnabled ? 'dx-hover-scale-custom' : hoverClass} ${isPreview || p.backgroundAudio || (element.animation.soundBindings?.length ?? 0) > 0 ? 'cursor-pointer' : ''}`}
       onClick={handleClick}
       onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onAnimationStart={() => isPreview && fireBoundSounds('onAnimStart')}
+      onAnimationEnd={() => isPreview && fireBoundSounds('onAnimEnd')}
     >
-      {/* Custom AI-generated Keyframes */}
-      {hasCustomAnim && safeCustomKeyframes && <style>{safeCustomKeyframes}</style>}
+      {/* Ambient Background Glow Layer behind element */}
+      {hasBgGlow && (
+        <div
+          aria-hidden="true"
+          style={{
+            inset: `-${bgGlowSpreadPx}px`,
+            background: `radial-gradient(circle at ${bgGlowPosX}% ${bgGlowPosY}%, ${s.bgGlowColor} 0%, transparent 72%)`,
+            filter: `blur(${bgGlowBlurPx}px)`,
+            opacity: bgGlowOpacity,
+            borderRadius,
+            animation: s.bgGlowAnimated
+              ? `dx-fx-bg-glow-pulse ${Math.max(0.8, s.bgGlowSpeed ?? 2.4)}s ease-in-out infinite`
+              : undefined,
+            ['--dx-bg-glow-op' as string]: String(bgGlowOpacity),
+          }}
+          className="absolute pointer-events-none -z-10"
+        />
+      )}
 
-      {/* Element Background Image Layer */}
+      {/* Custom AI-generated Keyframes & Multi-Animation Dynamic Keyframes */}
+      {(hasCustomAnim && safeCustomKeyframes) && <style>{safeCustomKeyframes}</style>}
+      {multiAnimResult.customKeyframesCss && <style>{multiAnimResult.customKeyframesCss}</style>}
+
+      {/* Element Background Image Layer (supports X/Y pan & zoom) */}
       {p.backgroundImage && (
         <div
           style={{
             backgroundImage: `url("${p.backgroundImage}")`,
-            backgroundSize: 'cover',
-            backgroundPosition: 'center',
+            backgroundSize: bgScale === 100 ? 'cover' : `${bgScale}%`,
+            backgroundPosition: `${bgPosX}% ${bgPosY}%`,
+            backgroundRepeat: 'no-repeat',
           }}
           className="absolute inset-0 pointer-events-none z-0"
         />
@@ -1238,6 +1544,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
           muted
           loop
           playsInline
+          style={{
+            objectPosition: `${bgPosX}% ${bgPosY}%`,
+            transform: bgScale !== 100 ? `scale(${bgScale / 100})` : undefined,
+          }}
           className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0"
         />
       )}

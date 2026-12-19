@@ -23,8 +23,69 @@ interface UserGuideModalProps {
 
 const GUIDE_SECTIONS = [
   {
+    id: 'settings-ollama',
+    title: 'Settings Hub: Login, Profile, MCP, Manual, Gemini & Offline Ollama Voice',
+    Icon: Sparkles,
+    points: [
+      'Click the Settings gear button in the top-right header to access Profile & Google Login, MCP Server connections, the full User Manual, and the AI Engine switcher.',
+      'Choose between Gemini AI (server-side protected) or Ollama Local (100% offline on your PC). Click "Connect Ollama" to auto-detect locally installed models.',
+      'If Ollama is not installed, click the Download Ollama link, install it, and click "Re-detect & Connect". When Ollama is active, the built-in Offline Local Voice Assistant communicates in Tamil or English completely offline.',
+    ],
+  },
+  {
+    id: 'drag-drop',
+    title: 'Universal Drag & Drop (Colors, Glow, Animations, Sounds & OS Images)',
+    Icon: MousePointerClick,
+    points: [
+      'Drag any color swatch or gradient from Elements → Colors directly onto a canvas element (shapes update Shape Color; boxes update Background Color).',
+      'Drag any Live Glow or Visual Effect card directly onto an element for instant live lighting and shadow updates.',
+      'Drag images directly from your computer desktop/folder (PNG, JPG, WEBP, SVG) onto the canvas to insert them — or drop directly onto an existing image element to replace it.',
+    ],
+  },
+  {
+    id: 'animations-1000',
+    title: '1,050+ Animations Library, Multi-Animation & Hold-2s-Fade',
+    Icon: Film,
+    points: [
+      'Open the Animate tab in the left rail to browse 1,050+ GPU animations across Rotation (120+), Merging & Transform (120+), Opacity & Visibility (160+), Movement & Slide (250+), Advanced FX (200+), Hover & 3D (100+), and Text Reveal (100+).',
+      'Stack multiple animations simultaneously on any element by clicking or dragging several presets onto it.',
+      'Right-click any animation preset (or active layer) to customize Duration, Delay, Hold & Fade (e.g., stay visible 2 seconds then smoothly fade out), Speed, Direction, Repeat, Infinite Loop, Easing, Rotation, Scale, and Opacity.',
+      'Click Import in the Animate panel to import custom CSS @keyframes, JSON, Lottie JSON, or SVG animation presets.',
+    ],
+  },
+  {
+    id: 'sounds-1000',
+    title: '1,040+ Sound FX & Social Media Sound Library + External Import',
+    Icon: Layers,
+    points: [
+      'Open the Sounds tab in the left rail for 520 General SFX (UI Click, Button, Hover, Notification, Transition, Gaming, Tech, Cinematic, Futuristic, Nature, Ambient) plus 520 Social Media-inspired synthesized SFX (Reels, Story Flip, Like Chime, Bass Drops, Shutter, Glitch Cuts).',
+      'Use Play, Pause, Stop, Volume, Speed, Fade In/Out, Loop, and Trigger selectors (onClick, onHover, onMouseEnter, onMouseLeave, onPageLoad, onAnimStart, onAnimEnd).',
+      'Drag any sound onto a canvas element to bind it — in Live Preview mode, clicking or hovering plays the assigned sound! Import custom MP3/WAV/OGG files anytime.',
+    ],
+  },
+  {
+    id: 'bg-glow-image',
+    title: 'Right-Click Background Glow, Inner Glow & Image Cutout Filters',
+    Icon: ImageIcon,
+    points: [
+      'Right-click any canvas element and click "BG Glow" to control Background Glow Color, Blur/Power, Spread, Opacity, Position X/Y, Animated Pulse, and Inner Glow live.',
+      'Shapes strictly separate Shape Color from Box Background Color, with dedicated Thickness, Opacity, Live RGB Glow, Outline Glow, and Flip H/V controls.',
+      'Right-clicking an Image element unlocks Brightness, Contrast, and 1-click "Remove White BG" cutout blending.',
+    ],
+  },
+  {
+    id: 'mic-quick-chat',
+    title: 'Mic Right-Click Quick Chat (+ Upload) & Dynamic AI Website Generator',
+    Icon: Mic,
+    points: [
+      'Right-click the glowing Mic orb and select "Keyboard / AI Chat Assistant" to open a floating chat popup.',
+      'Press the + button inside the chat popup to upload Images, Videos, Audio, HTML, CSS, JS, JSON, SVG, or documents.',
+      'Ask for custom themed websites (e.g., "Create a Spider-Man theme e-commerce website", "Iron Man theme store", "Natural theme e-commerce website", Cyberpunk, Space, Luxury, Ocean) to generate brand-new responsive HTML/CSS/JS with custom SVG art, product search, cart drawer, login modal, and checkout.',
+    ],
+  },
+  {
     id: 'voice',
-    title: 'Draggable Jarvis Live Voice Orb (Move Anywhere in UI)',
+    title: 'Draggable Jarvis Live Voice Orb (Online Gemini & Offline Ollama)',
     Icon: Mic,
     points: [
       'Drag and drop the glowing Jarvis microphone orb anywhere across the UI — its position saves automatically; tap it anytime to speak live in English or Tamil (zero captions).',

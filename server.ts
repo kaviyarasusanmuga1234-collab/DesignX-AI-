@@ -2142,12 +2142,12 @@ app.get('/api/shares/:id/events', (req, res) => {
   const shareId = String(req.params.id || '').trim();
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  res.flushHeaders?.();
 
   const clientId = `viewer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   // On Vercel stateless serverless, return snapshot event and close immediately to prevent 60s timeout errors
   if (isServerlessRuntime(req)) {
+    res.flushHeaders?.();
     const record = liveSharesMap.get(shareId);
     res.write(`retry: 15000\ndata: ${JSON.stringify({ type: 'connected', shareId, clientId, serverless: true })}\n\n`);
     if (record) {
@@ -2158,6 +2158,7 @@ app.get('/api/shares/:id/events', (req, res) => {
   }
 
   res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
   const list = shareSseClients.get(shareId) || [];
   list.push({ id: clientId, res });
   shareSseClients.set(shareId, list);
@@ -2614,18 +2615,19 @@ app.get('/api/mcp/info', (req, res) => {
 app.get('/api/mcp/events', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
-  res.flushHeaders?.();
 
   const clientId = `studio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
   // On Vercel stateless serverless, return connection status and close immediately so it never hits the 60s timeout
   if (isServerlessRuntime(req)) {
+    res.flushHeaders?.();
     res.write(`retry: 60000\ndata: ${JSON.stringify({ type: 'connected', clientId, serverless: true })}\n\n`);
     res.end();
     return;
   }
 
   res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
   mcpSseClients.push({ id: clientId, res });
   res.write(`data: ${JSON.stringify({ type: 'connected', clientId })}\n\n`);
 

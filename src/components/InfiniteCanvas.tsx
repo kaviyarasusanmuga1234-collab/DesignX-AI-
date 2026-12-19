@@ -75,6 +75,17 @@ import { DraggableHudWidget } from './DraggableHudWidget';
 import { IdxWebPreviewFrame } from './IdxWebPreviewFrame';
 import { MovableContextPopup } from './MovableContextPopup';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
+import {
+  LIVE_GLOW_EFFECTS,
+  VISUAL_EFFECTS_CATALOG,
+  applyLiveGlowToStyle,
+  applyVisualEffectToStyle,
+  hexToRgb,
+  rgbToHex,
+} from '../data/glowEffectsCatalog';
+import { createLayerFromPreset } from '../data/animationsCatalog1000';
+import type { AnimationPreset, ElementSoundBinding } from '../types/design';
+import { MediaAndEffectsContextSection } from './MediaAndEffectsContextSection';
 
 interface InfiniteCanvasProps {
   pages: DesignPage[];
@@ -306,6 +317,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [ctxBusy, setCtxBusy] = useState(false);
   const [ctxFontCat, setCtxFontCat] = useState<string>('All');
   const [ctxColorsOpen, setCtxColorsOpen] = useState(false);
+  const [ctxGlowOpen, setCtxGlowOpen] = useState(false);
+  const [ctxBgGlowOpen, setCtxBgGlowOpen] = useState(false);
+  const [ctxGlowTab, setCtxGlowTab] = useState<'glow' | 'fx'>('glow');
+  const [ctxBgPanOpen, setCtxBgPanOpen] = useState(false);
+  const [dropTargetElId, setDropTargetElId] = useState<string | null>(null);
+  const [copiedStyle, setCopiedStyle] = useState<DesignElement['style'] | null>(null);
+  const [ctxStatusTip, setCtxStatusTip] = useState<string | null>(null);
   const [ctxValidationOpen, setCtxValidationOpen] = useState(false);
   const [ctxScriptOpen, setCtxScriptOpen] = useState(false);
   const [ctxSavedColors, setCtxSavedColors] = useState(() => loadSavedCustomColors());
@@ -1324,15 +1342,87 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
+                      setDropTargetElId(null);
+                      const pt = clientToCanvas(e.clientX, e.clientY);
+                      const dropX = snap(Math.max(12, pt.x - frame.x - 80));
+                      const dropY = snap(Math.max(12, pt.y - frame.y - 24));
+
+                      // 1. External OS Images dragged straight onto canvas
+                      const droppedFiles = Array.from(e.dataTransfer.files || []).filter(
+                        (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name)
+                      );
+                      if (droppedFiles.length > 0) {
+                        droppedFiles.forEach((file, idx) => {
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            const dataUrl = String(reader.result || '');
+                            if (!dataUrl) return;
+                            onUpdateFrame(frame.id, {
+                              elements: [
+                                ...frame.elements,
+                                {
+                                  id: `el_img_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                                  type: 'image',
+                                  name: file.name.replace(/\.[^.]+$/, '') || 'Dropped Image',
+                                  x: dropX + idx * 18,
+                                  y: dropY + idx * 18,
+                                  width: 240,
+                                  height: 180,
+                                  rotation: 0,
+                                  opacity: 1,
+                                  visible: true,
+                                  locked: false,
+                                  zIndex: frame.elements.length + 1 + idx,
+                                  style: {
+                                    fillType: 'none',
+                                    backgroundColor: 'transparent',
+                                    gradient: 'linear-gradient(135deg,#6D4AFF,#22D3EE)',
+                                    borderColor: 'transparent',
+                                    borderWidth: 0,
+                                    borderStyle: 'solid',
+                                    borderRadius: 12,
+                                    useIndividualRadius: false,
+                                    corners: { tl: 12, tr: 12, bl: 12, br: 12 },
+                                    shadow: 'none',
+                                    innerShadow: 'none',
+                                    blur: 0,
+                                    backdropBlur: 0,
+                                    glassmorphism: false,
+                                    neumorphism: false,
+                                    blendMode: 'normal',
+                                    padding: 0,
+                                    fontFamily: 'Plus Jakarta Sans',
+                                    fontSize: 14,
+                                    fontWeight: 500,
+                                    textAlign: 'left',
+                                    lineHeight: 1.4,
+                                    letterSpacing: 0,
+                                    color: '#ffffff',
+                                    textDecoration: 'none',
+                                    imageObjectFit: 'cover',
+                                  },
+                                  props: { imageSrc: dataUrl, text: '' },
+                                  animation: {
+                                    entrance: 'none',
+                                    hover: 'none',
+                                    duration: 0.6,
+                                    delay: 0,
+                                    easing: 'ease-out',
+                                    iterationCount: '1',
+                                  },
+                                },
+                              ],
+                            });
+                          };
+                          reader.readAsDataURL(file);
+                        });
+                        return;
+                      }
+
+                      // 2. Internal Component / Element drag
                       const elType = e.dataTransfer.getData('application/designx-element') as ElementType;
                       if (!elType) return;
-                      const pt = clientToCanvas(e.clientX, e.clientY);
-                      onDropNewElement(
-                        frame.id,
-                        elType,
-                        snap(Math.max(12, pt.x - frame.x - 80)),
-                        snap(Math.max(12, pt.y - frame.y - 24))
-                      );
+                      onDropNewElement(frame.id, elType, dropX, dropY);
                     }}
                   >
                     {/* Frame Title Header */}
@@ -1800,12 +1890,128 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                         zIndex: el.zIndex,
                                       }
                                 }
+                                onDragOver={(e) => {
+                                  const types = Array.from(e.dataTransfer.types || []);
+                                  if (
+                                    types.includes('application/designx-color') ||
+                                    types.includes('application/designx-effect') ||
+                                    types.includes('application/designx-animation') ||
+                                    types.includes('application/designx-sound') ||
+                                    types.includes('Files')
+                                  ) {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    e.dataTransfer.dropEffect = 'copy';
+                                    if (dropTargetElId !== el.id) setDropTargetElId(el.id);
+                                  }
+                                }}
+                                onDragLeave={() => {
+                                  if (dropTargetElId === el.id) setDropTargetElId(null);
+                                }}
+                                onDrop={(e) => {
+                                  const colorRaw = e.dataTransfer.getData('application/designx-color');
+                                  const effectRaw = e.dataTransfer.getData('application/designx-effect');
+                                  const animRaw = e.dataTransfer.getData('application/designx-animation');
+                                  const soundRaw = e.dataTransfer.getData('application/designx-sound');
+                                  const imgFile = Array.from(e.dataTransfer.files || []).find(
+                                    (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name)
+                                  );
+                                  if (!colorRaw && !effectRaw && !animRaw && !soundRaw && !imgFile) return;
+
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setDropTargetElId(null);
+                                  onSelectElement(frame.id, el.id);
+
+                                  if (colorRaw) {
+                                    try {
+                                      const parsed = JSON.parse(colorRaw) as { value?: string };
+                                      const val = parsed.value || colorRaw;
+                                      const isShapeTarget = Boolean(el.props.customShapePath) || ['triangle', 'diamond', 'pentagon', 'polygon', 'octagon', 'star', 'starburst', 'heart', 'shield', 'lightning', 'arch', 'blob', 'cross', 'half-circle', 'wave', 'arrow', 'arrow-left', 'arrow-double', 'speech-bubble', 'ribbon'].includes(el.type);
+                                      const isGrad = /gradient\(/i.test(val);
+                                      onUpdateElement(
+                                        frame.id,
+                                        el.id,
+                                        {
+                                          style: isShapeTarget
+                                            ? { ...el.style, shapeFillType: isGrad ? 'linear-gradient' : 'solid', ...(isGrad ? { shapeGradient: val } : { shapeColor: val }) }
+                                            : { ...el.style, fillType: isGrad ? 'linear-gradient' : 'solid', ...(isGrad ? { gradient: val } : { backgroundColor: val }) },
+                                        },
+                                        true
+                                      );
+                                    } catch {
+                                      // ignore invalid drag payload
+                                    }
+                                    return;
+                                  }
+
+                                  if (effectRaw) {
+                                    try {
+                                      const parsed = JSON.parse(effectRaw) as { patch?: Partial<DesignElement['style']> };
+                                      if (parsed.patch) {
+                                        onUpdateElement(frame.id, el.id, { style: { ...el.style, ...parsed.patch } }, true);
+                                      }
+                                    } catch {
+                                      // ignore
+                                    }
+                                    return;
+                                  }
+
+                                  if (animRaw) {
+                                    try {
+                                      const preset = JSON.parse(animRaw) as AnimationPreset;
+                                      const layer = createLayerFromPreset(preset);
+                                      const existing = el.animation.multiAnimations || [];
+                                      onUpdateElement(
+                                        frame.id,
+                                        el.id,
+                                        { animation: { ...el.animation, multiAnimations: [...existing, layer] } },
+                                        true
+                                      );
+                                    } catch {
+                                      // ignore
+                                    }
+                                    return;
+                                  }
+
+                                  if (soundRaw) {
+                                    try {
+                                      const binding = JSON.parse(soundRaw) as ElementSoundBinding;
+                                      const existing = el.animation.soundBindings || [];
+                                      onUpdateElement(
+                                        frame.id,
+                                        el.id,
+                                        { animation: { ...el.animation, soundBindings: [...existing, binding] } },
+                                        true
+                                      );
+                                    } catch {
+                                      // ignore
+                                    }
+                                    return;
+                                  }
+
+                                  if (imgFile) {
+                                    const reader = new FileReader();
+                                    reader.onload = () => {
+                                      const dataUrl = String(reader.result || '');
+                                      if (!dataUrl) return;
+                                      if (el.type === 'image') {
+                                        onUpdateElement(frame.id, el.id, { props: { ...el.props, imageSrc: dataUrl } }, true);
+                                      } else {
+                                        onUpdateElement(frame.id, el.id, { props: { ...el.props, backgroundImage: dataUrl } }, true);
+                                      }
+                                    };
+                                    reader.readAsDataURL(imgFile);
+                                  }
+                                }}
                                 className={`group ${
-                                  selectedConn?.fromElementId === el.id
-                                    ? 'ring-2 ring-cyan-300 shadow-[0_0_28px_rgba(34,211,238,0.95)]'
-                                    : isSelected
-                                      ? 'ring-2 ring-cyan-400 shadow-[0_0_0_1px_rgba(34,211,238,0.5)]'
-                                      : 'hover:ring-1 hover:ring-violet-400/60'
+                                  dropTargetElId === el.id
+                                    ? 'ring-2 ring-emerald-300 shadow-[0_0_32px_rgba(52,211,153,0.9)] scale-[1.01] transition-transform'
+                                    : selectedConn?.fromElementId === el.id
+                                      ? 'ring-2 ring-cyan-300 shadow-[0_0_28px_rgba(34,211,238,0.95)]'
+                                      : isSelected
+                                        ? 'ring-2 ring-cyan-400 shadow-[0_0_0_1px_rgba(34,211,238,0.5)]'
+                                        : 'hover:ring-1 hover:ring-violet-400/60'
                                 } ${el.locked ? 'cursor-not-allowed' : 'cursor-move'}`}
                               >
                                 {selectedConn?.fromElementId === el.id && (
@@ -2658,83 +2864,691 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   />
                 )}
 
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    {quickSwatches.map((hex) => (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() =>
-                          onUpdateElement(
-                            ctxFrame.id,
-                            ctxEl.id,
-                            { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: hex } },
-                            true
-                          )
-                        }
-                        style={{ backgroundColor: hex }}
-                        className="w-5 h-5 rounded-md border border-white/25 hover:scale-110 transition-transform"
-                        title={`Fill ${hex}`}
+                {(() => {
+                  const isShapeCtx =
+                    Boolean(ctxEl.props.customShapePath) ||
+                    [
+                      'triangle',
+                      'diamond',
+                      'pentagon',
+                      'polygon',
+                      'octagon',
+                      'star',
+                      'starburst',
+                      'heart',
+                      'shield',
+                      'lightning',
+                      'arch',
+                      'blob',
+                      'cross',
+                      'half-circle',
+                      'wave',
+                      'arrow',
+                      'arrow-left',
+                      'arrow-double',
+                      'speech-bubble',
+                      'ribbon',
+                    ].includes(ctxEl.type);
+
+                  const applyPrimaryFill = (hex: string) => {
+                    onUpdateElement(
+                      ctxFrame.id,
+                      ctxEl.id,
+                      {
+                        style: isShapeCtx
+                          ? { ...ctxEl.style, shapeFillType: 'solid', shapeColor: hex }
+                          : { ...ctxEl.style, fillType: 'solid', backgroundColor: hex },
+                      },
+                      true
+                    );
+                  };
+
+                  const applyBoxBg = (hex: string) => {
+                    onUpdateElement(
+                      ctxFrame.id,
+                      ctxEl.id,
+                      { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: hex } },
+                      true
+                    );
+                  };
+
+                  const activePrimaryHex = isShapeCtx
+                    ? ctxEl.style.shapeColor || '#7C3AED'
+                    : ctxEl.style.backgroundColor || '#6D4AFF';
+                  const rgb = hexToRgb(activePrimaryHex);
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[9.5px]">
+                          <span className={`font-semibold ${isShapeCtx ? 'text-violet-300' : 'text-cyan-300'}`}>
+                            {isShapeCtx ? 'Shape Color (only shape)' : 'Box Color'}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setCtxBgGlowOpen((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                ctxBgGlowOpen
+                                  ? 'bg-cyan-500/35 border-cyan-300 text-white'
+                                  : 'bg-cyan-500/12 border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25'
+                              }`}
+                            >
+                              BG Glow
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCtxGlowOpen((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                ctxGlowOpen
+                                  ? 'bg-amber-500/30 border-amber-400 text-amber-100'
+                                  : 'bg-amber-500/10 border-amber-400/35 text-amber-200 hover:bg-amber-500/20'
+                              }`}
+                            >
+                              Glow &amp; FX
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCtxColorsOpen((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border cursor-pointer ${
+                                ctxColorsOpen
+                                  ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                                  : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              Families
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1">
+                            {quickSwatches.map((hex) => (
+                              <button
+                                key={hex}
+                                type="button"
+                                onClick={() => applyPrimaryFill(hex)}
+                                style={{ backgroundColor: hex }}
+                                className="w-5 h-5 rounded-md border border-white/25 hover:scale-110 transition-transform cursor-pointer"
+                                title={`${isShapeCtx ? 'Shape Color' : 'Fill'} ${hex}`}
+                              />
+                            ))}
+                            <input
+                              type="color"
+                              value={activePrimaryHex.startsWith('#') ? activePrimaryHex.slice(0, 7) : '#7C3AED'}
+                              onChange={(e) => applyPrimaryFill(e.target.value)}
+                              className="w-5 h-5 rounded bg-transparent cursor-pointer"
+                              title={isShapeCtx ? 'Custom Shape Color' : 'Custom Fill Color'}
+                            />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-slate-400">R</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={64}
+                              value={ctxEl.style.borderRadius}
+                              onChange={(e) => {
+                                const r = Number(e.target.value);
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: {
+                                      ...ctxEl.style,
+                                      useIndividualRadius: false,
+                                      borderRadius: r,
+                                      corners: { tl: r, tr: r, bl: r, br: r },
+                                    },
+                                  },
+                                  true
+                                );
+                              }}
+                              className="w-14 accent-violet-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {isShapeCtx && (
+                        <div className="p-1.5 rounded-lg bg-[#090F22] border border-cyan-500/25 space-y-1.5">
+                          <div className="flex items-center justify-between text-[9px]">
+                            <span className="text-cyan-200 font-semibold">Box Background (behind shape)</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  { style: { ...ctxEl.style, fillType: 'none', backgroundColor: 'transparent' } },
+                                  true
+                                )
+                              }
+                              className="px-1.5 py-0.5 rounded bg-white/8 hover:bg-white/15 text-slate-200 cursor-pointer"
+                            >
+                              Clear BG
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {['#0F172A', '#1E1B4B', '#FFFFFF', '#EC4899', '#22D3EE', '#FACC15'].map((bgHex) => (
+                              <button
+                                key={`bg_${bgHex}`}
+                                type="button"
+                                onClick={() => applyBoxBg(bgHex)}
+                                style={{ backgroundColor: bgHex }}
+                                className="w-5 h-5 rounded border border-white/25 hover:scale-110 transition-transform cursor-pointer"
+                                title={`Box Background ${bgHex}`}
+                              />
+                            ))}
+                            <input
+                              type="color"
+                              value={
+                                ctxEl.style.backgroundColor && ctxEl.style.backgroundColor.startsWith('#')
+                                  ? ctxEl.style.backgroundColor.slice(0, 7)
+                                  : '#0F172A'
+                              }
+                              onChange={(e) => applyBoxBg(e.target.value)}
+                              className="w-5 h-5 rounded bg-transparent cursor-pointer"
+                              title="Custom Box Background Color"
+                            />
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5 text-[9px] pt-0.5">
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Thickness</span>
+                                <span className="font-mono text-cyan-300">{ctxEl.style.shapeStrokeWidth ?? 0}px</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={20}
+                                step={0.5}
+                                value={ctxEl.style.shapeStrokeWidth ?? 0}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    { style: { ...ctxEl.style, shapeStrokeWidth: Number(e.target.value) } },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-cyan-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Opacity</span>
+                                <span className="font-mono text-violet-300">{Math.round((ctxEl.style.shapeOpacity ?? 1) * 100)}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={Math.round((ctxEl.style.shapeOpacity ?? 1) * 100)}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    { style: { ...ctxEl.style, shapeOpacity: Number(e.target.value) / 100 } },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-violet-400 cursor-pointer"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {ctxBgGlowOpen && (
+                        <div className="p-2.5 rounded-xl bg-[#071226] border border-cyan-400/45 space-y-2 text-[9.5px]">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-cyan-200">Background Glow &amp; Inner Glow</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        bgGlowAnimated: !ctxEl.style.bgGlowAnimated,
+                                        bgGlowIntensity: Math.max(18, ctxEl.style.bgGlowIntensity ?? 28),
+                                        bgGlowColor: ctxEl.style.bgGlowColor || '#22D3EE',
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold cursor-pointer ${
+                                  ctxEl.style.bgGlowAnimated
+                                    ? 'bg-cyan-500 text-slate-950'
+                                    : 'bg-white/10 text-slate-300'
+                                }`}
+                              >
+                                {ctxEl.style.bgGlowAnimated ? 'Pulse ON' : 'Pulse'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        bgGlowIntensity: 0,
+                                        bgGlowAnimated: false,
+                                        innerGlowIntensity: 0,
+                                        outlineGlowIntensity: 0,
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-white/8 text-[8.5px] text-slate-300 cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Color + Presets */}
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              value={(ctxEl.style.bgGlowColor || '#22D3EE').slice(0, 7)}
+                              onChange={(e) =>
+                                onUpdateElement(
+                                  ctxFrame.id,
+                                  ctxEl.id,
+                                  {
+                                    style: {
+                                      ...ctxEl.style,
+                                      bgGlowColor: e.target.value,
+                                      bgGlowIntensity: Math.max(16, ctxEl.style.bgGlowIntensity ?? 26),
+                                    },
+                                  },
+                                  true
+                                )
+                              }
+                              className="w-6 h-5 rounded border-0 bg-transparent cursor-pointer"
+                            />
+                            {['#22D3EE', '#A855F7', '#F43F5E', '#10B981', '#F59E0B', '#3B82F6'].map((col) => (
+                              <button
+                                key={col}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        bgGlowColor: col,
+                                        bgGlowIntensity: Math.max(20, ctxEl.style.bgGlowIntensity ?? 28),
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                style={{ backgroundColor: col, boxShadow: `0 0 8px ${col}` }}
+                                className="w-4 h-4 rounded-full border border-white/30 cursor-pointer"
+                                title={`BG Glow ${col}`}
+                              />
+                            ))}
+                          </div>
+
+                          {/* Sliders: Intensity/Blur, Spread, Opacity, Pos X/Y, Speed */}
+                          <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Blur / Power</span>
+                                <span className="font-mono text-cyan-300">{ctxEl.style.bgGlowBlur ?? ctxEl.style.bgGlowIntensity ?? 0}px</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={90}
+                                value={ctxEl.style.bgGlowBlur ?? ctxEl.style.bgGlowIntensity ?? 0}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value);
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        bgGlowColor: ctxEl.style.bgGlowColor || '#22D3EE',
+                                        bgGlowIntensity: v,
+                                        bgGlowBlur: v,
+                                      },
+                                    },
+                                    true
+                                  );
+                                }}
+                                className="w-full h-1 accent-cyan-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Spread</span>
+                                <span className="font-mono text-cyan-300">{ctxEl.style.bgGlowSpread ?? 18}px</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={4}
+                                max={72}
+                                value={ctxEl.style.bgGlowSpread ?? 18}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        bgGlowColor: ctxEl.style.bgGlowColor || '#22D3EE',
+                                        bgGlowIntensity: Math.max(12, ctxEl.style.bgGlowIntensity ?? 24),
+                                        bgGlowSpread: Number(e.target.value),
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-violet-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Opacity</span>
+                                <span className="font-mono text-cyan-300">{Math.round((ctxEl.style.bgGlowOpacity ?? 0.78) * 100)}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={5}
+                                max={100}
+                                value={Math.round((ctxEl.style.bgGlowOpacity ?? 0.78) * 100)}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    { style: { ...ctxEl.style, bgGlowOpacity: Number(e.target.value) / 100 } },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-emerald-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Inner Glow</span>
+                                <span className="font-mono text-amber-300">{ctxEl.style.innerGlowIntensity ?? 0}px</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={48}
+                                value={ctxEl.style.innerGlowIntensity ?? 0}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        innerGlowColor: ctxEl.style.innerGlowColor || ctxEl.style.bgGlowColor || '#22D3EE',
+                                        innerGlowIntensity: Number(e.target.value),
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-amber-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Glow X</span>
+                                <span className="font-mono">{ctxEl.style.bgGlowPosX ?? 50}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={ctxEl.style.bgGlowPosX ?? 50}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    { style: { ...ctxEl.style, bgGlowPosX: Number(e.target.value) } },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-sky-400 cursor-pointer"
+                              />
+                            </label>
+                            <label className="space-y-0.5">
+                              <div className="flex justify-between text-slate-300">
+                                <span>Glow Y</span>
+                                <span className="font-mono">{ctxEl.style.bgGlowPosY ?? 50}%</span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={ctxEl.style.bgGlowPosY ?? 50}
+                                onChange={(e) =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    { style: { ...ctxEl.style, bgGlowPosY: Number(e.target.value) } },
+                                    true
+                                  )
+                                }
+                                className="w-full h-1 accent-sky-400 cursor-pointer"
+                              />
+                            </label>
+                          </div>
+
+                          {/* Image Filters & White BG Removal when target is an Image */}
+                          {ctxEl.type === 'image' && (
+                            <div className="pt-1.5 border-t border-white/10 space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-emerald-300 font-bold">Image Filters &amp; Cutout</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateElement(
+                                      ctxFrame.id,
+                                      ctxEl.id,
+                                      { style: { ...ctxEl.style, imageBgRemove: !ctxEl.style.imageBgRemove } },
+                                      true
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold cursor-pointer ${
+                                    ctxEl.style.imageBgRemove ? 'bg-emerald-500 text-slate-950' : 'bg-white/10 text-slate-200'
+                                  }`}
+                                >
+                                  {ctxEl.style.imageBgRemove ? 'BG Remove ON' : 'Remove White BG'}
+                                </button>
+                              </div>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <label className="text-[8.5px] text-slate-300">
+                                  Bright {ctxEl.style.imageBrightness ?? 100}%
+                                  <input
+                                    type="range"
+                                    min={40}
+                                    max={180}
+                                    value={ctxEl.style.imageBrightness ?? 100}
+                                    onChange={(e) =>
+                                      onUpdateElement(ctxFrame.id, ctxEl.id, { style: { ...ctxEl.style, imageBrightness: Number(e.target.value) } }, true)
+                                    }
+                                    className="w-full h-1 accent-cyan-400"
+                                  />
+                                </label>
+                                <label className="text-[8.5px] text-slate-300">
+                                  Contrast {ctxEl.style.imageContrast ?? 100}%
+                                  <input
+                                    type="range"
+                                    min={40}
+                                    max={200}
+                                    value={ctxEl.style.imageContrast ?? 100}
+                                    onChange={(e) =>
+                                      onUpdateElement(ctxFrame.id, ctxEl.id, { style: { ...ctxEl.style, imageContrast: Number(e.target.value) } }, true)
+                                    }
+                                    className="w-full h-1 accent-violet-400"
+                                  />
+                                </label>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Advanced Image (18 tools), Video (11 tools), Hover Scale, Glowing Border & Realistic Drop Shadow */}
+                      <MediaAndEffectsContextSection
+                        element={ctxEl}
+                        onUpdate={(patch) => onUpdateElement(ctxFrame.id, ctxEl.id, patch, true)}
                       />
-                    ))}
-                    <input
-                      type="color"
-                      value={
-                        ctxEl.style.backgroundColor.startsWith('#')
-                          ? ctxEl.style.backgroundColor.slice(0, 7)
-                          : '#6D4AFF'
-                      }
-                      onChange={(e) =>
-                        onUpdateElement(
-                          ctxFrame.id,
-                          ctxEl.id,
-                          { style: { ...ctxEl.style, fillType: 'solid', backgroundColor: e.target.value } },
-                          true
-                        )
-                      }
-                      className="w-5 h-5 rounded bg-transparent cursor-pointer"
-                      title="Custom Fill Color"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setCtxColorsOpen((v) => !v)}
-                      title="Color Families & Save Custom Color"
-                      className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
-                        ctxColorsOpen
-                          ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
-                          : 'bg-white/5 border-white/10 text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      Families
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] text-slate-400">R</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={64}
-                      value={ctxEl.style.borderRadius}
-                      onChange={(e) => {
-                        const r = Number(e.target.value);
-                        onUpdateElement(
-                          ctxFrame.id,
-                          ctxEl.id,
-                          {
-                            style: {
-                              ...ctxEl.style,
-                              useIndividualRadius: false,
-                              borderRadius: r,
-                              corners: { tl: r, tr: r, bl: r, br: r },
-                            },
-                          },
-                          true
-                        );
-                      }}
-                      className="w-16 accent-violet-500"
-                    />
-                  </div>
-                </div>
+
+                      {ctxGlowOpen && (
+                        <div className="p-2 rounded-xl bg-[#090F22] border border-amber-500/35 space-y-2 max-h-52 overflow-y-auto">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[9.5px] font-bold text-amber-200">Live RGB Glow &amp; Effects</span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        liveRgbGlow: !ctxEl.style.liveRgbGlow,
+                                        glowIntensity: !ctxEl.style.liveRgbGlow ? 20 : ctxEl.style.glowIntensity,
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded text-[8.5px] font-bold cursor-pointer ${
+                                  ctxEl.style.liveRgbGlow
+                                    ? 'bg-gradient-to-r from-pink-500 via-violet-500 to-cyan-400 text-white'
+                                    : 'bg-white/10 text-slate-300'
+                                }`}
+                              >
+                                {ctxEl.style.liveRgbGlow ? 'RGB ON' : 'RGB Live'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateElement(
+                                    ctxFrame.id,
+                                    ctxEl.id,
+                                    {
+                                      style: {
+                                        ...ctxEl.style,
+                                        liveRgbGlow: false,
+                                        glowIntensity: 0,
+                                        outlineGlowIntensity: 0,
+                                        bgGlowIntensity: 0,
+                                      },
+                                    },
+                                    true
+                                  )
+                                }
+                                className="px-1.5 py-0.5 rounded bg-white/8 text-[8.5px] text-slate-300 cursor-pointer"
+                              >
+                                Off
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            {(['r', 'g', 'b'] as const).map((ch) => (
+                              <div key={ch} className="flex items-center gap-1.5 text-[9px]">
+                                <span className={`w-3 font-bold uppercase ${ch === 'r' ? 'text-rose-400' : ch === 'g' ? 'text-emerald-400' : 'text-sky-400'}`}>
+                                  {ch}
+                                </span>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={255}
+                                  value={rgb[ch]}
+                                  onChange={(e) => {
+                                    const next = { ...rgb, [ch]: Number(e.target.value) };
+                                    applyPrimaryFill(rgbToHex(next.r, next.g, next.b));
+                                  }}
+                                  className="flex-1 h-1 accent-cyan-400 cursor-pointer"
+                                />
+                                <span className="w-6 text-right font-mono text-slate-400">{rgb[ch]}</span>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setCtxGlowTab('glow')}
+                              className={`py-1 rounded text-[9px] font-semibold cursor-pointer ${ctxGlowTab === 'glow' ? 'bg-amber-500/30 text-amber-100' : 'bg-white/5 text-slate-400'}`}
+                            >
+                              Glow ({LIVE_GLOW_EFFECTS.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCtxGlowTab('fx')}
+                              className={`py-1 rounded text-[9px] font-semibold cursor-pointer ${ctxGlowTab === 'fx' ? 'bg-violet-500/30 text-violet-100' : 'bg-white/5 text-slate-400'}`}
+                            >
+                              Effects ({VISUAL_EFFECTS_CATALOG.length})
+                            </button>
+                          </div>
+
+                          <div className="grid grid-cols-5 gap-1">
+                            {ctxGlowTab === 'glow'
+                              ? LIVE_GLOW_EFFECTS.map((p) => (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    title={p.name}
+                                    onClick={() =>
+                                      onUpdateElement(
+                                        ctxFrame.id,
+                                        ctxEl.id,
+                                        { style: { ...ctxEl.style, ...applyLiveGlowToStyle(ctxEl.style, p) } },
+                                        true
+                                      )
+                                    }
+                                    className={`h-6 rounded border border-white/15 hover:scale-105 cursor-pointer ${p.liveRgb ? 'dx-live-rgb-box' : ''}`}
+                                    style={{ background: p.previewBg }}
+                                  />
+                                ))
+                              : VISUAL_EFFECTS_CATALOG.map((fx) => (
+                                  <button
+                                    key={fx.id}
+                                    type="button"
+                                    title={fx.name}
+                                    onClick={() =>
+                                      onUpdateElement(
+                                        ctxFrame.id,
+                                        ctxEl.id,
+                                        { style: { ...ctxEl.style, ...applyVisualEffectToStyle(ctxEl.style, fx) } },
+                                        true
+                                      )
+                                    }
+                                    className="p-0.5 rounded bg-slate-900 border border-white/10 hover:border-violet-400 text-[7.5px] text-slate-300 truncate cursor-pointer"
+                                    style={{ boxShadow: fx.previewCss }}
+                                  >
+                                    {fx.name.split(' ')[0]}
+                                  </button>
+                                ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {ctxColorsOpen && (
                   <div className="p-2 rounded-xl bg-[#090F22] border border-cyan-500/25 space-y-2 max-h-40 overflow-y-auto">
@@ -4082,76 +4896,334 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   )}
                 </div>
 
-                {/* Actions Footer */}
-                <div className="pt-1.5 border-t border-white/10 grid grid-cols-3 gap-1 text-[11px]">
-                  {onCopyElement && (
+                {/* Canva + Figma Actions: Align, Flip, Background, Style Copy/Paste, CSS */}
+                <div className="pt-1.5 border-t border-white/10 space-y-1.5 text-[10.5px]">
+                  {ctxStatusTip && (
+                    <div className="px-2 py-1 rounded bg-emerald-500/20 border border-emerald-400/35 text-[9.5px] text-emerald-200 text-center font-semibold">
+                      {ctxStatusTip}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-6 gap-1">
+                    {(
+                      [
+                        ['L', () => onUpdateElement(ctxFrame.id, ctxEl.id, { x: 0 }, true), 'Align Left'],
+                        ['C', () => onUpdateElement(ctxFrame.id, ctxEl.id, { x: Math.round((ctxFrame.width - ctxEl.width) / 2) }, true), 'Align Center H'],
+                        ['R', () => onUpdateElement(ctxFrame.id, ctxEl.id, { x: Math.max(0, ctxFrame.width - ctxEl.width) }, true), 'Align Right'],
+                        ['T', () => onUpdateElement(ctxFrame.id, ctxEl.id, { y: 0 }, true), 'Align Top'],
+                        ['M', () => onUpdateElement(ctxFrame.id, ctxEl.id, { y: Math.round((ctxFrame.height - ctxEl.height) / 2) }, true), 'Align Middle V'],
+                        ['B', () => onUpdateElement(ctxFrame.id, ctxEl.id, { y: Math.max(0, ctxFrame.height - ctxEl.height) }, true), 'Align Bottom'],
+                      ] as const
+                    ).map(([lbl, fn, tip]) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={fn}
+                        title={tip}
+                        className="py-1 rounded bg-white/5 hover:bg-cyan-500/25 text-slate-200 font-semibold text-center cursor-pointer"
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        onCopyElement(ctxFrame.id, ctxEl.id);
-                        setContextMenu(null);
-                      }}
-                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
-                    >
-                      Copy
-                    </button>
-                  )}
-                  {onPasteElement && hasClipboard && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onPasteElement();
-                        setContextMenu(null);
-                      }}
-                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
-                    >
-                      Paste
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDuplicateElement(ctxFrame.id, ctxEl.id);
-                      setContextMenu(null);
-                    }}
-                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
-                  >
-                    Duplicate
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onReorderElementZ(ctxFrame.id, ctxEl.id, 'front');
-                      setContextMenu(null);
-                    }}
-                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
-                  >
-                    Front
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onReorderElementZ(ctxFrame.id, ctxEl.id, 'back');
-                      setContextMenu(null);
-                    }}
-                    className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center"
-                  >
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = page.frames.find((f) => f.id !== ctxFrame.id);
-                      if (target) {
-                        onCreateConnection(ctxFrame.id, ctxEl.id, target.id);
+                      onClick={() =>
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          { style: { ...ctxEl.style, flipX: !ctxEl.style.flipX } },
+                          true
+                        )
                       }
-                      setContextMenu(null);
-                    }}
-                    className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 flex items-center justify-center gap-1"
-                  >
-                    <Link2 className="w-3 h-3" />
-                    <span>Link</span>
-                  </button>
+                      className={`py-1 rounded text-center cursor-pointer ${ctxEl.style.flipX ? 'bg-violet-600/40 text-white' : 'bg-white/5 hover:bg-white/12 text-slate-200'}`}
+                    >
+                      Flip H
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(
+                          ctxFrame.id,
+                          ctxEl.id,
+                          { style: { ...ctxEl.style, flipY: !ctxEl.style.flipY } },
+                          true
+                        )
+                      }
+                      className={`py-1 rounded text-center cursor-pointer ${ctxEl.style.flipY ? 'bg-violet-600/40 text-white' : 'bg-white/5 hover:bg-white/12 text-slate-200'}`}
+                    >
+                      Flip V
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(ctxFrame.id, ctxEl.id, { locked: !ctxEl.locked }, true)
+                      }
+                      className={`py-1 rounded text-center cursor-pointer ${ctxEl.locked ? 'bg-amber-500/30 text-amber-100' : 'bg-white/5 hover:bg-white/12 text-slate-200'}`}
+                    >
+                      {ctxEl.locked ? 'Unlock' : 'Lock'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(ctxFrame.id, ctxEl.id, { visible: !ctxEl.visible }, true)
+                      }
+                      className="py-1 rounded bg-white/5 hover:bg-white/12 text-slate-200 text-center cursor-pointer"
+                    >
+                      {ctxEl.visible ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const isBg = Boolean(ctxEl.props.isLayerBackground);
+                        if (isBg) {
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              locked: false,
+                              width: Math.min(ctxFrame.width - 40, 260),
+                              height: Math.min(ctxFrame.height - 40, 180),
+                              x: 20,
+                              y: 20,
+                              props: { ...ctxEl.props, isLayerBackground: false },
+                            },
+                            true
+                          );
+                          setCtxStatusTip('Detached from layer background');
+                        } else {
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              x: 0,
+                              y: 0,
+                              width: ctxFrame.width,
+                              height: ctxFrame.height,
+                              zIndex: 0,
+                              locked: false,
+                              props: { ...ctxEl.props, isLayerBackground: true },
+                            },
+                            true
+                          );
+                          onReorderElementZ(ctxFrame.id, ctxEl.id, 'back');
+                          setCtxStatusTip('Set as Layer Background');
+                        }
+                      }}
+                      className={`py-1 px-1.5 rounded text-center font-semibold cursor-pointer ${
+                        ctxEl.props.isLayerBackground
+                          ? 'bg-emerald-500/25 text-emerald-100 border border-emerald-400/40'
+                          : 'bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200'
+                      }`}
+                    >
+                      {ctxEl.props.isLayerBackground ? 'Detach BG' : 'Set as BG Layer'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCtxBgPanOpen((v) => !v)}
+                      className={`py-1 px-1.5 rounded text-center font-semibold cursor-pointer ${
+                        ctxBgPanOpen ? 'bg-violet-600/35 text-white' : 'bg-white/5 hover:bg-white/12 text-slate-200'
+                      }`}
+                    >
+                      Move Background
+                    </button>
+                  </div>
+
+                  {ctxBgPanOpen && (
+                    <div className="p-2 rounded-lg bg-[#090F22] border border-cyan-500/25 space-y-1 text-[9px]">
+                      <div className="flex items-center gap-2">
+                        <span className="w-8 text-slate-400">Pan X</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={ctxEl.style.bgPositionX ?? 50}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              { style: { ...ctxEl.style, bgPositionX: Number(e.target.value) } },
+                              true
+                            )
+                          }
+                          className="flex-1 h-1 accent-cyan-400 cursor-pointer"
+                        />
+                        <span className="w-7 text-right font-mono text-cyan-300">{ctxEl.style.bgPositionX ?? 50}%</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-8 text-slate-400">Pan Y</span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={ctxEl.style.bgPositionY ?? 50}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              { style: { ...ctxEl.style, bgPositionY: Number(e.target.value) } },
+                              true
+                            )
+                          }
+                          className="flex-1 h-1 accent-cyan-400 cursor-pointer"
+                        />
+                        <span className="w-7 text-right font-mono text-cyan-300">{ctxEl.style.bgPositionY ?? 50}%</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="w-8 text-slate-400">Zoom</span>
+                        <input
+                          type="range"
+                          min={50}
+                          max={250}
+                          value={ctxEl.style.bgScale ?? 100}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              { style: { ...ctxEl.style, bgScale: Number(e.target.value) } },
+                              true
+                            )
+                          }
+                          className="flex-1 h-1 accent-violet-400 cursor-pointer"
+                        />
+                        <span className="w-7 text-right font-mono text-violet-300">{ctxEl.style.bgScale ?? 100}%</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 gap-1">
+                    {onCopyElement && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onCopyElement(ctxFrame.id, ctxEl.id);
+                          setContextMenu(null);
+                        }}
+                        className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                      >
+                        Copy
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCopiedStyle({ ...ctxEl.style });
+                        setCtxStatusTip('Style copied!');
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                    >
+                      Copy Style
+                    </button>
+                    {copiedStyle ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateElement(ctxFrame.id, ctxEl.id, { style: { ...copiedStyle } }, true);
+                          setCtxStatusTip('Style pasted!');
+                        }}
+                        className="py-1.5 rounded-lg bg-violet-600/30 hover:bg-violet-600/45 text-violet-100 font-semibold text-center cursor-pointer"
+                      >
+                        Paste Style
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const prevFill = ctxEl.style.shapeColor || ctxEl.style.backgroundColor;
+                          const prevStroke = ctxEl.style.shapeStrokeColor || ctxEl.style.borderColor;
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            {
+                              style: {
+                                ...ctxEl.style,
+                                shapeColor: prevStroke,
+                                shapeStrokeColor: prevFill,
+                                shapeStrokeWidth: Math.max(2, ctxEl.style.shapeStrokeWidth || 2),
+                              },
+                            },
+                            true
+                          );
+                          setCtxStatusTip('Swapped fill & stroke');
+                        }}
+                        className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                      >
+                        Swap F/S
+                      </button>
+                    )}
+                    {onPasteElement && hasClipboard && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onPasteElement();
+                          setContextMenu(null);
+                        }}
+                        className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                      >
+                        Paste
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDuplicateElement(ctxFrame.id, ctxEl.id);
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                    >
+                      Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cssText = `width: ${ctxEl.width}px; height: ${ctxEl.height}px; border-radius: ${ctxEl.style.borderRadius}px; background: ${ctxEl.style.fillType === 'none' ? 'transparent' : ctxEl.style.backgroundColor}; opacity: ${ctxEl.opacity};`;
+                        navigator.clipboard?.writeText(cssText).catch(() => {});
+                        setCtxStatusTip('CSS copied!');
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-cyan-500/25 text-cyan-200 text-center cursor-pointer"
+                    >
+                      Copy CSS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReorderElementZ(ctxFrame.id, ctxEl.id, 'front');
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                    >
+                      Front
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onReorderElementZ(ctxFrame.id, ctxEl.id, 'back');
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-white/5 hover:bg-violet-600/25 text-center cursor-pointer"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = page.frames.find((f) => f.id !== ctxFrame.id);
+                        if (target) {
+                          onCreateConnection(ctxFrame.id, ctxEl.id, target.id);
+                        }
+                        setContextMenu(null);
+                      }}
+                      className="py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/30 text-cyan-300 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      <span>Link</span>
+                    </button>
+                  </div>
                 </div>
 
                 <button
@@ -4160,7 +5232,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     onDeleteElement(ctxFrame.id, ctxEl.id);
                     setContextMenu(null);
                   }}
-                  className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-semibold text-center"
+                  className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-semibold text-center cursor-pointer"
                 >
                   Delete Selected Layer
                 </button>

@@ -6,6 +6,8 @@ import { polishFrameContrast, reflowFrameToDevice } from '../utils/responsiveRef
 import { CanvasElementRenderer } from './CanvasElementRenderer';
 import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 import { downloadProjectZip, EXPORT_LANGUAGE_OPTIONS, ExportLanguage } from '../utils/codeGenerator';
+import { buildUniversalHtmlPreviewDoc, buildUniversalReactPreviewDoc } from '../utils/reactProjectRunner';
+import { syncCanvasPageToImportedCode } from '../utils/importedSourceSync';
 
 interface LiveSharedViewerProps {
   shareId: string;
@@ -140,16 +142,41 @@ export const LiveSharedViewer: React.FC<LiveSharedViewerProps> = ({ shareId }) =
 
   const isPhoneViewport = viewport.w < 640;
 
-  const activeFrame: DesignFrame | null = useMemo(() => {
+  const rawActiveFrame: DesignFrame | null = useMemo(() => {
     if (!page || !page.frames.length) return null;
     const currentId = history[history.length - 1];
-    const rawFrame = page.frames.find((f) => f.id === currentId) || page.frames[0];
-    if (!rawFrame) return null;
+    const selected = page.frames.find((f) => f.id === currentId) || page.frames[0];
+    if (isPhoneViewport && selected && selected.width > 560) {
+      const mobileSibling = page.frames.find(
+        (f) =>
+          (f.device === 'mobile' || f.device === 'iphone' || f.device === 'android' || f.width <= 520) &&
+          (f.elements.length > 0 || f.liveCodePreview)
+      );
+      if (mobileSibling) return mobileSibling;
+    }
+    return selected || null;
+  }, [page, history, isPhoneViewport]);
 
+  const isRawImportedPreview = Boolean(
+    rawActiveFrame?.liveCodePreview &&
+      rawActiveFrame.elements.length === 0 &&
+      page?.importedCode?.files?.length
+  );
+
+  const importedHtmlSrcDoc = useMemo(() => {
+    if (!isRawImportedPreview || !page?.importedCode) return '';
+    const meta = page.importedCode;
+    return meta.kind === 'react'
+      ? buildUniversalReactPreviewDoc(meta.files, meta.entryFile, meta.assets || {})
+      : buildUniversalHtmlPreviewDoc(meta.files, meta.entryFile, meta.assets || {});
+  }, [isRawImportedPreview, page]);
+
+  const activeFrame: DesignFrame | null = useMemo(() => {
+    if (!rawActiveFrame) return null;
     const prepared =
-      isPhoneViewport && rawFrame.width > 560
-        ? reflowFrameToDevice(rawFrame, 'mobile', { mobileMode: 'tall-canvas' })
-        : polishFrameContrast(rawFrame);
+      isPhoneViewport && rawActiveFrame.width > 560 && !rawActiveFrame.liveCodePreview
+        ? reflowFrameToDevice(rawActiveFrame, 'mobile', { mobileMode: 'tall-canvas' })
+        : polishFrameContrast(rawActiveFrame);
 
     const contentH = Math.max(
       prepared.height,
@@ -157,7 +184,7 @@ export const LiveSharedViewer: React.FC<LiveSharedViewerProps> = ({ shareId }) =
       prepared.elements.reduce((acc, el) => Math.max(acc, el.y + el.height + 36), prepared.height)
     );
     return contentH > prepared.height ? { ...prepared, height: contentH } : prepared;
-  }, [page, history, isPhoneViewport]);
+  }, [rawActiveFrame, isPhoneViewport]);
 
   useEffect(() => {
     if (!activeFrame) return;
@@ -203,15 +230,16 @@ export const LiveSharedViewer: React.FC<LiveSharedViewerProps> = ({ shareId }) =
     if (!page) return;
     setDownloading(true);
     try {
+      const syncedPage = syncCanvasPageToImportedCode(page);
       const dummyProject = {
         id: 'shared_proj',
         name: projectName || 'DesignX Project',
         updatedAt: new Date().toISOString(),
-        activePageId: page.id,
-        pages: [page],
+        activePageId: syncedPage.id,
+        pages: [syncedPage],
         assets: [],
       };
-      await downloadProjectZip(dummyProject, page, selectedLang);
+      await downloadProjectZip(dummyProject, syncedPage, selectedLang);
     } catch (err) {
       console.error(err);
     } finally {
@@ -276,99 +304,110 @@ export const LiveSharedViewer: React.FC<LiveSharedViewerProps> = ({ shareId }) =
       </div>
 
       {/* True 100% Full Screen Edge-to-Edge App Container (No framing boxes or empty dark margins) */}
-      <div
-        style={{
-          width: isPhoneViewport ? '100vw' : `${scaledWidth}px`,
-          minHeight: isPhoneViewport ? '100vh' : `${scaledHeight}px`,
-          backgroundColor: pageBackground,
-        }}
-        className="relative m-0 p-0 overflow-hidden flex justify-center items-start shrink-0"
-      >
+      {isRawImportedPreview && importedHtmlSrcDoc ? (
+        <div className="w-screen min-h-screen m-0 p-0 relative overflow-hidden">
+          <iframe
+            srcDoc={importedHtmlSrcDoc}
+            title={projectName}
+            sandbox="allow-scripts allow-forms allow-modals"
+            className="w-screen h-screen border-0 block m-0 p-0 bg-white"
+          />
+        </div>
+      ) : (
         <div
           style={{
-            width: `${activeFrame.width}px`,
-            height: `${activeFrame.height}px`,
-            transform: `scale(${scale})`,
-            transformOrigin: 'top center',
-            background: frameBg,
-            borderRadius: 0,
-            boxShadow: 'none',
+            width: isPhoneViewport ? '100vw' : `${scaledWidth}px`,
+            minHeight: isPhoneViewport ? '100vh' : `${scaledHeight}px`,
+            backgroundColor: pageBackground,
           }}
-          className={`absolute top-0 left-1/2 -translate-x-1/2 overflow-hidden m-0 p-0 ${
-            activeFrame.animatedBackground ? 'dx-bg-animated' : ''
-          }`}
+          className="relative m-0 p-0 overflow-hidden flex justify-center items-start shrink-0"
         >
-          {/* Frame Background Image */}
-          {activeFrame.backgroundType === 'image' && activeFrame.backgroundImage && (
-            <div
-              style={{
-                backgroundImage: `url("${activeFrame.backgroundImage}")`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
-                filter:
-                  activeFrame.backgroundBlur > 0
-                    ? `blur(${activeFrame.backgroundBlur}px)`
-                    : undefined,
-                opacity: activeFrame.backgroundOpacity,
-              }}
-              className="absolute inset-0 pointer-events-none"
-            />
-          )}
-
-          {/* Frame Background Video */}
-          {activeFrame.backgroundType === 'video' && activeFrame.backgroundVideo && (
-            <video
-              src={activeFrame.backgroundVideo}
-              autoPlay
-              muted
-              loop
-              playsInline
-              className="absolute inset-0 w-full h-full object-cover pointer-events-none"
-            />
-          )}
-
-          {/* Frame Overlay Scrim */}
-          {activeFrame.overlayOpacity > 0 && (
-            <div
-              style={{
-                backgroundColor: activeFrame.overlayColor,
-                opacity: activeFrame.overlayOpacity,
-              }}
-              className="absolute inset-0 pointer-events-none"
-            />
-          )}
-
-          {/* Interactive Live App Elements */}
-          {[...activeFrame.elements]
-            .filter((el) => el.visible)
-            .sort((a, b) => a.zIndex - b.zIndex)
-            .map((el) => (
+          <div
+            style={{
+              width: `${activeFrame.width}px`,
+              height: `${activeFrame.height}px`,
+              transform: `scale(${scale})`,
+              transformOrigin: 'top center',
+              background: frameBg,
+              borderRadius: 0,
+              boxShadow: 'none',
+            }}
+            className={`absolute top-0 left-1/2 -translate-x-1/2 overflow-hidden m-0 p-0 ${
+              activeFrame.animatedBackground ? 'dx-bg-animated' : ''
+            }`}
+          >
+            {/* Frame Background Image */}
+            {activeFrame.backgroundType === 'image' && activeFrame.backgroundImage && (
               <div
-                key={el.id}
                 style={{
-                  position: 'absolute',
-                  left: el.x,
-                  top: el.y,
-                  width: el.width,
-                  height: el.height,
-                  transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
-                  opacity: el.opacity,
-                  zIndex: el.zIndex,
+                  backgroundImage: `url("${activeFrame.backgroundImage}")`,
+                  backgroundSize: 'cover',
+                  backgroundPosition: 'center',
+                  filter:
+                    activeFrame.backgroundBlur > 0
+                      ? `blur(${activeFrame.backgroundBlur}px)`
+                      : undefined,
+                  opacity: activeFrame.backgroundOpacity,
                 }}
-              >
-                <CanvasElementRenderer
-                  element={el}
-                  isPreview={true}
-                  animationTick={animationTick}
-                  onTriggerInteraction={(trigger) => handleElementTrigger(el.id, trigger)}
-                />
-              </div>
-            ))}
+                className="absolute inset-0 pointer-events-none"
+              />
+            )}
+
+            {/* Frame Background Video */}
+            {activeFrame.backgroundType === 'video' && activeFrame.backgroundVideo && (
+              <video
+                src={activeFrame.backgroundVideo}
+                autoPlay
+                muted
+                loop
+                playsInline
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              />
+            )}
+
+            {/* Frame Overlay Scrim */}
+            {activeFrame.overlayOpacity > 0 && (
+              <div
+                style={{
+                  backgroundColor: activeFrame.overlayColor,
+                  opacity: activeFrame.overlayOpacity,
+                }}
+                className="absolute inset-0 pointer-events-none"
+              />
+            )}
+
+            {/* Interactive Live App Elements */}
+            {[...activeFrame.elements]
+              .filter((el) => el.visible)
+              .sort((a, b) => a.zIndex - b.zIndex)
+              .map((el) => (
+                <div
+                  key={el.id}
+                  style={{
+                    position: 'absolute',
+                    left: el.x,
+                    top: el.y,
+                    width: el.width,
+                    height: el.height,
+                    transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                    opacity: el.opacity,
+                    zIndex: el.zIndex,
+                  }}
+                >
+                  <CanvasElementRenderer
+                    element={el}
+                    isPreview={true}
+                    animationTick={animationTick}
+                    onTriggerInteraction={(trigger) => handleElementTrigger(el.id, trigger)}
+                  />
+                </div>
+              ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Interactive 6-Dot Linked Scroll Dock & Sticky Top Anchor on tall mobile sites */}
-      {isPhoneViewport && isScrollable && (
+      {!isRawImportedPreview && isPhoneViewport && isScrollable && (
         <ScrollAnchorDockOverlay
           isFixedViewport
           width={viewport.w}

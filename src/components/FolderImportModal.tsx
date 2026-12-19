@@ -33,8 +33,8 @@ import {
 } from '../utils/reactProjectRunner';
 import {
   analyzeImportedUiProject,
-  generateEditableFramesFromAnalysis,
 } from '../utils/uiDesignAnalyzer';
+import { extractEditableFramesFromCode } from '../utils/domLayoutExtractor';
 import {
   detectSuggestedLocalServerUrl,
   normalizeLocalServerUrl,
@@ -311,17 +311,29 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       setSimKey((k) => k + 1);
 
       if (autoOpenInStudio) {
-        const livePage = buildLiveImportedStudioPage(nextMeta);
-        onImportToCanvas(livePage);
+        const { frames, method } = await extractEditableFramesFromCode(
+          nextName,
+          detected.kind,
+          loaded,
+          detected.entryFile,
+          loadedAssets,
+          'desktop'
+        );
+        const editablePage: DesignPage = {
+          id: uid('page'),
+          name: `${nextName} · Editable UI`,
+          frames,
+          connections: [],
+          importedCode: nextMeta,
+        };
+        onImportToCanvas(editablePage);
         onNotify(
-          previewSource === 'local-server'
-            ? `Connected "${nextName}" to Local Server (${detectedLocalUrl}) in Google IDX Preview!`
-            : `Running "${nextName}" (${loaded.length} files) live on IDX Preview Server!`
+          `Auto-converted "${nextName}" (${method === 'dom-measured' ? 'exact DOM layout' : 'UI analysis'}, ${frames[0]?.elements.length || 0} layers) — click or right-click any button or element to edit!`
         );
         onClose();
       } else {
         onNotify(
-          `Loaded ${loaded.length} files from "${nextName}" — IDX preview ready!`
+          `Loaded ${loaded.length} files from "${nextName}" — click "Convert & Edit on Canvas" when ready!`
         );
       }
     } finally {
@@ -383,13 +395,16 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
     }
   };
 
-  const handleGenerateEditableDesign = () => {
+  const handleGenerateEditableDesign = async () => {
     if (files.length === 0 || converting) return;
     setConverting(true);
     try {
-      const { analysis, frames } = generateEditableFramesFromAnalysis(
+      const resolvedEntry = entryFile || files[0]?.path || 'index.html';
+      const { frames, method } = await extractEditableFramesFromCode(
         projectName,
+        kind,
         files,
+        resolvedEntry,
         assets,
         'desktop'
       );
@@ -401,7 +416,7 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
         importedCode: {
           kind,
           projectName,
-          entryFile: entryFile || files[0]?.path || 'App.tsx',
+          entryFile: resolvedEntry,
           files,
           assets,
           liveRevision: Date.now(),
@@ -409,7 +424,7 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
       };
       onImportToCanvas(editablePage);
       onNotify(
-        `Analyzed ${analysis.uiFileCount} UI files → generated ${frames.length} editable design screen${frames.length === 1 ? '' : 's'} matching "${projectName}"!`
+        `Converted "${projectName}" (${method === 'dom-measured' ? 'exact DOM layout' : 'UI analysis'}, ${frames[0]?.elements.length || 0} editable layers) — right-click or resize any element on Canvas!`
       );
       onClose();
     } catch (err) {
@@ -534,16 +549,16 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleOpenLiveInStudio}
+                  onClick={handleGenerateEditableDesign}
                   disabled={converting}
                   className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white text-xs font-semibold flex items-center gap-1.5 hover:brightness-110 disabled:opacity-60 shadow-[0_0_15px_rgba(34,211,238,0.35)]"
                 >
                   {converting ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   ) : (
-                    <Play className="w-3.5 h-3.5 fill-white" />
+                    <Sparkles className="w-3.5 h-3.5" />
                   )}
-                  <span>{converting ? 'Launching...' : 'Open Live Output in Studio'}</span>
+                  <span>{converting ? 'Converting...' : 'Convert & Edit on Canvas'}</span>
                 </button>
               </>
             )}
@@ -657,7 +672,7 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                 onChange={(e) => setAutoOpenInStudio(e.target.checked)}
                 className="accent-cyan-400 rounded"
               />
-              <span>Run &amp; open IDX live preview directly in Studio Canvas on folder select</span>
+              <span>Auto-convert imported HTML/React into exact editable Canva layers on import</span>
             </label>
 
             <div className="flex flex-wrap items-center justify-center gap-3">
@@ -710,20 +725,20 @@ export const FolderImportModal: React.FC<FolderImportModalProps> = ({
                   type="button"
                   onClick={handleGenerateEditableDesign}
                   disabled={converting}
-                  title="Deeply analyze every UI file in this folder and generate editable visual frames"
-                  className="px-2.5 py-1 rounded-lg bg-violet-600/30 hover:bg-violet-600/45 border border-violet-400/45 text-violet-100 text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
+                  title="Extract exact DOM layout & styles into editable Canva layers synced back to source"
+                  className="px-3 py-1 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_0_15px_rgba(34,211,238,0.4)] shrink-0 disabled:opacity-60"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
-                  <span>Analyze → Editable UI</span>
+                  {converting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  <span>{converting ? 'Converting...' : 'Convert → Editable Canvas'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleOpenLiveInStudio}
                   disabled={converting}
-                  className="px-3 py-1 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-600 hover:brightness-110 text-white text-xs font-bold flex items-center gap-1.5 shadow-[0_0_15px_rgba(34,211,238,0.4)] shrink-0 disabled:opacity-60"
+                  className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-60"
                 >
-                  {converting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5 fill-white" />}
-                  <span>{converting ? 'Opening...' : 'Open Live Output in Studio'}</span>
+                  <Play className="w-3 h-3 fill-slate-200" />
+                  <span>Raw Live Iframe</span>
                 </button>
               </div>
             </div>

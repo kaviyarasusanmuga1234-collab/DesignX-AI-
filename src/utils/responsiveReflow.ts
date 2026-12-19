@@ -71,10 +71,45 @@ export function polishFrameContrast(frame: DesignFrame): DesignFrame {
   return {
     ...frame,
     elements: frame.elements.map((el) => {
-      const surfaceBg =
-        el.style.fillType === 'solid' && el.style.backgroundColor && el.style.backgroundColor !== 'transparent'
+      // Never override explicitly styled elements inside imported/source-mapped designs unless text is truly invisible
+      let surfaceBg =
+        el.style.fillType === 'solid' &&
+        el.style.backgroundColor &&
+        el.style.backgroundColor !== 'transparent'
           ? el.style.backgroundColor
-          : frameBg;
+          : '';
+
+      if (!surfaceBg) {
+        // Check if this element sits inside a card/container/navbar with a solid or gradient background
+        const cx = el.x + el.width / 2;
+        const cy = el.y + el.height / 2;
+        const enclosing = [...frame.elements]
+          .filter(
+            (other) =>
+              other.id !== el.id &&
+              other.zIndex <= el.zIndex &&
+              cx >= other.x &&
+              cx <= other.x + other.width &&
+              cy >= other.y &&
+              cy <= other.y + other.height &&
+              other.style.fillType !== 'none'
+          )
+          .sort((a, b) => a.width * a.height - b.width * b.height)[0];
+
+        if (enclosing) {
+          if (enclosing.style.fillType === 'linear-gradient' || enclosing.style.fillType === 'radial-gradient') {
+            const hexMatch = enclosing.style.gradient?.match(/#[0-9a-f]{3,8}|rgba?\([^)]+\)/i);
+            if (hexMatch) surfaceBg = hexMatch[0];
+          } else if (enclosing.style.backgroundColor && enclosing.style.backgroundColor !== 'transparent') {
+            surfaceBg = enclosing.style.backgroundColor;
+          }
+        }
+      }
+
+      if (!surfaceBg) {
+        surfaceBg = frameBg;
+      }
+
       const safeColor = ensureReadableContrastColor(el.style.color, surfaceBg);
       if (safeColor === el.style.color) return el;
       return {
