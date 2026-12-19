@@ -1073,6 +1073,29 @@ export function createStarterLoginFlowPage(): DesignPage {
       justify: 'start',
     },
     elements: [
+      createElementFromType('card', 18, 60, 1, {
+        id: 'el_login_card',
+        name: 'Login Card Container',
+        width: 354,
+        height: 648,
+        style: createDefaultStyle({
+          backgroundColor: 'rgba(13, 18, 36, 0.74)',
+          glassmorphism: true,
+          backdropBlur: 18,
+          borderWidth: 1,
+          borderColor: 'rgba(148, 163, 184, 0.2)',
+          borderRadius: 28,
+          shadow: '0 24px 60px -16px rgba(2, 6, 23, 0.85)',
+        }),
+        animation: {
+          entrance: 'slideUp',
+          hover: 'none',
+          duration: 0.68,
+          delay: 0,
+          easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+          iterationCount: '1',
+        },
+      }),
       createElementFromType('svg', 155, 84, 2, {
         id: 'el_login_logo',
         name: 'Brand Mark',
@@ -1128,7 +1151,7 @@ export function createStarterLoginFlowPage(): DesignPage {
         id: 'el_login_pass',
         name: 'Password Input',
         width: 322,
-        height: 52,
+        height: 86,
         style: createDefaultStyle({
           backgroundColor: 'rgba(20, 27, 48, 0.78)',
           glassmorphism: true,
@@ -1138,7 +1161,7 @@ export function createStarterLoginFlowPage(): DesignPage {
         }),
         props: { placeholder: 'Password', iconName: 'Lock' },
       }),
-      createElementFromType('button', 34, 444, 7, {
+      createElementFromType('button', 34, 466, 7, {
         id: loginBtnId,
         name: 'Login Button',
         width: 322,

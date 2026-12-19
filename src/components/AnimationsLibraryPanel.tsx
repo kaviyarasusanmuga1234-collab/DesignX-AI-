@@ -100,9 +100,9 @@ export const AnimationsLibraryPanel: React.FC<AnimationsLibraryPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full text-xs text-slate-200">
+    <div className="flex flex-col h-full min-h-0 overflow-hidden text-xs text-slate-200">
       {/* Header & Import */}
-      <div className="px-3 pt-3 pb-2 border-b border-white/10 space-y-2">
+      <div className="px-3 pt-2.5 pb-2 border-b border-white/10 space-y-2 shrink-0 bg-[#0B0F1C]">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5 font-bold text-white text-xs">
@@ -271,7 +271,7 @@ export const AnimationsLibraryPanel: React.FC<AnimationsLibraryPanelProps> = ({
       )}
 
       {/* Results List */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
         {visibleItems.length === 0 ? (
           <div className="text-center py-8 text-slate-400 text-[11px]">
             No animations match "{search}".

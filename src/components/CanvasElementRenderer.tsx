@@ -23,6 +23,9 @@ import { DesignElement } from '../types/design';
 import { evaluatePasswordStrength, hashPasswordSha256 } from '../utils/securityAuditor';
 import { buildElementMultiAnimationCss } from '../data/animationsCatalog1000';
 import { soundSynthEngine } from '../utils/soundSynthEngine';
+import { computeOutlineStrokeRgba, loadFontSafely } from '../data/fontsCatalog500';
+import { findSoundById } from '../data/soundLibrary1000';
+import { buildIframeFontLink } from '../utils/socialCodeEditor';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Sparkles,
@@ -75,6 +78,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
 
   const s = element.style;
   const p = element.props;
+
+  React.useEffect(() => {
+    if (s.fontFamily) loadFontSafely(s.fontFamily);
+  }, [s.fontFamily]);
 
   const borderRadius = s.useIndividualRadius
     ? `${s.corners.tl}px ${s.corners.tr}px ${s.corners.br}px ${s.corners.bl}px`
@@ -289,6 +296,15 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
   }
   const flipTransform =
     s.flipX || s.flipY ? `scale(${s.flipX ? -1 : 1}, ${s.flipY ? -1 : 1})` : undefined;
+  const textTransformExtra = [
+    s.textScaleX !== undefined || s.textScaleY !== undefined
+      ? `scale(${s.textScaleX ?? 1}, ${s.textScaleY ?? 1})`
+      : '',
+    s.textSkewX ? `skewX(${s.textSkewX}deg)` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const combinedTransform = [flipTransform, textTransformExtra].filter(Boolean).join(' ') || undefined;
 
   const baseStyle: React.CSSProperties = {
     width: '100%',
@@ -300,7 +316,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     borderRadius,
     boxShadow: shadows.length ? shadows.join(', ') : undefined,
     filter: filterParts.length ? filterParts.join(' ') : undefined,
-    transform: flipTransform,
+    transform: combinedTransform,
     backdropFilter:
       s.glassmorphism || s.backdropBlur > 0 ? `blur(${s.backdropBlur || 12}px)` : undefined,
     mixBlendMode: s.blendMode,
@@ -308,20 +324,31 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     fontFamily: `'${s.fontFamily}', sans-serif`,
     fontSize: `${s.fontSize}px`,
     fontWeight: s.fontWeight,
+    fontStyle: s.fontStyle || 'normal',
+    fontVariant: s.fontVariant || 'normal',
     textAlign: s.textAlign,
     lineHeight: s.lineHeight,
     letterSpacing: `${s.letterSpacing}px`,
+    wordSpacing: s.wordSpacing ? `${s.wordSpacing}px` : undefined,
+    textIndent: s.textIndent ? `${s.textIndent}px` : undefined,
     color: s.color,
-    textDecoration: s.textDecoration,
+    textDecoration: s.textDecorationLine ? undefined : s.textDecoration,
+    textDecorationLine: s.textDecorationLine || undefined,
+    textDecorationStyle: s.textDecorationStyle || undefined,
     textTransform: s.textTransform || 'none',
     textShadow: isClippedTextFill ? undefined : combinedTextShadow,
     WebkitTextStroke:
       (s.textStrokeWidth ?? 0) > 0
-        ? `${s.textStrokeWidth}px ${s.textStrokeColor || '#0F172A'}`
+        ? `${s.textStrokeWidth}px ${computeOutlineStrokeRgba(
+            s.textStrokeColor || '#0F172A',
+            s.textStrokeDarkness ?? 0,
+            s.textStrokeOpacity ?? 1
+          )}`
         : undefined,
     overflow:
       (isVectorShape && ((s.glowIntensity ?? 0) > 0 || s.liveRgbGlow)) ||
-      (s.bgGlowIntensity ?? 0) > 0
+      (s.bgGlowIntensity ?? 0) > 0 ||
+      (s.textLiveGlow && (s.textGlowIntensity ?? 0) > 0)
         ? 'visible'
         : p.sourceSelector && element.type === 'text'
           ? 'visible'
@@ -331,6 +358,8 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     ['--dx-ease' as string]: element.animation.easing,
     ['--dx-iter' as string]: element.animation.iterationCount,
     ['--dx-fx-color' as string]: s.glowColor || element.animation.fxColor || '#8B5CF6',
+    ['--dx-text-glow-c' as string]: s.textGlowColor || '#22D3EE',
+    ['--dx-text-glow-sz' as string]: `${Math.max(8, s.textGlowIntensity || 16)}px`,
     ['--dx-rgb-speed' as string]: `${Math.max(0.8, s.liveRgbSpeed ?? 3.5)}s`,
     ['--dx-glow-sz' as string]: `${Math.max(8, s.glowIntensity || 18)}px`,
     ['--dx-hs-amt' as string]: String(s.hoverScaleAmount ?? 1.08),
@@ -407,6 +436,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
               muted
               loop
               playsInline
+              style={{ opacity: s.textVideoOpacity ?? 1 }}
               className="w-full h-full object-cover"
             />
           </span>
@@ -488,6 +518,10 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     }
     if (isPreview) {
       fireBoundSounds('onClick');
+      if (s.soundEffectId) {
+        const preset = findSoundById(s.soundEffectId);
+        if (preset) soundSynthEngine.playPreset(preset);
+      }
       if (onPreviewClick) {
         e.stopPropagation();
         onPreviewClick(element, e);
@@ -538,18 +572,28 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         : shapeStrokeW > 0
           ? shapeStroke
           : 'none';
+      const isStretchShape =
+        element.type === 'wave' ||
+        element.type === 'rectangle' ||
+        element.type === 'rounded-rect' ||
+        element.type === 'pill' ||
+        element.type === 'line' ||
+        /outline|line|frame|dash/i.test(element.name);
+      const isDashedShape = /dash/i.test(element.name) || s.borderStyle === 'dashed';
       return (
         <div className="relative w-full h-full flex items-center justify-center" style={{ opacity: shapeOpac }}>
           <svg
             viewBox={vb}
             className="w-full h-full overflow-visible"
-            preserveAspectRatio={element.type === 'wave' ? 'none' : 'xMidYMid meet'}
+            preserveAspectRatio={isStretchShape ? 'none' : 'xMidYMid meet'}
           >
             <path
               d={p.customShapePath}
               fill={effectiveFill}
               stroke={effectiveStroke}
               strokeWidth={effectiveStrokeW}
+              strokeDasharray={isDashedShape ? '4 2.5' : undefined}
+              vectorEffect="non-scaling-stroke"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -920,7 +964,8 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
         );
 
       case 'code-element': {
-        const htmlDoc = `<!doctype html><html><head><style>${p.codeCss || ''}</style></head><body>${p.codeHtml || ''}${p.codeJs ? `<script>${p.codeJs}</script>` : ''}</body></html>`;
+        const fontLink = buildIframeFontLink(p.codeCss || '');
+        const htmlDoc = `<!doctype html><html><head>${fontLink}<style>${p.codeCss || ''}</style></head><body>${p.codeHtml || ''}${p.codeJs ? `<script>${p.codeJs}</script>` : ''}</body></html>`;
         return (
           <div className="relative w-full h-full overflow-hidden rounded-[inherit]">
             <iframe
@@ -1074,37 +1119,69 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
                 {validationError}
               </div>
             )}
-            {isPreview && !validationError && strength && strength.level !== 'empty' && (
-              <div className="mt-1 flex items-center gap-1.5">
-                <div className="flex-1 h-1 rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    style={{
-                      width: `${strength.percent}%`,
-                      backgroundColor:
-                        strength.level === 'strong'
-                          ? '#10B981'
-                          : strength.level === 'fair'
-                            ? '#F59E0B'
-                            : '#F43F5E',
-                    }}
-                    className="h-full transition-all duration-200"
-                  />
+            {isPass && !isImportedInput && (isPreview || element.id === 'el_login_pass') && (() => {
+              const pwd = effectiveValue || '';
+              const checks = [
+                { key: 'len', label: '8+ chars', ok: pwd.length >= 8 },
+                { key: 'up', label: 'A-Z', ok: /[A-Z]/.test(pwd) },
+                { key: 'low', label: 'a-z', ok: /[a-z]/.test(pwd) },
+                { key: 'num', label: '0-9', ok: /[0-9]/.test(pwd) },
+                { key: 'sym', label: '!@#', ok: /[^A-Za-z0-9]/.test(pwd) },
+              ];
+              const passed = checks.filter((c) => c.ok).length;
+              const pct = strength ? strength.percent : Math.round((passed / checks.length) * 100);
+              const lvl =
+                pwd.length === 0
+                  ? 'empty'
+                  : strength
+                    ? strength.level
+                    : passed >= 4
+                      ? 'strong'
+                      : passed >= 2
+                        ? 'fair'
+                        : 'weak';
+              const barColor =
+                lvl === 'strong' ? '#10B981' : lvl === 'fair' ? '#F59E0B' : lvl === 'weak' ? '#F43F5E' : '#334155';
+              return (
+                <div className="mt-1.5 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex-1 h-1 rounded-full bg-slate-800/90 overflow-hidden">
+                      <div
+                        style={{ width: `${lvl === 'empty' ? 0 : Math.max(12, pct)}%`, backgroundColor: barColor }}
+                        className="h-full transition-all duration-200 rounded-full"
+                      />
+                    </div>
+                    <span
+                      style={{ color: lvl === 'empty' ? '#94A3B8' : barColor }}
+                      className="text-[9px] font-bold uppercase tracking-wide shrink-0"
+                    >
+                      {lvl === 'empty'
+                        ? 'Strength'
+                        : lvl === 'strong'
+                          ? 'Strong'
+                          : lvl === 'fair'
+                            ? 'Fair'
+                            : 'Weak'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {checks.map((chk) => (
+                      <span
+                        key={chk.key}
+                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[8px] font-semibold border transition-colors ${
+                          chk.ok
+                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                            : 'bg-white/5 border-white/10 text-slate-400'
+                        }`}
+                      >
+                        <Check className={`w-2 h-2 ${chk.ok ? 'opacity-100' : 'opacity-30'}`} />
+                        <span>{chk.label}</span>
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                <span
-                  style={{
-                    color:
-                      strength.level === 'strong'
-                        ? '#34D399'
-                        : strength.level === 'fair'
-                          ? '#FBBF24'
-                          : '#FB7185',
-                  }}
-                  className="text-[9px] font-semibold truncate max-w-[140px]"
-                >
-                  {strength.level === 'strong' ? 'Strong' : strength.level === 'fair' ? 'Fair' : 'Weak'}
-                </span>
-              </div>
-            )}
+              );
+            })()}
           </div>
         );
       }
@@ -1564,7 +1641,7 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
     <div
       key={`${element.id}_${animationTick}`}
       style={baseStyle}
-      className={`relative ${hasMultiAnim ? '' : animClass} ${fxClass} ${liveRgbClass} ${s.glowBorderEnabled && s.glowBorderAnimated ? 'dx-glow-border-animated' : ''} ${element.animation.hover === 'lift' && s.hoverScaleEnabled ? 'dx-hover-lift-scale' : s.hoverScaleEnabled ? 'dx-hover-scale-custom' : hoverClass} ${isPreview || p.backgroundAudio || (element.animation.soundBindings?.length ?? 0) > 0 ? 'cursor-pointer' : ''}`}
+      className={`relative ${hasMultiAnim ? '' : animClass} ${fxClass} ${liveRgbClass} ${s.textLiveGlow ? 'dx-text-live-glow' : ''} ${s.textEffectClass || ''} ${element.id === 'el_login_card' ? 'dx-login-card-entrance' : ''} ${s.glowBorderEnabled && s.glowBorderAnimated ? 'dx-glow-border-animated' : ''} ${element.animation.hover === 'lift' && s.hoverScaleEnabled ? 'dx-hover-lift-scale' : s.hoverScaleEnabled ? 'dx-hover-scale-custom' : hoverClass} ${isPreview || p.backgroundAudio || s.soundEffectId || (element.animation.soundBindings?.length ?? 0) > 0 ? 'cursor-pointer' : ''}`}
       onClick={handleClick}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}

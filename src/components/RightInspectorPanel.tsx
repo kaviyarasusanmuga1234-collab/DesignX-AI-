@@ -32,6 +32,8 @@ import {
   loadSavedCustomColors,
   saveCustomColor,
 } from '../data/themesAndCatalogs';
+import { getAllFontEntries, loadFontSafely, recordRecentFont } from '../data/fontsCatalog500';
+import { SocialComponentEditor } from './SocialComponentEditor';
 import {
   AnimationType,
   DesignElement,
@@ -209,6 +211,14 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   {selectedElement.type}
                 </span>
               </div>
+
+              {selectedElement.type === 'code-element' && (
+                <SocialComponentEditor
+                  frameId={selectedFrame.id}
+                  element={selectedElement}
+                  onUpdateElement={onUpdateElement}
+                />
+              )}
 
               {selectedElement.type !== 'button' && (
                 <button
@@ -1154,33 +1164,29 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               </div>
             </div>
 
-            {/* Typography (120+ Google Fonts incl. Tamil, 3D, Neon, Video-Text) */}
+            {/* Typography (876+ Google & Tamil Fonts incl. 3D, Neon, Video-Text) */}
+            {(() => {
+              const allFonts876 = getAllFontEntries();
+              const fontCats = Array.from(new Set(allFonts876.map((f) => f.category)));
+              return (
             <div className="space-y-2.5 pb-3.5 border-b border-white/8">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-200">Typography</span>
-                <span className="text-[10px] text-cyan-300">{EXTENDED_FONT_CATALOG.length}+ Fonts</span>
+                <span className="text-[10px] text-cyan-300">{allFonts876.length}+ Fonts</span>
               </div>
               <div className="flex flex-wrap gap-1">
-                {(
-                  [
-                    'All',
-                    'Tamil',
-                    '3D & Extruded',
-                    'Neon & Glowing',
-                    'Video & Image Text',
-                    'Geometric Sans',
-                    'Editorial Serif',
-                    'Rounded',
-                    'Script',
-                    'Monospace',
-                  ] as const
-                ).map((cat) => (
+                {(['All', ...fontCats.slice(0, 10)] as const).map((cat) => (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => {
                       setFontCategoryFilter(cat);
-                      if (cat !== 'All') ensureFontCategoryLoaded(cat);
+                      if (cat !== 'All') {
+                        allFonts876
+                          .filter((f) => f.category === cat)
+                          .slice(0, 12)
+                          .forEach((f) => loadFontSafely(f.family));
+                      }
                     }}
                     className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border ${
                       fontCategoryFilter === cat
@@ -1195,30 +1201,19 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
               <select
                 value={selectedElement.style.fontFamily}
                 onChange={(e) => {
-                  ensureGoogleFontLoaded(e.target.value);
-                  updateElStyle({ fontFamily: e.target.value });
+                  const fam = e.target.value;
+                  loadFontSafely(fam);
+                  recordRecentFont(fam);
+                  ensureGoogleFontLoaded(fam);
+                  updateElStyle({ fontFamily: fam });
                 }}
                 style={{ fontFamily: `'${selectedElement.style.fontFamily}', sans-serif` }}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-[#11172A] border border-[#1E2744] text-xs text-white outline-none"
               >
-                {(
-                  fontCategoryFilter === 'All'
-                    ? ([
-                        'Tamil',
-                        '3D & Extruded',
-                        'Neon & Glowing',
-                        'Video & Image Text',
-                        'Geometric Sans',
-                        'Editorial Serif',
-                        'Rounded',
-                        'Script',
-                        'Monospace',
-                      ] as const)
-                    : ([fontCategoryFilter] as const)
-                ).map((cat) => (
+                {(fontCategoryFilter === 'All' ? fontCats : [fontCategoryFilter]).map((cat) => (
                   <optgroup key={cat} label={cat} className="bg-[#0B0F1C] text-slate-400">
-                    {EXTENDED_FONT_CATALOG.filter((f) => f.category === cat).map((f) => (
-                      <option key={f.family} value={f.family} className="text-white bg-[#11172A]">
+                    {allFonts876.filter((f) => f.category === cat).map((f) => (
+                      <option key={`${cat}_${f.family}`} value={f.family} className="text-white bg-[#11172A]">
                         {f.family} {f.previewTag ? `(${f.previewTag})` : ''}
                       </option>
                     ))}
@@ -1278,6 +1273,8 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                 ))}
               </div>
             </div>
+              );
+            })()}
 
             {/* Text Glow, Text Design & Media ON Text (Image/Video Clipped Inside Letters) */}
             <div className="space-y-2.5 pb-3.5 border-b border-white/8">

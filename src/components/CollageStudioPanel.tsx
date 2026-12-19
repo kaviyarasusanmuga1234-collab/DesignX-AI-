@@ -12,7 +12,10 @@ import {
   Save,
   Wand2,
   Palette,
+  Crop,
+  Move,
 } from 'lucide-react';
+import { ImageCropModal } from './ImageCropModal';
 import {
   COLLAGE_BACKGROUND_LIBRARY,
   COLLAGE_CATALOG_500,
@@ -76,6 +79,18 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
     { x: 61, y: 52, w: 35, h: 44, borderRadius: 12 },
   ]);
   const [activeBuilderSlot, setActiveBuilderSlot] = useState<number>(0);
+  const [cropSlotIdx, setCropSlotIdx] = useState<number | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement>(null);
+  const slotDragRef = useRef<{
+    idx: number;
+    mode: 'move' | 'resize';
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
 
   const multiFileRef = useRef<HTMLInputElement>(null);
   const singleSlotRef = useRef<HTMLInputElement>(null);
@@ -306,18 +321,66 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
     setBuilderSlots((prev) => prev.map((s, i) => (i === idx ? { ...s, ...patch } : s)));
   };
 
+  const handleSlotPointerDown = (idx: number, mode: 'move' | 'resize', e: React.PointerEvent) => {
+    if (subTab !== 'custom') return;
+    e.preventDefault();
+    e.stopPropagation();
+    setActiveBuilderSlot(idx);
+    const slot = builderSlots[idx];
+    if (!slot) return;
+    slotDragRef.current = {
+      idx,
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: slot.x,
+      origY: slot.y,
+      origW: slot.w,
+      origH: slot.h,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+  };
+
+  const handleSlotPointerMove = (e: React.PointerEvent) => {
+    const drag = slotDragRef.current;
+    const box = stageContainerRef.current?.getBoundingClientRect();
+    if (!drag || !box || !box.width || !box.height) return;
+    const dxPct = ((e.clientX - drag.startX) / box.width) * 100;
+    const dyPct = ((e.clientY - drag.startY) / box.height) * 100;
+    if (drag.mode === 'move') {
+      const nextX = Math.max(0, Math.min(100 - drag.origW, Math.round(drag.origX + dxPct)));
+      const nextY = Math.max(0, Math.min(100 - drag.origH, Math.round(drag.origY + dyPct)));
+      updateBuilderSlot(drag.idx, { x: nextX, y: nextY });
+    } else {
+      const nextW = Math.max(10, Math.min(100 - drag.origX, Math.round(drag.origW + dxPct)));
+      const nextH = Math.max(10, Math.min(100 - drag.origY, Math.round(drag.origH + dyPct)));
+      updateBuilderSlot(drag.idx, { w: nextW, h: nextH });
+    }
+  };
+
+  const handleSlotPointerUp = () => {
+    slotDragRef.current = null;
+  };
+
   const renderSlotPreview = (slots: CollageSlot[], bg: string, interactive = false) => (
     <div
+      ref={interactive ? stageContainerRef : undefined}
+      onPointerMove={interactive && subTab === 'custom' ? handleSlotPointerMove : undefined}
+      onPointerUp={interactive && subTab === 'custom' ? handleSlotPointerUp : undefined}
+      onPointerCancel={interactive && subTab === 'custom' ? handleSlotPointerUp : undefined}
       className="relative w-full h-full overflow-hidden rounded-lg"
       style={{
         background: bg === 'transparent' ? 'repeating-conic-gradient(#1e293b 0% 25%, #0f172a 0% 50%) 50% / 12px 12px' : bg,
+        touchAction: interactive && subTab === 'custom' ? 'none' : undefined,
       }}
     >
       {slots.map((slot, idx) => {
         const img = interactive ? slotImages[idx] : undefined;
+        const isCustomActive = subTab === 'custom' && interactive && activeBuilderSlot === idx;
         return (
           <div
             key={idx}
+            onPointerDown={interactive && subTab === 'custom' ? (e) => handleSlotPointerDown(idx, 'move', e) : undefined}
             onClick={interactive ? () => {
               if (subTab === 'custom') setActiveBuilderSlot(idx);
               else {
@@ -327,9 +390,9 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
             } : undefined}
             onDragOver={interactive ? (e) => e.preventDefault() : undefined}
             onDrop={interactive ? (e) => handleDropImageOnSlot(idx, e) : undefined}
-            className={`absolute overflow-hidden flex items-center justify-center transition-all ${
-              interactive ? 'cursor-pointer hover:ring-2 hover:ring-cyan-400' : ''
-            } ${subTab === 'custom' && interactive && activeBuilderSlot === idx ? 'ring-2 ring-violet-400' : ''}`}
+            className={`group/slot absolute overflow-hidden flex items-center justify-center transition-shadow ${
+              interactive ? (subTab === 'custom' ? 'cursor-move hover:ring-2 hover:ring-cyan-400' : 'cursor-pointer hover:ring-2 hover:ring-cyan-400') : ''
+            } ${isCustomActive ? 'ring-2 ring-violet-400 shadow-[0_0_12px_rgba(139,92,246,0.5)]' : ''}`}
             style={{
               left: `${slot.x}%`,
               top: `${slot.y}%`,
@@ -341,7 +404,7 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
             }}
           >
             <div
-              className="w-full h-full overflow-hidden flex items-center justify-center"
+              className="relative w-full h-full overflow-hidden flex items-center justify-center"
               style={{
                 borderRadius: `${interactive ? (slot.borderRadius ?? radius) : Math.min(4, slot.borderRadius ?? 2)}px`,
                 clipPath: slot.clipPath || undefined,
@@ -355,13 +418,39 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
               }}
             >
               {img ? (
-                <img src={img} alt={`Slot ${idx + 1}`} className="w-full h-full object-cover" />
+                <img src={img} alt={`Slot ${idx + 1}`} draggable={false} className="w-full h-full object-cover pointer-events-none" />
               ) : interactive ? (
-                <span className="text-[9px] font-semibold text-white/90 drop-shadow text-center px-0.5">
-                  +{idx + 1}
+                <span className="text-[9px] font-semibold text-white/90 drop-shadow text-center px-0.5 pointer-events-none">
+                  {subTab === 'custom' ? `#${idx + 1}` : `+${idx + 1}`}
                 </span>
               ) : null}
+
+              {/* Quick Crop button when slot has an image */}
+              {interactive && img && (
+                <button
+                  type="button"
+                  title="Crop this image"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCropSlotIdx(idx);
+                  }}
+                  className="absolute top-1 right-1 p-1 rounded bg-black/70 hover:bg-cyan-500 text-white opacity-90 sm:opacity-0 sm:group-hover/slot:opacity-100 transition cursor-pointer"
+                >
+                  <Crop className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
+
+            {/* Bottom-right resize handle in Custom mode */}
+            {interactive && subTab === 'custom' && (
+              <div
+                onPointerDown={(e) => handleSlotPointerDown(idx, 'resize', e)}
+                onClick={(e) => e.stopPropagation()}
+                title="Drag to resize frame"
+                className="absolute bottom-0.5 right-0.5 w-3 h-3 rounded-sm bg-cyan-400 border border-slate-950 cursor-nwse-resize opacity-80 hover:opacity-100 z-20"
+              />
+            )}
           </div>
         );
       })}
@@ -372,14 +461,14 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
   const visibleBgs = COLLAGE_BACKGROUND_LIBRARY.filter((b) => bgGroup === 'All' || b.group === bgGroup);
 
   return (
-    <div className="flex flex-col h-full text-slate-200 select-none">
+    <div className="flex flex-col h-full min-h-0 overflow-hidden text-slate-200 select-none">
       {/* Hidden File Pickers */}
       <input ref={multiFileRef} type="file" accept="image/*" multiple className="hidden" onChange={handleMultiImageUpload} />
       <input ref={singleSlotRef} type="file" accept="image/*" className="hidden" onChange={handleSlotFileChange} />
       <input ref={bgUploadRef} type="file" accept="image/*" className="hidden" onChange={handleBgUpload} />
 
       {/* Header */}
-      <div className="px-3 pt-3 pb-2 border-b border-slate-800/80">
+      <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 shrink-0 bg-[#0B0F1C]">
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-1.5">
             <LayoutGrid className="w-4 h-4 text-cyan-400" />
@@ -392,7 +481,7 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
             onClick={() => {
               setSubTab('custom');
             }}
-            className="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-violet-600/90 hover:bg-violet-500 text-white transition"
+            className="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-semibold bg-violet-600/90 hover:bg-violet-500 text-white transition cursor-pointer"
             title="Create a custom reusable collage layout"
           >
             <Plus className="w-3 h-3" />
@@ -410,7 +499,7 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
             <button
               key={id}
               onClick={() => setSubTab(id as typeof subTab)}
-              className={`flex items-center justify-center gap-1 py-1 rounded-md text-[10px] font-medium transition ${
+              className={`flex items-center justify-center gap-1 py-1 rounded-md text-[10px] font-medium transition cursor-pointer ${
                 subTab === id
                   ? 'bg-gradient-to-r from-violet-600 to-cyan-600 text-white shadow'
                   : 'text-slate-400 hover:text-slate-200'
@@ -423,11 +512,19 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
         </div>
       </div>
 
+      {/* Fully Scrollable Stage + Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
       {/* Live Preview & Action Stage */}
       <div className="px-3 py-2.5 border-b border-slate-800/80 bg-slate-950/60 space-y-2">
-        <div className="relative h-32 w-full rounded-lg border border-slate-700/80 overflow-hidden shadow-inner">
+        <div className={`relative w-full rounded-lg border border-slate-700/80 overflow-hidden shadow-inner ${subTab === 'custom' ? 'h-48' : 'h-32'}`}>
           {renderSlotPreview(activeSlots, collageBg, true)}
         </div>
+        {subTab === 'custom' && (
+          <div className="flex items-center gap-1 text-[9.5px] text-cyan-200/90 bg-cyan-500/10 border border-cyan-400/25 rounded-md px-2 py-1">
+            <Move className="w-3 h-3 shrink-0" />
+            <span>Drag any box to move · Drag cyan corner to resize</span>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-1.5">
           <button
@@ -486,7 +583,7 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto px-3 py-2.5 space-y-2.5">
+      <div className="px-3 py-2.5 space-y-2.5">
         {subTab === 'templates' && (
           <>
             <div className="relative">
@@ -674,21 +771,29 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
                     <option value="polygon(0% 0%, 100% 0%, 86% 100%, 0% 100%)">Slanted Right</option>
                   </select>
                 </label>
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex items-center gap-1.5 pt-1">
                   <button
                     onClick={() => {
                       pendingSlotIdxRef.current = activeBuilderSlot;
                       singleSlotRef.current?.click();
                     }}
-                    className="flex-1 flex items-center justify-center gap-1 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300"
+                    className="flex-1 flex items-center justify-center gap-1 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300 cursor-pointer"
                   >
-                    <ImageIcon className="w-3 h-3" /> Set Slot Image
+                    <ImageIcon className="w-3 h-3" /> Set Image
                   </button>
-                  <label className="text-[9px] text-slate-400 flex items-center gap-1">
-                    Shadow
-                    <input type="range" min={0} max={28} value={shadowBlur} onChange={(e) => setShadowBlur(Number(e.target.value))} className="w-14 accent-amber-400" />
-                  </label>
+                  {slotImages[activeBuilderSlot] && (
+                    <button
+                      onClick={() => setCropSlotIdx(activeBuilderSlot)}
+                      className="flex items-center justify-center gap-1 px-2 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-cyan-200 cursor-pointer"
+                    >
+                      <Crop className="w-3 h-3" /> Crop
+                    </button>
+                  )}
                 </div>
+                <label className="text-[9px] text-slate-400 flex items-center justify-between gap-2 pt-0.5">
+                  <span>Shadow {shadowBlur}px</span>
+                  <input type="range" min={0} max={28} value={shadowBlur} onChange={(e) => setShadowBlur(Number(e.target.value))} className="flex-1 accent-amber-400" />
+                </label>
               </div>
             )}
           </div>
@@ -759,6 +864,20 @@ export const CollageStudioPanel: React.FC<CollageStudioPanelProps> = ({
           </div>
         )}
       </div>
+      </div>
+
+      {/* Interactive Image Crop Modal */}
+      <ImageCropModal
+        isOpen={cropSlotIdx !== null && Boolean(slotImages[cropSlotIdx ?? -1])}
+        imageSrc={cropSlotIdx !== null ? slotImages[cropSlotIdx] || '' : ''}
+        title={`Crop Image — Slot ${(cropSlotIdx ?? 0) + 1}`}
+        onClose={() => setCropSlotIdx(null)}
+        onApplyCrop={(croppedUrl) => {
+          if (cropSlotIdx !== null) {
+            setSlotImages((prev) => ({ ...prev, [cropSlotIdx]: croppedUrl }));
+          }
+        }}
+      />
     </div>
   );
 };

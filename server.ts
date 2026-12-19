@@ -52,6 +52,87 @@ app.get('/api/health', (_req, res) => {
     runtime: process.env.VERCEL ? 'vercel' : 'node',
   });
 });
+
+function detectSourceLanguageCode(text: string): string {
+  if (/[\u0B80-\u0BFF]/.test(text)) return 'ta';
+  if (/[\u0900-\u097F]/.test(text)) return 'hi';
+  if (/[\u0C00-\u0C7F]/.test(text)) return 'te';
+  if (/[\u0D00-\u0D7F]/.test(text)) return 'ml';
+  if (/[\u0C80-\u0CFF]/.test(text)) return 'kn';
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn';
+  if (/[\u0A80-\u0AFF]/.test(text)) return 'gu';
+  if (/[\u0A00-\u0A7F]/.test(text)) return 'pa';
+  if (/[\u0600-\u06FF]/.test(text)) return 'ar';
+  if (/[\u3040-\u30FF]/.test(text)) return 'ja';
+  if (/[\uAC00-\uD7AF]/.test(text)) return 'ko';
+  if (/[\u4E00-\u9FFF]/.test(text)) return 'zh-CN';
+  if (/[\u0400-\u04FF]/.test(text)) return 'ru';
+  if (/[\u0E00-\u0E7F]/.test(text)) return 'th';
+  return 'en';
+}
+
+app.post('/api/translate', async (req, res) => {
+  const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const targetLang = typeof req.body?.targetLang === 'string' ? req.body.targetLang.trim() : 'en';
+  const targetLangName =
+    typeof req.body?.targetLangName === 'string' ? req.body.targetLangName.trim() : targetLang;
+
+  if (!rawText) {
+    res.status(400).json({ error: 'Text is required for translation.' });
+    return;
+  }
+  if (rawText.length > 4000) {
+    res.status(400).json({ error: 'Text is too long (max 4000 characters).' });
+    return;
+  }
+  if (!/^[a-zA-Z]{2,3}(-[a-zA-Z]{2,4})?$/.test(targetLang)) {
+    res.status(400).json({ error: 'Invalid target language code.' });
+    return;
+  }
+
+  const detectedSource = detectSourceLanguageCode(rawText);
+
+  // 1. Prefer Gemini when API key is configured for crisp, natural translation
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (apiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const result = await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: `Translate the following UI/design text into ${targetLangName} (${targetLang}). Preserve line breaks, punctuation, numbers, and casing intent. Return ONLY the translated text with no quotes or explanation.\n\n${rawText}`,
+      });
+      const out = (result.text || '').trim();
+      if (out) {
+        res.json({ translatedText: out, detectedSource, provider: 'gemini' });
+        return;
+      }
+    } catch {
+      // Fall through to public translation fallback below
+    }
+  }
+
+  // 2. Free public MyMemory translation fallback
+  try {
+    const srcPair = detectedSource === targetLang ? 'autodetect' : detectedSource;
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(rawText)}&langpair=${encodeURIComponent(`${srcPair}|${targetLang}`)}`;
+    const upstream = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (upstream.ok) {
+      const data = (await upstream.json()) as {
+        responseData?: { translatedText?: string };
+      };
+      const translated = (data?.responseData?.translatedText || '').trim();
+      if (translated) {
+        res.json({ translatedText: translated, detectedSource, provider: 'mymemory' });
+        return;
+      }
+    }
+  } catch {
+    // Fall through to error
+  }
+
+  res.status(502).json({ error: 'Translation service is temporarily unavailable. Please try again.' });
+});
+
 function isServerlessRuntime(req?: express.Request): boolean {
   return Boolean(
     process.env.VERCEL ||

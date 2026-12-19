@@ -235,9 +235,9 @@ export const SoundsLibraryPanel: React.FC<SoundsLibraryPanelProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full text-xs text-slate-200">
-      {/* Header & Tabs */}
-      <div className="px-3 pt-3 pb-2 border-b border-white/10 space-y-2">
+    <div className="flex flex-col h-full min-h-0 overflow-hidden text-xs text-slate-200">
+      {/* Compact Sticky Header & Tabs */}
+      <div className="px-3 pt-2.5 pb-2 border-b border-white/10 space-y-2 shrink-0 bg-[#0B0F1C]">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="flex items-center gap-1.5 font-bold text-white text-xs">
@@ -291,6 +291,11 @@ export const SoundsLibraryPanel: React.FC<SoundsLibraryPanelProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Fully Scrollable Body (Waveform + Controls + Tracks) */}
+      <div className="flex-1 min-h-0 overflow-y-auto">
+      <div className="px-3 py-2 border-b border-white/10 space-y-2">
 
         {/* Waveform Preview for Selected Track */}
         {libraryTab === 'music' && (
@@ -489,7 +494,7 @@ export const SoundsLibraryPanel: React.FC<SoundsLibraryPanelProps> = ({
       )}
 
       {/* List Body */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+      <div className="p-2.5 space-y-1.5">
         {libraryTab === 'music' ? (
           filteredMusic.map((track) => {
             const isPlaying = playingId === track.id;
@@ -657,6 +662,7 @@ export const SoundsLibraryPanel: React.FC<SoundsLibraryPanelProps> = ({
             Load More ({filtered.length - showLimit} remaining)
           </button>
         )}
+      </div>
       </div>
     </div>
   );

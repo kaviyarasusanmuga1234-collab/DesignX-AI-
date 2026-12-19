@@ -33,6 +33,7 @@ interface FileStructureExplorerProps {
   onOpenFolderImport: () => void;
   onDeleteImportedFolder?: () => void;
   onDeleteAllFiles?: () => void;
+  onRestoreStarterFiles?: () => void;
   onOpenTerminalAtPath?: (folderPath: string) => void;
   onRunFileInTerminal?: (filePath: string) => void;
   onViewFileOnCanvas?: (filePath: string) => void;
@@ -127,6 +128,7 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
   onOpenFolderImport,
   onDeleteImportedFolder,
   onDeleteAllFiles,
+  onRestoreStarterFiles,
   onOpenTerminalAtPath,
   onRunFileInTerminal,
   onViewFileOnCanvas,
@@ -157,6 +159,9 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
         .map((ap) => ({ path: ap, content: `[Binary Image Asset: ${ap}]` }));
       return [...page.importedCode.files, ...assetNodes];
     }
+    if (page.filesCleared) {
+      return [];
+    }
     return generateStructuredDeveloperProject(project, page, {
       bundleMediaAssets: true,
     }).map((f) => ({
@@ -183,7 +188,11 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
       next[fp] = depth <= 3 || Boolean(query.trim());
     });
     setExpandedFolders(next);
-  }, [page.id, page.importedCode?.projectName, query, tree.length]);
+  }, [page.id, page.importedCode?.projectName, page.filesCleared, query, tree.length]);
+
+  useEffect(() => {
+    setConfirmClearAll(false);
+  }, [page.id, sourceFiles.length === 0]);
 
   useEffect(() => {
     if (!treeContextMenu) return;
@@ -509,6 +518,40 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
         {tree.length > 0 ? (
           renderNodes(tree, 0)
+        ) : sourceFiles.length === 0 ? (
+          <div className="px-4 py-8 text-center space-y-3">
+            <div className="w-10 h-10 mx-auto rounded-xl bg-rose-500/10 border border-rose-400/20 flex items-center justify-center">
+              <Trash2 className="w-4 h-4 text-rose-300" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-[12px] font-semibold text-slate-200">
+                All project files deleted
+              </p>
+              <p className="text-[10px] text-slate-500 leading-relaxed">
+                This project has 0 files. Import a folder or create a new file to start fresh.
+              </p>
+            </div>
+            <div className="flex flex-col gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setCreatingFile(true)}
+                className="w-full py-1.5 px-2.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/35 text-cyan-200 text-[10px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Create New File</span>
+              </button>
+              {onRestoreStarterFiles && (
+                <button
+                  type="button"
+                  onClick={onRestoreStarterFiles}
+                  className="w-full py-1.5 px-2.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-slate-300 text-[10px] font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Restore Starter Files</span>
+                </button>
+              )}
+            </div>
+          </div>
         ) : (
           <div className="p-4 text-center text-[11px] text-slate-500">
             No matching files found.
@@ -559,7 +602,10 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
                   onClick={() => {
                     onDeleteAllFiles();
                     setSelectedPath(null);
+                    setDraftContent('');
                     setEditorOpen(false);
+                    setQuery('');
+                    setExpandedFolders({});
                     setConfirmClearAll(false);
                   }}
                   className="flex-1 py-1.5 px-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 border border-rose-300/60 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
@@ -578,12 +624,21 @@ export const FileStructureExplorer: React.FC<FileStructureExplorerProps> = ({
             ) : (
               <button
                 type="button"
+                disabled={sourceFiles.length === 0}
                 onClick={() => setConfirmClearAll(true)}
-                title="Delete all files from the Files explorer and clear imported code"
-                className="w-full py-1.5 px-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25 text-rose-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                title={
+                  sourceFiles.length === 0
+                    ? 'All project files are already deleted'
+                    : 'Delete all files across the project and clear imported code'
+                }
+                className={`w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                  sourceFiles.length === 0
+                    ? 'bg-white/5 border-white/10 text-slate-500 cursor-not-allowed'
+                    : 'bg-rose-500/10 hover:bg-rose-500/20 border-rose-400/25 text-rose-200 cursor-pointer'
+                }`}
               >
-                <Trash2 className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span>Delete All Files</span>
+                <Trash2 className="w-3.5 h-3.5 shrink-0 text-current opacity-80" />
+                <span>{sourceFiles.length === 0 ? 'All Files Deleted' : 'Delete All Files'}</span>
               </button>
             )}
           </div>

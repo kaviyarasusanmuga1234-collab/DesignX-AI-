@@ -63,11 +63,16 @@ function sealPath(lobes: number, rOuter = 10.5, rInner = 8.4): string {
 
 // 120+ Unique Real Vector SVG Shapes
 export const EXTENDED_SHAPES_CATALOG: ExtendedShapeItem[] = [
-  // Basic Geometry (24)
+  // Basic Geometry (29)
   { id: 'shp_sq', label: 'Square', family: 'Shapes', subGroup: 'Geometry', type: 'rectangle', path: 'M3 3h18v18H3z', defaultColor: '#6D4AFF' },
+  { id: 'shp_sq_outline', label: 'Square Line', family: 'Shapes', subGroup: 'Geometry', type: 'rectangle', path: 'M3 3h18v18H3z', strokeOnly: true, defaultColor: '#22D3EE', width: 160, height: 120 },
   { id: 'shp_rsq', label: 'Rounded Sq', family: 'Shapes', subGroup: 'Geometry', type: 'rounded-rect', path: 'M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', defaultColor: '#7C3AED' },
+  { id: 'shp_rsq_outline', label: 'Round Line', family: 'Shapes', subGroup: 'Geometry', type: 'rounded-rect', path: 'M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', strokeOnly: true, defaultColor: '#A855F7', width: 160, height: 120 },
+  { id: 'shp_sq_dashed', label: 'Dash Frame', family: 'Shapes', subGroup: 'Geometry', type: 'rectangle', path: 'M3 3h18v18H3z', strokeOnly: true, defaultColor: '#10B981', width: 160, height: 120 },
   { id: 'shp_pill', label: 'Capsule Pill', family: 'Shapes', subGroup: 'Geometry', type: 'pill', path: 'M7 6h10a6 6 0 0 1 0 12H7a6 6 0 0 1 0-12z', defaultColor: '#06B6D4' },
+  { id: 'shp_pill_outline', label: 'Pill Line', family: 'Shapes', subGroup: 'Geometry', type: 'pill', path: 'M7 6h10a6 6 0 0 1 0 12H7a6 6 0 0 1 0-12z', strokeOnly: true, defaultColor: '#38BDF8', width: 160, height: 60 },
   { id: 'shp_circ', label: 'Circle', family: 'Shapes', subGroup: 'Geometry', type: 'circle', path: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', defaultColor: '#22D3EE' },
+  { id: 'shp_circ_outline', label: 'Circle Line', family: 'Shapes', subGroup: 'Geometry', type: 'circle', path: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z', strokeOnly: true, defaultColor: '#EC4899', width: 120, height: 120 },
   { id: 'shp_oval', label: 'Oval', family: 'Shapes', subGroup: 'Geometry', type: 'oval', path: 'M12 4C6 4 2 7.5 2 12s4 8 10 8 10-3.5 10-8-4-8-10-8z', defaultColor: '#3B82F6' },
   { id: 'shp_tri', label: 'Triangle', family: 'Shapes', subGroup: 'Geometry', type: 'triangle', path: 'M12 3L22 20H2Z', defaultColor: '#EC4899' },
   { id: 'shp_tri_r', label: 'Right Tri', family: 'Shapes', subGroup: 'Geometry', type: 'polygon', path: 'M4 3L21 20H4Z', defaultColor: '#F43F5E' },

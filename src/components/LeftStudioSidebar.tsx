@@ -84,6 +84,7 @@ import {
 } from '../types/design';
 import { convertImageToDesign, generateAIAsset, generateBgImage } from '../utils/aiClient';
 import { FileStructureExplorer } from './FileStructureExplorer';
+import { TextStudioPanel } from './TextStudioPanel';
 import { renderComponentIcon } from '../utils/elementIconResolver';
 import {
   EXTENDED_ARROWS_COUNTS_CATALOG,
@@ -156,6 +157,7 @@ interface LeftStudioSidebarProps {
   onOpenFolderImport: () => void;
   onDeleteImportedFolder?: () => void;
   onDeleteAllFiles?: () => void;
+  onRestoreStarterFiles?: () => void;
   onApplyStylePatch?: (patch: Partial<ElementStyle>) => void;
   onUpdatePageImportedCode?: (meta: ImportedCodebaseMeta) => void;
   externalOpenFile?: { path: string; nonce: number } | null;
@@ -169,6 +171,19 @@ interface LeftStudioSidebarProps {
   onNotify: (msg: string) => void;
   onInsertCustomElements?: (elements: DesignElement[], label?: string) => void;
   onInsertTemplateFrames?: (frames: DesignFrame[], rawHtml: string, name: string) => void;
+  onAddTextPreset?: (payload: {
+    text: string;
+    name: string;
+    width: number;
+    height: number;
+    stylePatch: Partial<ElementStyle>;
+    propsPatch?: Record<string, unknown>;
+  }) => void;
+  onReorderElementZ?: (
+    frameId: string,
+    elementId: string,
+    direction: 'front' | 'back' | 'forward' | 'backward' | 'background'
+  ) => void;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -223,6 +238,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onOpenFolderImport,
   onDeleteImportedFolder,
   onDeleteAllFiles,
+  onRestoreStarterFiles,
   onApplyStylePatch,
   onUpdatePageImportedCode,
   externalOpenFile,
@@ -236,6 +252,8 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onNotify,
   onInsertCustomElements,
   onInsertTemplateFrames,
+  onAddTextPreset,
+  onReorderElementZ,
   isOpen,
   onClose,
 }) => {
@@ -482,6 +500,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   const railItems: { id: LeftSidebarTab; label: string; Icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'components', label: 'Components', Icon: LayoutGrid },
     { id: 'templates', label: 'Templates', Icon: LayoutTemplate },
+    { id: 'text', label: 'Text', Icon: Type },
     { id: 'elements', label: 'Elements', Icon: Shapes },
     { id: 'animations', label: 'Animate', Icon: Film },
     { id: 'sounds', label: 'Sounds', Icon: Music },
@@ -508,7 +527,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   return (
     <aside className="fixed lg:relative inset-y-14 lg:inset-y-0 left-0 flex h-[calc(100vh-3.5rem)] lg:h-full bg-[#0B0F1C] border-r border-[#1C243D] shrink-0 z-30 shadow-2xl lg:shadow-none">
       {/* Narrow Icon Rail */}
-      <div className="w-[64px] flex flex-col items-center py-3 gap-1.5 border-r border-[#182037] bg-[#080B15]">
+      <div className="w-[64px] flex flex-col items-center py-3 gap-1.5 border-r border-[#182037] bg-[#080B15] overflow-y-auto overflow-x-hidden min-h-0">
         {railItems.map(({ id, label, Icon }) => {
           const active = activeTab === id;
           return (
@@ -542,9 +561,9 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
       </div>
 
       {/* Expandable Tool Drawer */}
-      <div className="w-[268px] flex flex-col h-full overflow-hidden">
+      <div className="w-[268px] flex flex-col h-full min-h-0 overflow-hidden">
         {activeTab === 'components' && (
-          <div className="flex-1 overflow-y-auto h-full">
+          <div className="flex-1 min-h-0 overflow-y-auto h-full">
             <div className="p-3 border-b border-[#182037] space-y-2">
               <div className="relative">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -606,6 +625,15 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                         <button
                           key={entry.id}
                           type="button"
+                          draggable
+                          onDragStart={(e) => {
+                            try {
+                              e.dataTransfer.setData('application/designx-custom-element', JSON.stringify(entry.buildElement()));
+                              e.dataTransfer.effectAllowed = 'copy';
+                            } catch {
+                              // fallback
+                            }
+                          }}
                           onClick={() => {
                             const el = entry.buildElement();
                             if (onInsertCustomElements) {
@@ -615,8 +643,8 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                             }
                             onNotify(`Added "${entry.name}" (${entry.familyLabel})`);
                           }}
-                          className="text-left p-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-cyan-400/50 transition cursor-pointer"
-                          title={entry.description}
+                          className="text-left p-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 hover:border-cyan-400/50 transition cursor-grab active:cursor-grabbing"
+                          title={`${entry.description} (Click or drag onto canvas)`}
                         >
                           <div className="flex items-center justify-between gap-1 mb-0.5">
                             <span className="text-[8px] font-mono px-1 rounded" style={{ background: `${entry.accentColor}28`, color: entry.accentColor }}>
@@ -757,19 +785,32 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                     .map((item) => (
                       <div
                         key={item.id}
+                        draggable
+                        onDragStart={(e) => {
+                          try {
+                            const converted = libraryItemToCanvasElement(item);
+                            e.dataTransfer.setData(
+                              'application/designx-custom-element',
+                              JSON.stringify({ type: converted.type, ...converted.overrides })
+                            );
+                            e.dataTransfer.effectAllowed = 'copy';
+                          } catch {
+                            // ignore
+                          }
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           setLibCtxMenu({ x: e.clientX, y: e.clientY, item });
                         }}
-                        className="rounded-xl bg-[#11172A] hover:bg-[#182240] border border-[#1E2744] hover:border-emerald-400/50 p-2 flex flex-col gap-1.5 cursor-pointer group transition-all"
+                        className="rounded-xl bg-[#11172A] hover:bg-[#182240] border border-[#1E2744] hover:border-emerald-400/50 p-2 flex flex-col gap-1.5 cursor-grab active:cursor-grabbing group transition-all"
                         onClick={() => {
                           if (renamingLibId === item.id) return;
                           const converted = libraryItemToCanvasElement(item);
                           onAddElement(converted.type, converted.overrides);
                           onNotify(`Added "${item.name}" to canvas`);
                         }}
-                        title={`${item.name} (${item.sourceApp}) — Right-click to rename/delete`}
+                        title={`${item.name} (${item.sourceApp}) — Click or drag onto canvas · Right-click to rename/delete`}
                       >
                         <div className="h-14 rounded-lg bg-[#080C18] border border-white/5 flex items-center justify-center overflow-hidden p-1">
                           {item.dataUrl && item.kind === 'image' ? (
@@ -892,6 +933,15 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                           <button
                             key={item.id}
                             type="button"
+                            draggable
+                            onDragStart={(e) => {
+                              try {
+                                e.dataTransfer.setData('application/designx-custom-element', JSON.stringify(item.buildElement()));
+                                e.dataTransfer.effectAllowed = 'copy';
+                              } catch {
+                                // ignore
+                              }
+                            }}
                             onClick={() => {
                               const el = item.buildElement();
                               if (onInsertCustomElements) {
@@ -901,8 +951,8 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                               }
                               onNotify(`Added "${item.name}" (${item.source} · ${item.license})`);
                             }}
-                            title={item.description}
-                            className="text-left p-2 rounded-xl bg-[#11172A] hover:bg-[#192342] border border-[#1E2744] hover:border-cyan-400/55 transition cursor-pointer group"
+                            title={`${item.description} (Click or drag onto canvas)`}
+                            className="text-left p-2 rounded-xl bg-[#11172A] hover:bg-[#192342] border border-[#1E2744] hover:border-cyan-400/55 transition cursor-grab active:cursor-grabbing group"
                           >
                             <div className="flex items-center justify-between gap-1 mb-1">
                               <span
@@ -961,6 +1011,12 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                               draggable
                               onDragStart={(e) => {
                                 e.dataTransfer.setData('application/designx-element', item.type);
+                                if (item.overrides) {
+                                  e.dataTransfer.setData(
+                                    'application/designx-custom-element',
+                                    JSON.stringify({ type: item.type, name: item.label, ...item.overrides })
+                                  );
+                                }
                                 e.dataTransfer.effectAllowed = 'copy';
                               }}
                               onClick={() => onAddElement(item.type, item.overrides)}
@@ -996,6 +1052,12 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                         draggable
                         onDragStart={(e) => {
                           e.dataTransfer.setData('application/designx-element', item.type);
+                          if (item.overrides) {
+                            e.dataTransfer.setData(
+                              'application/designx-custom-element',
+                              JSON.stringify({ type: item.type, name: item.label, ...item.overrides })
+                            );
+                          }
                           e.dataTransfer.effectAllowed = 'copy';
                         }}
                         onClick={() => onAddElement(item.type, item.overrides)}
@@ -1115,7 +1177,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           };
 
           return (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
               {/* CODE TEMPLATES Button */}
               <button
                 type="button"
@@ -1402,6 +1464,33 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           );
         })()}
 
+        {activeTab === 'text' && (() => {
+          const selFrame = page.frames.find((f) => f.id === selectedFrameId) || page.frames[0] || null;
+          const selEl = selFrame?.elements.find((e) => e.id === selectedElementId) || null;
+          return (
+            <TextStudioPanel
+              selectedFrame={selFrame}
+              selectedElement={selEl}
+              onAddTextPreset={(payload) => {
+                if (onAddTextPreset) {
+                  onAddTextPreset(payload);
+                } else {
+                  onAddElement('text');
+                }
+              }}
+              onUpdateElement={onUpdateElement}
+              onReorderElementZ={(fId, eId, dir) => {
+                if (onReorderElementZ) {
+                  onReorderElementZ(fId, eId, dir);
+                } else {
+                  onMoveLayer(fId, eId, dir === 'front' || dir === 'forward' ? 'up' : 'down');
+                }
+              }}
+              onNotify={onNotify}
+            />
+          );
+        })()}
+
         {activeTab === 'elements' && (() => {
           const socialCategories = [
             'All',
@@ -1432,7 +1521,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           };
 
           return (
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
               {/* CODE ELEMENTS Button */}
               <button
                 type="button"
@@ -1479,15 +1568,42 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                   (it) => !eq || it.label.toLowerCase().includes(eq) || it.subGroup.toLowerCase().includes(eq)
                 );
                 const subGroups = Array.from(new Set(filtered.map((it) => it.subGroup)));
-                const insertExtItem = (item: (typeof sourceList)[number]) => {
-                  onAddElement(item.type, {
+                const buildExtPayload = (item: (typeof sourceList)[number]): Partial<DesignElement> => {
+                  const isCssOutlineBox =
+                    item.id === 'shp_sq_outline' ||
+                    item.id === 'shp_rsq_outline' ||
+                    item.id === 'shp_sq_dashed' ||
+                    item.id === 'shp_pill_outline';
+                  if (isCssOutlineBox) {
+                    const radius = item.id === 'shp_pill_outline' ? 999 : item.id === 'shp_rsq_outline' ? 16 : 0;
+                    return {
+                      type: item.type,
+                      name: item.label,
+                      width: item.width || 160,
+                      height: item.height || 120,
+                      style: createDefaultStyle({
+                        fillType: 'none',
+                        backgroundColor: 'transparent',
+                        borderWidth: 2.5,
+                        borderColor: item.defaultColor,
+                        borderStyle: item.id === 'shp_sq_dashed' ? 'dashed' : 'solid',
+                        borderRadius: radius,
+                        useIndividualRadius: false,
+                        corners: { tl: radius, tr: radius, bl: radius, br: radius },
+                        color: '#FFFFFF',
+                      }),
+                      props: {},
+                    };
+                  }
+                  return {
+                    type: item.type,
                     name: item.label,
                     width: item.width || 104,
                     height: item.height || 104,
                     style: createDefaultStyle({
                       fillType: 'none',
                       backgroundColor: 'transparent',
-                      shapeFillType: 'solid',
+                      shapeFillType: item.strokeOnly ? 'none' : 'solid',
                       shapeColor: item.defaultColor,
                       shapeStrokeColor: item.strokeOnly ? item.defaultColor : '#FFFFFF',
                       shapeStrokeWidth: item.strokeOnly ? 2.5 : 0,
@@ -1502,7 +1618,10 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                       badgeCount: item.badgeCount,
                       text: item.badgeCount || '',
                     },
-                  });
+                  };
+                };
+                const insertExtItem = (item: (typeof sourceList)[number]) => {
+                  onAddElement(item.type, buildExtPayload(item));
                 };
 
                 return (
@@ -1529,9 +1648,17 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                               <button
                                 key={shape.id}
                                 type="button"
+                                draggable
+                                onDragStart={(e) => {
+                                  e.dataTransfer.setData(
+                                    'application/designx-custom-element',
+                                    JSON.stringify(buildExtPayload(shape))
+                                  );
+                                  e.dataTransfer.effectAllowed = 'copy';
+                                }}
                                 onClick={() => insertExtItem(shape)}
-                                title={`Insert ${shape.label}`}
-                                className="p-1.5 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group cursor-pointer"
+                                title={`Click or drag ${shape.label} onto canvas`}
+                                className="p-1.5 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group cursor-grab active:cursor-grabbing"
                               >
                                 <div className="relative w-6 h-6 flex items-center justify-center" style={{ color: shape.defaultColor }}>
                                   <svg
@@ -1570,10 +1697,19 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                             <button
                               key={g.name}
                               type="button"
+                              draggable
+                              onDragStart={(e) => {
+                                e.dataTransfer.setData(
+                                  'application/designx-color',
+                                  JSON.stringify({ value: g.value, target: 'auto', name: g.name })
+                                );
+                                e.dataTransfer.effectAllowed = 'copy';
+                              }}
                               onClick={() =>
                                 onApplyFrameBackground({ backgroundType: 'gradient', gradient: g.value })
                               }
-                              className="h-11 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end cursor-pointer"
+                              title={`${g.name} — Click for Frame BG or drag onto any element/frame`}
+                              className="h-11 rounded-xl border border-white/10 hover:border-white/40 relative overflow-hidden text-left p-2 flex items-end cursor-grab active:cursor-grabbing"
                               style={{ background: g.value }}
                             >
                               <span className="text-[10px] font-semibold text-white drop-shadow">{g.name}</span>
@@ -1750,6 +1886,23 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                       <button
                         key={icon.id}
                         type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/designx-custom-element',
+                            JSON.stringify({
+                              type: 'svg',
+                              name: `${icon.name} Icon`,
+                              width: 56,
+                              height: 56,
+                              props: {
+                                svgMarkup: buildSocialIconSvgMarkup(icon),
+                                iconName: icon.name,
+                              },
+                            })
+                          );
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
                         onClick={() => {
                           if (onInsertSocialIcon) {
                             onInsertSocialIcon(icon);
@@ -1765,8 +1918,8 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                             });
                           }
                         }}
-                        title={`Insert ${icon.name}`}
-                        className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group"
+                        title={`Click or drag ${icon.name} onto canvas`}
+                        className="p-2 rounded-xl bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 hover:bg-[#17203B] flex flex-col items-center gap-1 transition-all group cursor-grab active:cursor-grabbing"
                       >
                         <div
                           className="w-6 h-6 rounded-md flex items-center justify-center"
@@ -1902,7 +2055,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           const selFrame = page.frames.find((f) => f.id === selectedFrameId);
           const selEl = selFrame?.elements.find((e) => e.id === selectedElementId) || null;
           return (
-            <div className="flex-1 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col h-full overflow-hidden">
               <AnimationsLibraryPanel
                 selectedElement={selEl}
                 onNotify={onNotify}
@@ -1939,7 +2092,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
           const selFrame = page.frames.find((f) => f.id === selectedFrameId);
           const selEl = selFrame?.elements.find((e) => e.id === selectedElementId) || null;
           return (
-            <div className="flex-1 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col h-full overflow-hidden">
               <SoundsLibraryPanel
                 selectedElement={selEl}
                 onNotify={onNotify}
@@ -1973,7 +2126,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
         {activeTab === 'collage' && (() => {
           const selFrame = page.frames.find((f) => f.id === selectedFrameId) || page.frames[0];
           return (
-            <div className="flex-1 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col h-full overflow-hidden">
               <CollageStudioPanel
                 frameWidth={selFrame?.width || 1280}
                 frameHeight={selFrame?.height || 720}
@@ -1991,7 +2144,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
         })()}
 
         {activeTab === 'uploads' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
             <input
               ref={fileInputRef}
               type="file"
@@ -2033,7 +2186,18 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                 {project.assets.map((asset) => (
                   <div
                     key={asset.id}
-                    className="rounded-xl overflow-hidden bg-[#11172A] border border-[#1E2744] flex flex-col"
+                    draggable
+                    onDragStart={(e) => {
+                      const payload =
+                        asset.type === 'video'
+                          ? { type: 'video', name: asset.name, width: 320, height: 180, props: { videoSrc: asset.url, text: asset.name } }
+                          : asset.type === 'audio'
+                            ? { type: 'audio', name: asset.name, width: 280, height: 76, props: { audioSrc: asset.url, text: asset.name } }
+                            : { type: 'image', name: asset.name, width: 300, height: 220, props: { imageSrc: asset.url, text: asset.name } };
+                      e.dataTransfer.setData('application/designx-custom-element', JSON.stringify(payload));
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    className="rounded-xl overflow-hidden bg-[#11172A] border border-[#1E2744] flex flex-col cursor-grab active:cursor-grabbing"
                   >
                     {asset.type === 'image' ? (
                       <img
@@ -2107,7 +2271,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
         )}
 
         {activeTab === 'media' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-4">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
             <div className="p-3 rounded-xl bg-[#11172A] border border-violet-500/30 space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-white">
                 <Sparkles className="w-4 h-4 text-violet-400" />
@@ -2183,7 +2347,19 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
               ].map((s) => (
                 <div
                   key={s.name}
-                  className="flex items-center gap-2.5 p-2 rounded-xl bg-[#11172A] border border-[#1E2744]"
+                  draggable
+                  onDragStart={(e) => {
+                    const payload = {
+                      type: 'image',
+                      name: s.name,
+                      width: 300,
+                      height: 220,
+                      props: { imageSrc: s.url, text: s.name },
+                    };
+                    e.dataTransfer.setData('application/designx-custom-element', JSON.stringify(payload));
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  className="flex items-center gap-2.5 p-2 rounded-xl bg-[#11172A] border border-[#1E2744] cursor-grab active:cursor-grabbing"
                 >
                   <img
                     src={s.url}
@@ -2221,7 +2397,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
         )}
 
         {activeTab === 'layers' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-white">Layer Hierarchy</span>
               <span className="text-[11px] text-slate-500 tabular-nums">
@@ -2359,6 +2535,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
             onOpenFolderImport={onOpenFolderImport}
             onDeleteImportedFolder={onDeleteImportedFolder}
             onDeleteAllFiles={onDeleteAllFiles}
+            onRestoreStarterFiles={onRestoreStarterFiles}
             onOpenTerminalAtPath={onOpenTerminalAtPath}
             onRunFileInTerminal={onRunFileInTerminal}
             onViewFileOnCanvas={onViewFileOnCanvas}
@@ -2369,7 +2546,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
         )}
 
         {activeTab === 'projects' && (
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
             <input
               ref={jsonInputRef}
               type="file"

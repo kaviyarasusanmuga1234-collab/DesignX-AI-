@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  createDefaultStyle,
   createEcommerceTemplate,
   createElementFromType,
   createInitialProject,
@@ -180,6 +181,7 @@ import { TerminalModal } from './components/TerminalModal';
 import { BuildStudioPreviewWorkspace } from './components/BuildStudioPreviewWorkspace';
 import { extractEditableFramesFromCode } from './utils/domLayoutExtractor';
 import { syncCanvasPageToImportedCode } from './utils/importedSourceSync';
+import { injectCustomFontsToDocument, loadFontSafely } from './data/fontsCatalog500';
 
 const LOCAL_STORAGE_KEY = 'designx_ai_active_project_v1';
 const LOCAL_PROJECTS_KEY = 'designx_ai_saved_projects_v1';
@@ -469,6 +471,10 @@ function JarvisStudioWorkspace() {
   }, []);
 
   // Autosave to localStorage
+  useEffect(() => {
+    injectCustomFontsToDocument();
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(project));
@@ -1485,18 +1491,115 @@ function JarvisStudioWorkspace() {
   const handleReorderElementZ = (
     frameId: string,
     elementId: string,
-    direction: 'front' | 'back'
+    direction: 'front' | 'back' | 'forward' | 'backward' | 'background'
   ) => {
     const frame = activePage.frames.find((f) => f.id === frameId);
-    if (!frame) return;
-    const maxZ = Math.max(...frame.elements.map((e) => e.zIndex), 1);
-    const minZ = Math.min(...frame.elements.map((e) => e.zIndex), 1);
-    handleUpdateElement(
-      frameId,
-      elementId,
-      { zIndex: direction === 'front' ? maxZ + 1 : Math.max(0, minZ - 1) },
+    const el = frame?.elements.find((e) => e.id === elementId);
+    if (!frame || !el) return;
+    const zValues = frame.elements.map((e) => e.zIndex);
+    const maxZ = Math.max(...zValues, 1);
+    const minZ = Math.min(...zValues, 1);
+    let nextZ = el.zIndex;
+    if (direction === 'front') nextZ = maxZ + 1;
+    else if (direction === 'forward') nextZ = el.zIndex + 2;
+    else if (direction === 'backward') nextZ = Math.max(0, el.zIndex - 2);
+    else if (direction === 'back') nextZ = Math.max(0, minZ - 1);
+    else if (direction === 'background') nextZ = 0;
+    if (direction === 'background') {
+      // Shift every other element up by +1 so the background text reliably sits behind ALL elements
+      updateActivePage(
+        (p) => ({
+          ...p,
+          frames: p.frames.map((f) =>
+            f.id === frameId
+              ? {
+                  ...f,
+                  elements: f.elements.map((item) =>
+                    item.id === elementId
+                      ? { ...item, zIndex: 0, style: { ...item.style, textIsBackground: true } }
+                      : { ...item, zIndex: Math.max(1, item.zIndex + 1) }
+                  ),
+                }
+              : f
+          ),
+        }),
+        true
+      );
+      return;
+    }
+    handleUpdateElement(frameId, elementId, { zIndex: nextZ }, true);
+  };
+
+  const handleDropTextPreset = (
+    frameId: string,
+    payload: {
+      text: string;
+      name: string;
+      width: number;
+      height: number;
+      stylePatch: Partial<DesignElement['style']>;
+      propsPatch?: Record<string, unknown>;
+    },
+    dropX?: number,
+    dropY?: number
+  ) => {
+    const targetFrame = activePage.frames.find((f) => f.id === frameId) || selectedFrame || activePage.frames[0];
+    if (!targetFrame) return;
+    if (payload.stylePatch.fontFamily) {
+      loadFontSafely(payload.stylePatch.fontFamily);
+    }
+    const baseStyle = createDefaultStyle();
+    const el: DesignElement = {
+      id: uid('el'),
+      type: 'text',
+      name: payload.name || 'Text',
+      x: typeof dropX === 'number' ? Math.max(0, Math.round(dropX - payload.width / 2)) : Math.round((targetFrame.width - payload.width) / 2),
+      y: typeof dropY === 'number' ? Math.max(0, Math.round(dropY - payload.height / 2)) : Math.round((targetFrame.height - payload.height) / 2),
+      width: payload.width || 320,
+      height: payload.height || 68,
+      rotation: 0,
+      opacity: payload.stylePatch.textIsBackground ? 0.16 : 1,
+      zIndex: payload.stylePatch.textIsBackground ? 0 : Math.max(...targetFrame.elements.map((e) => e.zIndex), 1) + 1,
+      locked: false,
+      visible: true,
+      style: {
+        ...baseStyle,
+        fillType: 'none',
+        backgroundColor: 'transparent',
+        borderWidth: 0,
+        padding: 4,
+        ...payload.stylePatch,
+      },
+      props: {
+        text: payload.text,
+        ...(payload.propsPatch || {}),
+      },
+      animation: {
+        entrance: 'none',
+        hover: 'none',
+        duration: 0.6,
+        delay: 0,
+        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
+        iterationCount: '1',
+      },
+    };
+    updateActivePage(
+      (p) => ({
+        ...p,
+        frames: p.frames.map((f) => {
+          if (f.id !== targetFrame.id) return f;
+          const nextElements = payload.stylePatch.textIsBackground
+            ? [el, ...f.elements.map((it) => ({ ...it, zIndex: Math.max(1, it.zIndex + 1) }))]
+            : [...f.elements, el];
+          return { ...f, elements: nextElements };
+        }),
+      }),
       true
     );
+    setSelectedFrameId(targetFrame.id);
+    setSelectedElementId(el.id);
+    setSelectedElementIds([el.id]);
+    notify(`Added "${payload.name}"`);
   };
 
   const handleMoveLayer = (frameId: string, elementId: string, direction: 'up' | 'down') => {
@@ -5208,6 +5311,11 @@ function JarvisStudioWorkspace() {
           onDeleteElement={handleDeleteElement}
           onDuplicateElement={handleDuplicateElement}
           onMoveLayer={handleMoveLayer}
+          onReorderElementZ={handleReorderElementZ}
+          onAddTextPreset={(payload) => {
+            const target = selectedFrame || activePage.frames[0];
+            if (target) handleDropTextPreset(target.id, payload);
+          }}
           onApplyTemplate={handleApplyTemplate}
           onApplyThemePreset={handleApplyThemePreset}
           onGenerateAITheme={handleGenerateAITheme}
@@ -5326,22 +5434,73 @@ function JarvisStudioWorkspace() {
           }}
           onDeleteImportedFolder={handleDeleteImportedFolder}
           onDeleteAllFiles={() => {
-            updateActivePage(
-              (p) => ({
-                ...p,
-                importedCode: undefined,
-                frames: p.frames.map((f) => ({
-                  ...f,
-                  liveCodePreview: false,
-                  elements: [],
-                })),
-              }),
-              true
-            );
+            let nextActiveFrameId: string | null = null;
+            commitProject((prev) => {
+              const nextPages = prev.pages.map((p) => {
+                const keptFrames =
+                  p.frames.length > 0
+                    ? p.frames.map((f) => ({
+                        ...f,
+                        liveCodePreview: false,
+                        elements: [],
+                      }))
+                    : [
+                        {
+                          id: uid('frame'),
+                          name: 'Desktop · 1440',
+                          device: 'desktop' as const,
+                          x: 60,
+                          y: 60,
+                          width: 1440,
+                          height: 900,
+                          backgroundType: 'solid' as const,
+                          backgroundColor: '#0A0E1C',
+                          gradient: 'linear-gradient(135deg, #0A0E1C 0%, #131B36 100%)',
+                          backgroundBlur: 0,
+                          backgroundOpacity: 1,
+                          overlayColor: '#000000',
+                          overlayOpacity: 0,
+                          animatedBackground: false,
+                          clipContent: true,
+                          locked: false,
+                          borderRadius: 16,
+                          autoLayout: {
+                            enabled: false,
+                            mode: 'flex-col' as const,
+                            gap: 16,
+                            paddingX: 24,
+                            paddingY: 24,
+                            align: 'stretch' as const,
+                            justify: 'start' as const,
+                          },
+                          elements: [],
+                        },
+                      ];
+                if (p.id === prev.activePageId) {
+                  nextActiveFrameId = keptFrames[0]?.id || null;
+                }
+                return {
+                  ...p,
+                  importedCode: undefined,
+                  filesCleared: true,
+                  frames: keptFrames,
+                };
+              });
+              return { ...prev, pages: nextPages };
+            }, true);
             setFolderSimMeta(null);
+            setExternalOpenFile(null);
             setSelectedElementId(null);
             setSelectedElementIds([]);
-            notify('Deleted all files & cleared workspace');
+            if (nextActiveFrameId) {
+              setSelectedFrameId(nextActiveFrameId);
+            }
+            setStudioView('canvas');
+            notify('Deleted all project files');
+          }}
+          onRestoreStarterFiles={() => {
+            updateActivePage((p) => ({ ...p, filesCleared: false }), false);
+            notify('Restored starter project files');
           }}
           onApplyStylePatch={(patch) => {
             if (!selectedFrame || !selectedElement) {
@@ -5356,7 +5515,14 @@ function JarvisStudioWorkspace() {
             );
           }}
           onUpdatePageImportedCode={(meta) => {
-            updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+            updateActivePage(
+              (p) => ({
+                ...p,
+                importedCode: meta,
+                filesCleared: meta.files.length > 0 ? false : p.filesCleared,
+              }),
+              false
+            );
           }}
           externalOpenFile={externalOpenFile}
           onOpenTerminalAtPath={(folderPath) => {
@@ -5582,7 +5748,14 @@ function JarvisStudioWorkspace() {
               liveEditActive={liveLinkEditActive}
               onToggleLiveEdit={() => setLiveLinkEditActive((v) => !v)}
               onUpdatePageImportedCode={(meta) => {
-                updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+                updateActivePage(
+                  (p) => ({
+                    ...p,
+                    importedCode: meta,
+                    filesCleared: meta.files.length > 0 ? false : p.filesCleared,
+                  }),
+                  false
+                );
               }}
               onClearViewingFile={handleClearViewingFile}
               onOpenFolderImport={() => {
@@ -5649,6 +5822,12 @@ function JarvisStudioWorkspace() {
                 onDuplicateFrame={handleDuplicateFrame}
                 onDeleteFrame={handleDeleteFrame}
                 onDropNewElement={handleDropNewElement}
+                onDropTextPreset={handleDropTextPreset}
+                onOpenFontImporter={() => {
+                  setLeftTab('text');
+                  setLeftPanelOpen(true);
+                }}
+                onNotify={notify}
                 onCreateConnection={handleCreateConnection}
                 onDuplicateElement={handleDuplicateElement}
                 onDeleteElement={handleDeleteElement}
@@ -5831,7 +6010,14 @@ function JarvisStudioWorkspace() {
           }
         }}
         onUpdatePageImportedCode={(meta) => {
-          updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+          updateActivePage(
+            (p) => ({
+              ...p,
+              importedCode: meta,
+              filesCleared: meta.files.length > 0 ? false : p.filesCleared,
+            }),
+            false
+          );
         }}
         onDeleteImportedFolder={handleDeleteImportedFolder}
         onNotify={notify}
@@ -5956,7 +6142,14 @@ function JarvisStudioWorkspace() {
         initialPath={terminalLaunchPath}
         initialCommand={terminalLaunchCmd}
         onUpdatePageImportedCode={(meta) => {
-          updateActivePage((p) => ({ ...p, importedCode: meta }), false);
+          updateActivePage(
+            (p) => ({
+              ...p,
+              importedCode: meta,
+              filesCleared: meta.files.length > 0 ? false : p.filesCleared,
+            }),
+            false
+          );
         }}
         onEditSpecificFile={(filePath) => {
           setLeftTab('files');

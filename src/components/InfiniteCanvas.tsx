@@ -12,6 +12,7 @@ import {
   ArrowUp,
   Columns2,
   Copy,
+  Crop,
   Download,
   FileCode2,
   Film,
@@ -86,6 +87,12 @@ import {
 import { createLayerFromPreset } from '../data/animationsCatalog1000';
 import type { AnimationPreset, ElementSoundBinding } from '../types/design';
 import { MediaAndEffectsContextSection } from './MediaAndEffectsContextSection';
+import { TextContextMenuSection } from './TextContextMenuSection';
+import { SocialComponentEditor } from './SocialComponentEditor';
+import { ImageCropModal } from './ImageCropModal';
+import { getAllFontEntries, loadFontSafely, recordRecentFont } from '../data/fontsCatalog500';
+import { applyCodeOverrides } from '../utils/socialCodeEditor';
+import { createDefaultStyle, uid } from '../data/presets';
 
 interface InfiniteCanvasProps {
   pages: DesignPage[];
@@ -128,10 +135,29 @@ interface InfiniteCanvasProps {
   onDuplicateFrame: (frameId: string) => void;
   onDeleteFrame: (frameId: string) => void;
   onDropNewElement: (frameId: string, type: ElementType, x: number, y: number) => void;
+  onDropTextPreset?: (
+    frameId: string,
+    payload: {
+      text: string;
+      name: string;
+      width: number;
+      height: number;
+      stylePatch: Partial<DesignElement['style']>;
+      propsPatch?: Record<string, unknown>;
+    },
+    x: number,
+    y: number
+  ) => void;
+  onOpenFontImporter?: () => void;
+  onNotify?: (msg: string) => void;
   onCreateConnection: (fromFrameId: string, fromElementId: string, toFrameId: string) => void;
   onDuplicateElement: (frameId: string, elementId: string) => void;
   onDeleteElement: (frameId: string, elementId: string) => void;
-  onReorderElementZ: (frameId: string, elementId: string, direction: 'front' | 'back') => void;
+  onReorderElementZ: (
+    frameId: string,
+    elementId: string,
+    direction: 'front' | 'back' | 'forward' | 'backward' | 'background'
+  ) => void;
   onCopyElement?: (frameId: string, elementId: string) => void;
   onPasteElement?: () => void;
   hasClipboard?: boolean;
@@ -249,6 +275,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onDuplicateFrame,
   onDeleteFrame,
   onDropNewElement,
+  onDropTextPreset,
+  onOpenFontImporter,
+  onNotify,
   onCreateConnection,
   onDuplicateElement,
   onDeleteElement,
@@ -316,6 +345,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [ctxAnimPrompt, setCtxAnimPrompt] = useState('');
   const [ctxBusy, setCtxBusy] = useState(false);
   const [ctxFontCat, setCtxFontCat] = useState<string>('All');
+  const [ctxQuickFontSearch, setCtxQuickFontSearch] = useState<string>('');
+  const [croppingEl, setCroppingEl] = useState<{
+    frameId: string;
+    elementId: string;
+    src: string;
+    name: string;
+  } | null>(null);
   const [ctxColorsOpen, setCtxColorsOpen] = useState(false);
   const [ctxGlowOpen, setCtxGlowOpen] = useState(false);
   const [ctxBgGlowOpen, setCtxBgGlowOpen] = useState(false);
@@ -1655,7 +1691,88 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         return;
                       }
 
-                      // 2. Internal Component / Element drag
+                      // 2. Dragged Text Preset (500+ fonts / 3D / Glow / Tamil)
+                      const textPresetRaw = e.dataTransfer.getData('application/designx-text-preset');
+                      if (textPresetRaw && onDropTextPreset) {
+                        try {
+                          const parsed = JSON.parse(textPresetRaw) as {
+                            text: string;
+                            name: string;
+                            width: number;
+                            height: number;
+                            stylePatch: Partial<DesignElement['style']>;
+                            propsPatch?: Record<string, unknown>;
+                          };
+                          onDropTextPreset(frame.id, parsed, dropX, dropY);
+                          return;
+                        } catch {
+                          // fall through to element drag
+                        }
+                      }
+
+                      // 3. Dragged Custom Element (Social Card, Studio Kit, Outline Shape, Icon, Imported Lib)
+                      const customElRaw = e.dataTransfer.getData('application/designx-custom-element');
+                      if (customElRaw) {
+                        try {
+                          const parsed = JSON.parse(customElRaw) as Partial<DesignElement>;
+                          if (parsed && parsed.type) {
+                            const newEl: DesignElement = {
+                              id: uid('el'),
+                              type: parsed.type,
+                              name: parsed.name || 'Dropped Component',
+                              x: dropX,
+                              y: dropY,
+                              width: parsed.width || 160,
+                              height: parsed.height || 100,
+                              rotation: parsed.rotation || 0,
+                              opacity: parsed.opacity ?? 1,
+                              visible: true,
+                              locked: false,
+                              zIndex: frame.elements.length + 1,
+                              style: parsed.style ? { ...createDefaultStyle(), ...parsed.style } : createDefaultStyle(),
+                              props: parsed.props ? { ...parsed.props } : {},
+                              animation: parsed.animation || {
+                                entrance: 'fadeIn',
+                                hover: 'none',
+                                duration: 0.45,
+                                delay: 0,
+                                easing: 'ease-out',
+                                iterationCount: '1',
+                              },
+                            };
+                            onUpdateFrame(frame.id, { elements: [...frame.elements, newEl] }, true);
+                            onSelectElement(frame.id, newEl.id);
+                            onNotify?.(`Dropped "${newEl.name}" onto frame`);
+                            return;
+                          }
+                        } catch {
+                          // fall through to element drag
+                        }
+                      }
+
+                      // 4. Dragged Frame Color / Gradient dropped onto empty frame background
+                      const frameColorRaw = e.dataTransfer.getData('application/designx-color');
+                      if (frameColorRaw) {
+                        try {
+                          const parsed = JSON.parse(frameColorRaw) as { value?: string; name?: string };
+                          const val = parsed.value || frameColorRaw;
+                          const isGrad = /gradient\(/i.test(val);
+                          onUpdateFrame(
+                            frame.id,
+                            {
+                              backgroundType: isGrad ? 'gradient' : 'solid',
+                              ...(isGrad ? { gradient: val } : { backgroundColor: val }),
+                            },
+                            true
+                          );
+                          onNotify?.(`Applied ${parsed.name || 'color'} to frame background`);
+                          return;
+                        } catch {
+                          // fall through
+                        }
+                      }
+
+                      // 5. Internal Component / Element drag
                       const elType = e.dataTransfer.getData('application/designx-element') as ElementType;
                       if (!elType) return;
                       onDropNewElement(frame.id, elType, dropX, dropY);
@@ -2152,20 +2269,52 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                   const effectRaw = e.dataTransfer.getData('application/designx-effect');
                                   const animRaw = e.dataTransfer.getData('application/designx-animation');
                                   const soundRaw = e.dataTransfer.getData('application/designx-sound');
+                                  const textPresetRaw = e.dataTransfer.getData('application/designx-text-preset');
                                   const imgFile = Array.from(e.dataTransfer.files || []).find(
                                     (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name)
                                   );
-                                  if (!colorRaw && !effectRaw && !animRaw && !soundRaw && !imgFile) return;
+                                  if (!colorRaw && !effectRaw && !animRaw && !soundRaw && !textPresetRaw && !imgFile) return;
 
                                   e.preventDefault();
                                   e.stopPropagation();
                                   setDropTargetElId(null);
                                   onSelectElement(frame.id, el.id);
 
+                                  if (textPresetRaw) {
+                                    try {
+                                      const preset = JSON.parse(textPresetRaw) as {
+                                        stylePatch?: Partial<DesignElement['style']>;
+                                      };
+                                      if (preset.stylePatch) {
+                                        onUpdateElement(
+                                          frame.id,
+                                          el.id,
+                                          { style: { ...el.style, ...preset.stylePatch } },
+                                          true
+                                        );
+                                        onNotify?.('Applied text preset style');
+                                      }
+                                    } catch {
+                                      // ignore malformed drop data
+                                    }
+                                    return;
+                                  }
+
                                   if (colorRaw) {
                                     try {
                                       const parsed = JSON.parse(colorRaw) as { value?: string };
                                       const val = parsed.value || colorRaw;
+                                      if (el.type === 'code-element') {
+                                        const nextCss = applyCodeOverrides(el.props.codeCss || '', { bgColor: val });
+                                        onUpdateElement(
+                                          frame.id,
+                                          el.id,
+                                          { props: { ...el.props, codeCss: nextCss } },
+                                          true
+                                        );
+                                        onNotify?.(`Applied color to "${el.name}"`);
+                                        return;
+                                      }
                                       const isShapeTarget = Boolean(el.props.customShapePath) || ['triangle', 'diamond', 'pentagon', 'polygon', 'octagon', 'star', 'starburst', 'heart', 'shield', 'lightning', 'arch', 'blob', 'cross', 'half-circle', 'wave', 'arrow', 'arrow-left', 'arrow-double', 'speech-bubble', 'ribbon'].includes(el.type);
                                       const isGrad = /gradient\(/i.test(val);
                                       onUpdateElement(
@@ -2178,6 +2327,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                         },
                                         true
                                       );
+                                      onNotify?.(`Applied color to "${el.name}"`);
                                     } catch {
                                       // ignore invalid drag payload
                                     }
@@ -3086,21 +3236,116 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </button>
                 )}
 
-                {/* Quick Label & Fill Color */}
-                {ctxEl.props.text !== undefined && (
-                  <input
-                    value={ctxEl.props.text}
-                    onChange={(e) =>
-                      onUpdateElement(
-                        ctxFrame.id,
-                        ctxEl.id,
-                        { props: { ...ctxEl.props, text: e.target.value } },
-                        true
-                      )
-                    }
-                    placeholder="Element label..."
-                    className="w-full px-2 py-1.5 rounded-lg bg-[#080C18] border border-[#232F54] text-[11px] text-white outline-none focus:border-violet-400"
+                {/* Quick Text Edit Box WITH Built-In 876+ Font Switcher */}
+                {ctxEl.props.text !== undefined && ctxEl.type !== 'code-element' && (() => {
+                  const quickAllFonts = getAllFontEntries();
+                  const fq = ctxQuickFontSearch.trim().toLowerCase();
+                  const quickFilteredFonts = fq
+                    ? quickAllFonts.filter((f) => f.family.toLowerCase().includes(fq) || f.category.toLowerCase().includes(fq))
+                    : quickAllFonts;
+                  return (
+                    <div className="p-2 rounded-xl bg-[#090F22] border border-violet-500/35 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[9.5px] font-bold uppercase tracking-wider text-violet-200">
+                          Edit Text &amp; Font ({quickAllFonts.length}+)
+                        </span>
+                        <input
+                          type="color"
+                          title="Text Color"
+                          value={ctxEl.style.color && ctxEl.style.color.startsWith('#') ? ctxEl.style.color.slice(0, 7) : '#FFFFFF'}
+                          onChange={(e) =>
+                            onUpdateElement(
+                              ctxFrame.id,
+                              ctxEl.id,
+                              { style: { ...ctxEl.style, color: e.target.value } },
+                              true
+                            )
+                          }
+                          className="w-5 h-4 rounded bg-transparent cursor-pointer"
+                        />
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={ctxEl.props.text}
+                        onChange={(e) =>
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { props: { ...ctxEl.props, text: e.target.value } },
+                            true
+                          )
+                        }
+                        placeholder="Type your text here..."
+                        style={{ fontFamily: `'${ctxEl.style.fontFamily}', sans-serif` }}
+                        className="w-full px-2 py-1.5 rounded-lg bg-[#060A15] border border-[#232F54] text-[12px] text-white outline-none focus:border-cyan-400 resize-none"
+                      />
+                      <div className="relative">
+                        <Search className="w-2.5 h-2.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                        <input
+                          value={ctxQuickFontSearch}
+                          onChange={(e) => setCtxQuickFontSearch(e.target.value)}
+                          placeholder={`Search ${quickAllFonts.length}+ fonts (Tamil, 3D, Neon...)`}
+                          className="w-full pl-6 pr-2 py-1 rounded-md bg-[#060A15] border border-[#232F54] text-[10px] text-white placeholder:text-slate-500 outline-none focus:border-cyan-400"
+                        />
+                      </div>
+                      <select
+                        value={ctxEl.style.fontFamily}
+                        onChange={(e) => {
+                          const fam = e.target.value;
+                          loadFontSafely(fam);
+                          recordRecentFont(fam);
+                          onUpdateElement(
+                            ctxFrame.id,
+                            ctxEl.id,
+                            { style: { ...ctxEl.style, fontFamily: fam } },
+                            true
+                          );
+                        }}
+                        style={{ fontFamily: `'${ctxEl.style.fontFamily}', sans-serif` }}
+                        className="w-full px-2 py-1 rounded-md bg-[#060A15] border border-cyan-500/35 text-[10.5px] text-white outline-none focus:border-cyan-400"
+                      >
+                        {!quickFilteredFonts.some((f) => f.family === ctxEl.style.fontFamily) && (
+                          <option value={ctxEl.style.fontFamily}>{ctxEl.style.fontFamily}</option>
+                        )}
+                        {quickFilteredFonts.slice(0, 900).map((f) => (
+                          <option key={`${f.category}_${f.family}`} value={f.family}>
+                            {f.family} {f.previewTag ? `(${f.previewTag})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
+
+                {/* Live Social Media / Imported Code Component Editor */}
+                {ctxEl.type === 'code-element' && (
+                  <SocialComponentEditor
+                    frameId={ctxFrame.id}
+                    element={ctxEl}
+                    onUpdateElement={onUpdateElement}
+                    onNotify={onNotify}
+                    compact
                   />
+                )}
+
+                {/* Quick Crop Image button */}
+                {ctxEl.type === 'image' && ctxEl.props.imageSrc && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCroppingEl({
+                        frameId: ctxFrame.id,
+                        elementId: ctxEl.id,
+                        src: ctxEl.props.imageSrc || '',
+                        name: ctxEl.name,
+                      });
+                      setContextMenu(null);
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-100 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Crop className="w-3.5 h-3.5" />
+                    <span>Crop Image</span>
+                  </button>
                 )}
 
                 {(() => {
@@ -3247,6 +3492,108 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                           </div>
                         </div>
                       </div>
+
+                      {/* Remove / Restore Inner Color (Turns Any Square/Shape into Outline Only!) */}
+                      {ctxEl.type !== 'code-element' && ctxEl.type !== 'image' && ctxEl.type !== 'text' && (() => {
+                        const isCurrentlyOutline = isShapeCtx
+                          ? Boolean(ctxEl.props.customShapeStrokeOnly) || ctxEl.style.shapeFillType === 'none'
+                          : ctxEl.style.fillType === 'none' || ctxEl.style.backgroundColor === 'transparent';
+                        const toggleInnerColor = () => {
+                          if (isShapeCtx) {
+                            if (isCurrentlyOutline) {
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    shapeFillType: 'solid',
+                                    shapeColor: ctxEl.style.shapeColor || ctxEl.style.shapeStrokeColor || '#6D4AFF',
+                                    shapeStrokeWidth: 0,
+                                  },
+                                  props: { ...ctxEl.props, customShapeStrokeOnly: false },
+                                },
+                                true
+                              );
+                              onNotify?.('Restored inner fill color');
+                            } else {
+                              const strokeCol = ctxEl.style.shapeColor || ctxEl.style.shapeStrokeColor || '#22D3EE';
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    shapeFillType: 'none',
+                                    shapeStrokeColor: strokeCol,
+                                    shapeStrokeWidth: Math.max(2.5, ctxEl.style.shapeStrokeWidth || 0),
+                                  },
+                                  props: { ...ctxEl.props, customShapeStrokeOnly: true },
+                                },
+                                true
+                              );
+                              onNotify?.('Removed inner color — outline only');
+                            }
+                          } else {
+                            if (isCurrentlyOutline) {
+                              const restoreHex =
+                                ctxEl.style.borderColor && ctxEl.style.borderColor !== 'transparent'
+                                  ? ctxEl.style.borderColor
+                                  : '#6D4AFF';
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    fillType: 'solid',
+                                    backgroundColor: restoreHex,
+                                  },
+                                },
+                                true
+                              );
+                              onNotify?.('Restored inner fill color');
+                            } else {
+                              const outlineCol =
+                                ctxEl.style.borderWidth > 0 && ctxEl.style.borderColor && ctxEl.style.borderColor !== 'transparent'
+                                  ? ctxEl.style.borderColor
+                                  : ctxEl.style.backgroundColor && ctxEl.style.backgroundColor.startsWith('#')
+                                    ? ctxEl.style.backgroundColor
+                                    : '#22D3EE';
+                              onUpdateElement(
+                                ctxFrame.id,
+                                ctxEl.id,
+                                {
+                                  style: {
+                                    ...ctxEl.style,
+                                    fillType: 'none',
+                                    backgroundColor: 'transparent',
+                                    borderWidth: Math.max(2.5, ctxEl.style.borderWidth || 0),
+                                    borderColor: outlineCol,
+                                    borderStyle: ctxEl.style.borderStyle || 'solid',
+                                  },
+                                },
+                                true
+                              );
+                              onNotify?.('Removed inner color — outline only');
+                            }
+                          }
+                        };
+                        return (
+                          <button
+                            type="button"
+                            onClick={toggleInnerColor}
+                            className={`w-full py-1.5 px-2.5 rounded-lg border text-[10.5px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+                              isCurrentlyOutline
+                                ? 'bg-violet-600/25 hover:bg-violet-600/40 border-violet-400/50 text-violet-100'
+                                : 'bg-cyan-500/15 hover:bg-cyan-500/30 border-cyan-400/45 text-cyan-100'
+                            }`}
+                          >
+                            <Square className="w-3 h-3" />
+                            <span>{isCurrentlyOutline ? 'Restore Inner Color (Fill Shape)' : 'Remove Inner Color (Outline Only)'}</span>
+                          </button>
+                        );
+                      })()}
 
                       {isShapeCtx && (
                         <div className="p-1.5 rounded-lg bg-[#090F22] border border-cyan-500/25 space-y-1.5">
@@ -4012,7 +4359,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     'Script',
                     'Monospace',
                   ] as const;
-                  const visibleFonts = EXTENDED_FONT_CATALOG.filter(
+                  const allFonts876 = getAllFontEntries();
+                  const visibleFonts = allFonts876.filter(
                     (f) => ctxFontCat === 'All' || f.category === ctxFontCat
                   );
                   return (
@@ -4022,7 +4370,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         Fonts &amp; Styles
                       </span>
                       <span className="text-[9px] text-slate-400">
-                        {EXTENDED_FONT_CATALOG.length}+ Fonts
+                        {allFonts876.length}+ Fonts
                       </span>
                     </div>
 
@@ -4623,6 +4971,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         </span>
                       </div>
                     </div>
+
+                    {/* Pro Right-Click Text Studio (520+ Fonts, Outline Dark/Opacity, Translate, Live Glow, Anim/SFX, Layer BG) */}
+                    <TextContextMenuSection
+                      frameId={ctxFrame.id}
+                      element={ctxEl}
+                      onUpdateElement={onUpdateElement}
+                      onReorderElementZ={onReorderElementZ}
+                      onOpenFontImporter={() => {
+                        setContextMenu(null);
+                        onOpenFontImporter?.();
+                      }}
+                      onNotify={onNotify}
+                    />
                   </div>
                   );
                 })()}
@@ -5900,6 +6261,29 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </MovableContextPopup>
           );
         })()}
+
+      {/* Interactive Image Crop Modal for canvas image elements */}
+      <ImageCropModal
+        isOpen={Boolean(croppingEl)}
+        imageSrc={croppingEl?.src || ''}
+        title={`Crop Image — ${croppingEl?.name || ''}`}
+        onClose={() => setCroppingEl(null)}
+        onApplyCrop={(croppedUrl) => {
+          if (!croppingEl) return;
+          const fr = page.frames.find((f) => f.id === croppingEl.frameId);
+          const el = fr?.elements.find((x) => x.id === croppingEl.elementId);
+          if (fr && el) {
+            onUpdateElement(
+              fr.id,
+              el.id,
+              { props: { ...el.props, imageSrc: croppedUrl } },
+              true
+            );
+            onNotify?.(`Cropped "${el.name}"`);
+          }
+          setCroppingEl(null);
+        }}
+      />
     </div>
   );
 };

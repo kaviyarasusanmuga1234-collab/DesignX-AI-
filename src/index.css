@@ -27,21 +27,22 @@
 
 /* Custom sleek dark studio scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: rgba(15, 23, 42, 0.35);
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.2);
+  background: rgba(139, 92, 246, 0.36);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.35);
+  background: rgba(34, 211, 238, 0.58);
 }
 
 /* Infinite canvas dot grid */
@@ -375,6 +376,232 @@
     0 0 24px -4px rgba(109, 74, 255, 0.38);
 }
 
+@keyframes dx-text-live-glow {
+  0%, 100% {
+    filter: drop-shadow(0 0 4px var(--dx-text-glow-c, #22d3ee)) brightness(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 var(--dx-text-glow-sz, 16px) var(--dx-text-glow-c, #22d3ee))
+      drop-shadow(0 0 calc(var(--dx-text-glow-sz, 16px) * 1.4) var(--dx-text-glow-c, #22d3ee))
+      brightness(1.12);
+  }
+}
+
+.dx-text-live-glow {
+  animation: dx-text-live-glow 2.1s ease-in-out infinite;
+}
+
+@keyframes dx-login-card-entrance {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.dx-login-card-entrance {
+  animation: dx-login-card-entrance 0.68s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes dx-txt-grad-pan {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+.dx-txt-grad-anim {
+  background-size: 260% 260% !important;
+  animation: dx-txt-grad-pan 4.2s ease infinite;
+}
+
+@keyframes dx-txt-rainbow-hue {
+  0% { filter: drop-shadow(0 0 10px #22d3ee) hue-rotate(0deg); }
+  100% { filter: drop-shadow(0 0 14px #ec4899) hue-rotate(360deg); }
+}
+.dx-txt-rainbow-glow {
+  animation: dx-txt-rainbow-hue 4s linear infinite;
+}
+
+@keyframes dx-txt-glitch-kf {
+  0%, 90%, 100% { transform: translate(0, 0) skew(0deg); }
+  92% { transform: translate(-2px, 1px) skew(-2deg); }
+  94% { transform: translate(2px, -1px) skew(2deg); }
+  96% { transform: translate(-1px, 2px); }
+}
+.dx-txt-glitch {
+  animation: dx-txt-glitch-kf 2.6s steps(2, end) infinite;
+}
+
+@keyframes dx-txt-vhs-kf {
+  0%, 100% { opacity: 1; transform: translateX(0); }
+  48% { opacity: 0.92; transform: translateX(-1px); }
+  50% { opacity: 0.85; transform: translateX(2px); }
+  52% { opacity: 1; transform: translateX(0); }
+}
+.dx-txt-vhs {
+  animation: dx-txt-vhs-kf 1.8s infinite;
+}
+
+@keyframes dx-txt-wave-kf {
+  0%, 100% { transform: translateY(0) skewY(0deg); }
+  25% { transform: translateY(-4px) skewY(2deg); }
+  75% { transform: translateY(4px) skewY(-2deg); }
+}
+.dx-txt-wave {
+  animation: dx-txt-wave-kf 2.4s ease-in-out infinite;
+}
+
+@keyframes dx-txt-type-kf {
+  0% { clip-path: inset(0 100% 0 0); }
+  100% { clip-path: inset(0 0 0 0); }
+}
+.dx-txt-typewriter {
+  animation: dx-txt-type-kf 2.2s steps(24, end) both;
+}
+
+@keyframes dx-txt-rot-kf {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+.dx-txt-rotate-slow {
+  animation: dx-txt-rot-kf 10s linear infinite;
+}
+
+.dx-txt-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+.dx-txt-reflect {
+  -webkit-box-reflect: below 2px linear-gradient(transparent, rgba(255, 255, 255, 0.25));
+}
+
+.dx-txt-perspective {
+  transform: perspective(380px) rotateX(14deg) rotateY(-6deg);
+}
+
+.dx-txt-isometric {
+  transform: rotate(-18deg) skewX(24deg);
+}
+
+.dx-txt-curved {
+  transform: perspective(260px) rotateX(10deg);
+}
+
+@keyframes dx-txt-liquid-kf {
+  0%, 100% { transform: scaleY(1) skewX(0deg); filter: brightness(1); }
+  50% { transform: scaleY(1.06) skewX(3deg); filter: brightness(1.15); }
+}
+.dx-txt-liquid {
+  animation: dx-txt-liquid-kf 2.6s ease-in-out infinite;
+}
+
+@keyframes dx-txt-smoke-kf {
+  0%, 100% { opacity: 0.9; filter: blur(0px); transform: translateY(0); }
+  50% { opacity: 0.65; filter: blur(1.4px); transform: translateY(-3px); }
+}
+.dx-txt-smoke {
+  animation: dx-txt-smoke-kf 3.4s ease-in-out infinite;
+}
+
+@keyframes dx-txt-fire-kf {
+  0%, 100% { filter: drop-shadow(0 -2px 8px #f97316) brightness(1); }
+  50% { filter: drop-shadow(0 -6px 18px #ef4444) brightness(1.2); }
+}
+.dx-txt-fire {
+  animation: dx-txt-fire-kf 1.4s ease-in-out infinite;
+}
+
+@keyframes dx-txt-electric-kf {
+  0%, 84%, 100% { filter: drop-shadow(0 0 8px #38bdf8) brightness(1); }
+  88% { filter: drop-shadow(0 0 26px #ffffff) brightness(1.9); }
+  92% { filter: drop-shadow(0 0 18px #22d3ee) brightness(1.3); }
+}
+.dx-txt-electric {
+  animation: dx-txt-electric-kf 2.2s infinite;
+}
+
+@keyframes dx-txt-slide-down-kf {
+  0% { opacity: 0; transform: translateY(-22px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+.dx-txt-slide-down { animation: dx-txt-slide-down-kf 0.65s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes dx-txt-slide-right-kf {
+  0% { opacity: 0; transform: translateX(-24px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+.dx-txt-slide-right { animation: dx-txt-slide-right-kf 0.65s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes dx-txt-zoom-out-kf {
+  0% { opacity: 0; transform: scale(1.28); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.dx-txt-zoom-out { animation: dx-txt-zoom-out-kf 0.6s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes dx-txt-bounce-kf {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-10px); }
+  65% { transform: translateY(-4px); }
+}
+.dx-txt-bounce { animation: dx-txt-bounce-kf 1.3s ease-in-out infinite; }
+
+@keyframes dx-txt-pulse-kf {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.06); opacity: 0.85; }
+}
+.dx-txt-pulse { animation: dx-txt-pulse-kf 1.6s ease-in-out infinite; }
+
+@keyframes dx-txt-shake-kf {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-4px); }
+  40% { transform: translateX(4px); }
+  60% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+.dx-txt-shake { animation: dx-txt-shake-kf 0.8s ease-in-out infinite; }
+
+@keyframes dx-txt-swing-kf {
+  0%, 100% { transform: rotate(0deg); }
+  25% { transform: rotate(4deg); }
+  75% { transform: rotate(-4deg); }
+}
+.dx-txt-swing { animation: dx-txt-swing-kf 2.1s ease-in-out infinite; }
+
+@keyframes dx-txt-flip-kf {
+  0% { transform: perspective(400px) rotateY(90deg); opacity: 0; }
+  100% { transform: perspective(400px) rotateY(0deg); opacity: 1; }
+}
+.dx-txt-flip { animation: dx-txt-flip-kf 0.75s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes dx-txt-reveal-kf {
+  0% { clip-path: inset(0 0 100% 0); transform: translateY(12px); }
+  100% { clip-path: inset(0 0 0 0); transform: translateY(0); }
+}
+.dx-txt-reveal { animation: dx-txt-reveal-kf 0.9s cubic-bezier(0.16, 1, 0.3, 1) both; }
+
+@keyframes dx-txt-blur-reveal-kf {
+  0% { filter: blur(12px); opacity: 0; }
+  100% { filter: blur(0px); opacity: 1; }
+}
+.dx-txt-blur-reveal { animation: dx-txt-blur-reveal-kf 0.9s ease-out both; }
+
+@keyframes dx-txt-float-kf {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-7px); }
+}
+.dx-txt-float { animation: dx-txt-float-kf 2.8s ease-in-out infinite; }
+
+@keyframes dx-txt-color-shift-kf {
+  0% { color: #22d3ee; }
+  33% { color: #a855f7; }
+  66% { color: #ec4899; }
+  100% { color: #22d3ee; }
+}
+.dx-txt-color-shift { animation: dx-txt-color-shift-kf 3.5s linear infinite; }
+
 @media (prefers-reduced-motion: reduce) {
   .dx-anim-fadeIn,
   .dx-anim-fadeOut,
@@ -393,7 +620,32 @@
   .dx-live-rgb-shape,
   .dx-live-rgb-box,
   .dx-glow-border-animated,
-  .dx-hover-lift-scale {
+  .dx-hover-lift-scale,
+  .dx-text-live-glow,
+  .dx-login-card-entrance,
+  .dx-txt-grad-anim,
+  .dx-txt-rainbow-glow,
+  .dx-txt-glitch,
+  .dx-txt-vhs,
+  .dx-txt-wave,
+  .dx-txt-typewriter,
+  .dx-txt-rotate-slow,
+  .dx-txt-liquid,
+  .dx-txt-smoke,
+  .dx-txt-fire,
+  .dx-txt-electric,
+  .dx-txt-slide-down,
+  .dx-txt-slide-right,
+  .dx-txt-zoom-out,
+  .dx-txt-bounce,
+  .dx-txt-pulse,
+  .dx-txt-shake,
+  .dx-txt-swing,
+  .dx-txt-flip,
+  .dx-txt-reveal,
+  .dx-txt-blur-reveal,
+  .dx-txt-float,
+  .dx-txt-color-shift {
     animation: none !important;
     transition: none !important;
   }

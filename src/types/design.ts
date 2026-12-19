@@ -3,6 +3,7 @@ export type WorkspaceMode = 'design' | 'prototype' | 'code' | 'assets' | 'ai';
 export type LeftSidebarTab =
   | 'components'
   | 'templates'
+  | 'text'
   | 'elements'
   | 'animations'
   | 'sounds'
@@ -177,7 +178,13 @@ export interface ElementStyle {
   lineHeight: number;
   letterSpacing: number;
   color: string;
+  fontStyle?: 'normal' | 'italic';
+  fontVariant?: 'normal' | 'small-caps';
+  wordSpacing?: number;
+  textIndent?: number;
   textDecoration: 'none' | 'underline' | 'line-through';
+  textDecorationLine?: string;
+  textDecorationStyle?: 'solid' | 'double' | 'dotted' | 'dashed' | 'wavy';
   textShadow?: string;
   textShadowColor?: string;
   textShadowBlur?: number;
@@ -188,8 +195,20 @@ export interface ElementStyle {
   textGradient?: string;
   textGlowColor?: string;
   textGlowIntensity?: number;
+  textLiveGlow?: boolean;
   textStrokeWidth?: number;
   textStrokeColor?: string;
+  textStrokeOpacity?: number;
+  textStrokeDarkness?: number;
+  text3dPreset?: string;
+  textIsBackground?: boolean;
+  textVideoOpacity?: number;
+  textEffectClass?: string;
+  textEffectIds?: string[];
+  textScaleX?: number;
+  textScaleY?: number;
+  textSkewX?: number;
+  soundEffectId?: string;
   textTransform?: 'none' | 'uppercase' | 'lowercase' | 'capitalize';
   // Dedicated Shape Fill, Stroke Thickness & Opacity (strictly separated from outer Background Color)
   shapeFillType?: 'solid' | 'linear-gradient' | 'radial-gradient' | 'none';
@@ -754,6 +773,7 @@ export interface DesignPage {
   frames: DesignFrame[];
   connections: PrototypeConnection[];
   importedCode?: ImportedCodebaseMeta;
+  filesCleared?: boolean;
 }
 
 export interface UploadedAsset {
