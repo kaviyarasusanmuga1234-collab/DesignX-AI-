@@ -93,6 +93,11 @@ import {
   getExpandedKitCatalog,
 } from '../data/massiveShapesAndKits';
 import {
+  ADVANCED_FRAME_CATEGORIES,
+  ADVANCED_FRAMES_CATALOG,
+  type FrameCatalogCategory,
+} from '../data/advancedFramesCatalog';
+import {
   LIVE_GLOW_EFFECTS,
   VISUAL_EFFECTS_CATALOG,
   applyLiveGlowToStyle,
@@ -291,7 +296,10 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   const [customThemeFont, setCustomThemeFont] = useState('Outfit');
   const [customThemeGlass, setCustomThemeGlass] = useState(true);
 
-  const [elementsSection, setElementsSection] = useState<'shapes' | 'arrows' | 'creativity' | 'social' | 'colors' | 'glow'>('shapes');
+  const [elementsSection, setElementsSection] = useState<'shapes' | 'arrows' | 'creativity' | 'social' | 'colors' | 'glow' | 'frames' | 'model3d'>('shapes');
+  const [frameLibCat, setFrameLibCat] = useState<'all' | FrameCatalogCategory>('all');
+  const [customFrameW, setCustomFrameW] = useState(1200);
+  const [customFrameH, setCustomFrameH] = useState(630);
   const [elementsSearch, setElementsSearch] = useState('');
   const [glowTab, setGlowTab] = useState<'glow' | 'effects'>('glow');
   const [liveRgbColor, setLiveRgbColor] = useState('#22D3EE');
@@ -1531,16 +1539,18 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                 <Code2 className="w-3.5 h-3.5 text-pink-300" />
                 CODE ELEMENTS (HTML / CSS / JS / JSX)
               </button>
-              {/* Sub-tabs inside Elements (6 libraries: Shapes 120+, Arrows & Counts 110+, UI & FX 110+, Social 120+, Colors, Live Glow 120+) */}
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
+              {/* Sub-tabs inside Elements (8 libraries: Shapes, Arrows, UI & FX, Social, Colors, Live Glow, Frames, 3D Studio) */}
+              <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#11172A] border border-[#1B233D]">
                 {(
                   [
-                    { id: 'shapes', label: `Shapes (${EXTENDED_SHAPES_CATALOG.length})`, activeCls: 'bg-violet-600/35 text-white border border-violet-500/45' },
-                    { id: 'arrows', label: `Arrows (${EXTENDED_ARROWS_COUNTS_CATALOG.length})`, activeCls: 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45' },
-                    { id: 'creativity', label: `UI & FX (${EXTENDED_CREATIVITY_UI_CATALOG.length})`, activeCls: 'bg-pink-500/25 text-pink-200 border border-pink-400/45' },
-                    { id: 'social', label: `Social (${SOCIAL_MEDIA_ICONS.length})`, activeCls: 'bg-sky-500/25 text-sky-200 border border-sky-400/45' },
-                    { id: 'colors', label: `Colors (${COLOR_FAMILIES.length})`, activeCls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45' },
-                    { id: 'glow', label: `Glow (${LIVE_GLOW_EFFECTS.length})`, activeCls: 'bg-amber-500/25 text-amber-100 border border-amber-400/45' },
+                    { id: 'shapes', label: 'Shapes', activeCls: 'bg-violet-600/35 text-white border border-violet-500/45' },
+                    { id: 'arrows', label: 'Arrows', activeCls: 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/45' },
+                    { id: 'creativity', label: 'UI & FX', activeCls: 'bg-pink-500/25 text-pink-200 border border-pink-400/45' },
+                    { id: 'social', label: 'Social', activeCls: 'bg-sky-500/25 text-sky-200 border border-sky-400/45' },
+                    { id: 'colors', label: 'Colors', activeCls: 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/45' },
+                    { id: 'glow', label: 'Glow', activeCls: 'bg-amber-500/25 text-amber-100 border border-amber-400/45' },
+                    { id: 'frames', label: 'Frames', activeCls: 'bg-indigo-500/30 text-indigo-100 border border-indigo-400/50' },
+                    { id: 'model3d', label: '3D Studio', activeCls: 'bg-teal-500/30 text-teal-100 border border-teal-400/50' },
                   ] as const
                 ).map((t) => (
                   <button
@@ -1555,6 +1565,228 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                   </button>
                 ))}
               </div>
+
+              {elementsSection === 'model3d' && (
+                <div className="space-y-3">
+                  <div className="text-[11px] font-bold text-cyan-200">
+                    Interactive 3D Components (Three.js)
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      { shape: 'torus-knot', label: 'Torus Knot', color: '#8B5CF6', emissive: '#22D3EE' },
+                      { shape: 'cube', label: 'Neon Cube', color: '#3B82F6', emissive: '#8B5CF6' },
+                      { shape: 'sphere', label: 'Crystal Orb', color: '#06B6D4', emissive: '#EC4899' },
+                      { shape: 'pyramid', label: 'Glass Pyramid', color: '#A855F7', emissive: '#38BDF8' },
+                      { shape: 'cylinder', label: 'Metal Pillar', color: '#64748B', emissive: '#22D3EE' },
+                      { shape: 'ring', label: 'Holo Ring', color: '#EC4899', emissive: '#8B5CF6' },
+                      { shape: 'icosahedron', label: 'Crystal Gem', color: '#10B981', emissive: '#38BDF8' },
+                      { shape: 'laptop', label: '3D Laptop', color: '#334155', emissive: '#22D3EE' },
+                      { shape: 'phone', label: '3D Phone', color: '#1E293B', emissive: '#A855F7' },
+                    ] as const).map((item) => (
+                      <button
+                        key={item.shape}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/designx-custom-element',
+                            JSON.stringify({
+                              type: 'model3d',
+                              name: item.label,
+                              width: 260,
+                              height: 260,
+                              props: {
+                                model3dShape: item.shape,
+                                model3dColor: item.color,
+                                model3dEmissive: item.emissive,
+                                model3dAutoRotate: true,
+                                model3dLightPreset: 'neon',
+                                model3dMetalness: 0.65,
+                                model3dRoughness: 0.22,
+                              },
+                            })
+                          );
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onClick={() =>
+                          onAddElement('model3d', {
+                            name: item.label,
+                            width: 260,
+                            height: 260,
+                            props: {
+                              model3dShape: item.shape,
+                              model3dColor: item.color,
+                              model3dEmissive: item.emissive,
+                              model3dAutoRotate: true,
+                              model3dLightPreset: 'neon',
+                              model3dMetalness: 0.65,
+                              model3dRoughness: 0.22,
+                            },
+                          })
+                        }
+                        className="p-2.5 rounded-xl bg-[#11172A] hover:bg-[#192340] border border-[#1E2744] hover:border-cyan-400/50 text-left flex flex-col gap-1 cursor-grab active:cursor-grabbing"
+                      >
+                        <div className="flex items-center justify-between">
+                          <Box className="w-4 h-4" style={{ color: item.emissive }} />
+                          <span className="text-[9px] text-slate-500 uppercase">WebGL</span>
+                        </div>
+                        <div className="text-[11px] font-bold text-white truncate">{item.label}</div>
+                        <div className="text-[9px] text-slate-400">Click or drag to canvas</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {elementsSection === 'frames' && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap gap-1">
+                    {([{ id: 'all', label: 'All' }, ...ADVANCED_FRAME_CATEGORIES] as const).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setFrameLibCat(cat.id)}
+                        className={`px-2 py-1 rounded text-[10px] font-semibold border ${
+                          frameLibCat === cat.id
+                            ? 'bg-indigo-500/30 border-indigo-400 text-indigo-100'
+                            : 'bg-[#11172A] border-[#1E2744] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Custom Frame Size Builder */}
+                  <div className="p-2.5 rounded-xl bg-[#10172B] border border-[#223059] space-y-2">
+                    <div className="text-[10.5px] font-bold text-indigo-200">Custom Aspect Frame</div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={120}
+                        max={4000}
+                        value={customFrameW}
+                        onChange={(e) => setCustomFrameW(Number(e.target.value))}
+                        className="w-full px-2 py-1 rounded bg-[#080C17] border border-[#223059] text-[11px] text-white outline-none"
+                      />
+                      <span className="text-slate-500 text-xs">×</span>
+                      <input
+                        type="number"
+                        min={120}
+                        max={4000}
+                        value={customFrameH}
+                        onChange={(e) => setCustomFrameH(Number(e.target.value))}
+                        className="w-full px-2 py-1 rounded bg-[#080C17] border border-[#223059] text-[11px] text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newFrame: DesignFrame = {
+                            id: uid('frm'),
+                            name: `Custom ${customFrameW}×${customFrameH}`,
+                            device: 'custom',
+                            x: Math.round(page.frames.length * 80 + 120),
+                            y: 120,
+                            width: Math.max(120, customFrameW),
+                            height: Math.max(120, customFrameH),
+                            backgroundType: 'solid',
+                            backgroundColor: '#0B1020',
+                            gradient: 'linear-gradient(150deg, #0B1020 0%, #151C36 100%)',
+                            backgroundBlur: 0,
+                            backgroundOpacity: 1,
+                            overlayColor: '#000000',
+                            overlayOpacity: 0,
+                            animatedBackground: false,
+                            clipContent: true,
+                            locked: false,
+                            borderRadius: 16,
+                            elements: [],
+                            autoLayout: {
+                              enabled: false,
+                              mode: 'flex-col',
+                              gap: 16,
+                              paddingX: 24,
+                              paddingY: 24,
+                              align: 'stretch',
+                              justify: 'start',
+                            },
+                          };
+                          if (onInsertTemplateFrames) {
+                            onInsertTemplateFrames([newFrame], '', newFrame.name);
+                          }
+                          onNotify(`Added Custom Frame (${newFrame.width}×${newFrame.height})`);
+                        }}
+                        className="px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-bold shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {ADVANCED_FRAMES_CATALOG.filter(
+                      (f) => frameLibCat === 'all' || f.category === frameLibCat
+                    ).map((fp) => (
+                      <button
+                        key={fp.id}
+                        type="button"
+                        onClick={() => {
+                          if (fp.templateKey && !fp.autoLayout) {
+                            onApplyTemplate(fp.templateKey);
+                            onNotify(`Loaded "${fp.name}" website frame`);
+                            return;
+                          }
+                          const isGrad = Boolean(fp.background?.includes('gradient'));
+                          const newFrame: DesignFrame = {
+                            id: uid('frm'),
+                            name: fp.name,
+                            device: fp.device,
+                            x: Math.round(page.frames.length * 100 + 80),
+                            y: 100,
+                            width: fp.width,
+                            height: fp.height,
+                            backgroundType: isGrad ? 'gradient' : 'solid',
+                            backgroundColor: isGrad ? '#0B1020' : fp.background || '#0B1020',
+                            gradient: isGrad ? fp.background || '' : 'linear-gradient(150deg, #0B1020 0%, #161F3D 100%)',
+                            backgroundBlur: 0,
+                            backgroundOpacity: 1,
+                            overlayColor: '#000000',
+                            overlayOpacity: 0,
+                            animatedBackground: false,
+                            clipContent: fp.clipContent ?? true,
+                            locked: false,
+                            borderRadius: 16,
+                            elements: [],
+                            autoLayout: {
+                              enabled: fp.autoLayout?.enabled ?? false,
+                              mode: fp.autoLayout?.mode ?? 'flex-col',
+                              gap: fp.autoLayout?.gap ?? 16,
+                              paddingX: fp.autoLayout?.paddingX ?? 24,
+                              paddingY: fp.autoLayout?.paddingY ?? 24,
+                              gridColumns: fp.autoLayout?.gridColumns,
+                              align: 'stretch',
+                              justify: 'start',
+                            },
+                          };
+                          if (onInsertTemplateFrames) {
+                            onInsertTemplateFrames([newFrame], '', fp.name);
+                          }
+                          onNotify(`Added frame "${fp.name}" (${fp.width}×${fp.height})`);
+                        }}
+                        className="w-full p-2.5 rounded-xl bg-[#11172A] hover:bg-[#192340] border border-[#1E2744] hover:border-indigo-400/50 text-left flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold text-white truncate">{fp.name}</div>
+                          <div className="text-[9.5px] text-slate-400 truncate">{fp.description}</div>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-200 text-[9px] font-mono shrink-0">
+                          {fp.width}×{fp.height}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {(elementsSection === 'shapes' || elementsSection === 'arrows' || elementsSection === 'creativity') && (() => {
                 const sourceList =

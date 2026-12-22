@@ -5,8 +5,10 @@ import {
   BookOpen,
   Bug,
   Check,
+  Clock,
   Code2,
   Columns2,
+  Cpu,
   Eye,
   FileCode2,
   FolderOpen,
@@ -15,6 +17,7 @@ import {
   Link2,
   LogIn,
   LogOut,
+  Moon,
   Palette,
   PanelLeft,
   PanelRight,
@@ -27,6 +30,7 @@ import {
   Save,
   Settings,
   ShieldCheck,
+  Sun,
   Terminal,
   Undo2,
   X,
@@ -170,6 +174,10 @@ import {
   type CustomUserProfile,
 } from './components/UserProfileModal';
 import { StudioSettingsModal } from './components/StudioSettingsModal';
+import { OpenSourceModelHubModal } from './components/OpenSourceModelHubModal';
+import { VersionHistoryModal } from './components/VersionHistoryModal';
+import { CanvaSideEditorPanel, type CanvaSideEditorTab } from './components/CanvaSideEditorPanel';
+import { FrameCodeWriteSidebar } from './components/FrameCodeWriteSidebar';
 import {
   chatWithLocalOllama,
   loadAISettingsPrefs,
@@ -386,6 +394,27 @@ function JarvisStudioWorkspace() {
   const stageResetTimerRef = useRef<number | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modelHubOpen, setModelHubOpen] = useState(false);
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const [sideEditorOpen, setSideEditorOpen] = useState(false);
+  const [sideEditorTab, setSideEditorTab] = useState<CanvaSideEditorTab>('edit');
+  const [frameCodeWriteId, setFrameCodeWriteId] = useState<string | null>(null);
+  const [copiedStyle, setCopiedStyle] = useState<DesignElement['style'] | null>(null);
+  const [studioTheme, setStudioTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('designx_studio_theme') === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.studioTheme = studioTheme;
+    try {
+      localStorage.setItem('designx_studio_theme', studioTheme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [studioTheme]);
   const [activeAiEngine, setActiveAiEngine] = useState<ActiveAIEngine>(() => loadAISettingsPrefs().engine);
   const [customProfile, setCustomProfile] = useState<CustomUserProfile | null>(() =>
     loadStoredUserProfile()
@@ -1066,6 +1095,17 @@ function JarvisStudioWorkspace() {
       } else if (mod && e.key === '0') {
         e.preventDefault();
         setZoom(1);
+      } else if (mod && e.altKey && key === 'c' && selectedElement) {
+        e.preventDefault();
+        setCopiedStyle({ ...selectedElement.style });
+        notify(`Copied style from "${selectedElement.name}"`);
+      } else if (mod && e.altKey && key === 'v' && copiedStyle && selectedFrameId && selectedElementId) {
+        e.preventDefault();
+        const targets = selectedElementIds.length > 1 ? selectedElementIds : [selectedElementId];
+        targets.forEach((tid) =>
+          handleUpdateElement(selectedFrameId, tid, { style: { ...copiedStyle } }, true)
+        );
+        notify(`Pasted style onto ${targets.length} item(s)`);
       } else if (mod && key === 'c' && selectedFrameId && selectedElementId) {
         e.preventDefault();
         handleCopyElement(selectedFrameId, selectedElementId);
@@ -1075,7 +1115,8 @@ function JarvisStudioWorkspace() {
       } else if (mod && key === 'x' && selectedFrameId && selectedElementId) {
         e.preventDefault();
         handleCopyElement(selectedFrameId, selectedElementId);
-        handleDeleteElement(selectedFrameId, selectedElementId);
+        const targets = selectedElementIds.length > 1 ? selectedElementIds : [selectedElementId];
+        targets.forEach((tid) => handleDeleteElement(selectedFrameId, tid));
       } else if (mod && key === 'd' && selectedFrameId && selectedElementId) {
         e.preventDefault();
         handleDuplicateElement(selectedFrameId, selectedElementId);
@@ -1098,6 +1139,10 @@ function JarvisStudioWorkspace() {
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (selectedConnectionId) {
           handleDeleteConnection(selectedConnectionId);
+        } else if (selectedFrameId && selectedElementIds.length > 1) {
+          selectedElementIds.forEach((tid) => handleDeleteElement(selectedFrameId, tid));
+          setSelectedElementIds([]);
+          setSelectedElementId(null);
         } else if (selectedFrameId && selectedElementId) {
           handleDeleteElement(selectedFrameId, selectedElementId);
         }
@@ -1116,8 +1161,11 @@ function JarvisStudioWorkspace() {
     clipboardElement,
     selectedFrameId,
     selectedElementId,
+    selectedElementIds,
     selectedElement,
     selectedConnectionId,
+    copiedStyle,
+    notify,
   ]);
 
   // Jump directly to a page & center on a specific frame (from Minimap / Pages Navigator)
@@ -4821,7 +4869,7 @@ function JarvisStudioWorkspace() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#070A12] text-slate-100 overflow-hidden">
+    <div className="dx-studio-shell h-screen w-screen flex flex-col bg-[#070A12] text-slate-100 overflow-hidden">
       {/* Top Studio Header Bar — Zero-Clipping Responsive Glassmorphic Bar + Jarvis Arc-Reactor DesignX Logo */}
       <header className="dx-studio-header min-h-12 h-auto py-1.5 px-2 bg-[#090D19]/95 backdrop-blur-xl flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5 shrink-0 z-40">
         {/* Zone 1: Left Panel Toggle + Jarvis Arc-Reactor DesignX Logo & Editable Project Title */}
@@ -5244,6 +5292,44 @@ function JarvisStudioWorkspace() {
             }}
           >
             <QrCode className="w-3.5 h-3.5" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Open-Source AI Model Hub"
+            definition="Browse and run FLUX, SDXL, Wan 2.2, TRELLIS 3D, RMBG, Whisper, Qwen & DeepSeek via Cloud, Ollama, or ComfyUI."
+            variant="cyan"
+            active={modelHubOpen}
+            tooltipAlign="right"
+            onClick={() => setModelHubOpen(true)}
+          >
+            <Cpu className="w-3.5 h-3.5 text-cyan-200" />
+          </TopIconButton>
+
+          <TopIconButton
+            title="Design Version History"
+            definition="Save named project snapshots and restore any previous version with one click."
+            active={versionHistoryOpen}
+            tooltipAlign="right"
+            onClick={() => setVersionHistoryOpen(true)}
+          >
+            <Clock className="w-3.5 h-3.5 text-violet-300" />
+          </TopIconButton>
+
+          <TopIconButton
+            title={studioTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            definition="Toggle between Dark Studio and Light Studio workspace themes."
+            tooltipAlign="right"
+            onClick={() => {
+              const next = studioTheme === 'dark' ? 'light' : 'dark';
+              setStudioTheme(next);
+              notify(`Switched to ${next === 'light' ? 'Light' : 'Dark'} Mode`);
+            }}
+          >
+            {studioTheme === 'dark' ? (
+              <Sun className="w-3.5 h-3.5 text-amber-300" />
+            ) : (
+              <Moon className="w-3.5 h-3.5 text-indigo-300" />
+            )}
           </TopIconButton>
 
           <PWAInstallButton />
@@ -5871,6 +5957,54 @@ function JarvisStudioWorkspace() {
                 onToggleTimeline={() => setTimelineOpen((v) => !v)}
                 timelineOpen={timelineOpen}
                 onExtendScrollSection={handleExtendScrollSection}
+                onOpenSideEditor={(fId, eId, tab) => {
+                  setSelectedFrameId(fId);
+                  setSelectedElementId(eId);
+                  setSelectedElementIds([eId]);
+                  setSideEditorTab(tab);
+                  setFrameCodeWriteId(null);
+                  setSideEditorOpen(true);
+                }}
+                onOpenFrameCodeWrite={(fId) => {
+                  setSelectedFrameId(fId);
+                  setSideEditorOpen(false);
+                  setFrameCodeWriteId(fId);
+                }}
+                onSetMultiSelect={(fId, ids) => {
+                  setSelectedFrameId(fId);
+                  setSelectedElementIds(ids);
+                  setSelectedElementId(ids[0] || null);
+                }}
+                onCutSelected={() => {
+                  if (!selectedFrameId || !selectedElementId) return;
+                  handleCopyElement(selectedFrameId, selectedElementId);
+                  const targets = selectedElementIds.length > 1 ? selectedElementIds : [selectedElementId];
+                  targets.forEach((tid) => handleDeleteElement(selectedFrameId, tid));
+                  setSelectedElementIds([]);
+                  setSelectedElementId(null);
+                  notify(`Cut ${targets.length} item(s)`);
+                }}
+                onDeleteSelected={() => {
+                  if (!selectedFrameId) return;
+                  const targets = selectedElementIds.length > 1 ? selectedElementIds : selectedElementId ? [selectedElementId] : [];
+                  targets.forEach((tid) => handleDeleteElement(selectedFrameId, tid));
+                  setSelectedElementIds([]);
+                  setSelectedElementId(null);
+                  notify(`Deleted ${targets.length} item(s)`);
+                }}
+                onCopyStyle={(el) => {
+                  setCopiedStyle({ ...el.style });
+                  notify(`Copied style from "${el.name}"`);
+                }}
+                onPasteStyle={() => {
+                  if (!copiedStyle || !selectedFrameId) return;
+                  const targets = selectedElementIds.length > 1 ? selectedElementIds : selectedElementId ? [selectedElementId] : [];
+                  targets.forEach((tid) =>
+                    handleUpdateElement(selectedFrameId, tid, { style: { ...copiedStyle } }, true)
+                  );
+                  notify(`Pasted style onto ${targets.length} item(s)`);
+                }}
+                hasCopiedStyle={Boolean(copiedStyle)}
               />
 
               {/* Collapsible Entrance Effect & Page Transition Timeline Drawer */}
@@ -5916,25 +6050,76 @@ function JarvisStudioWorkspace() {
           )}
         </div>
 
-        {/* Collapsible Right Properties / Prototype / Inspect Sidebar */}
-        <RightInspectorPanel
-          isOpen={rightPanelOpen}
-          onClose={() => setRightPanelOpen(false)}
-          activeTab={rightTab}
-          onTabChange={setRightTab}
-          page={activePage}
-          selectedFrame={selectedFrame}
-          selectedElement={selectedElement}
-          selectedConnection={selectedConnection}
-          onUpdateFrame={handleUpdateFrame}
-          onUpdateElement={handleUpdateElement}
-          onCreateConnection={handleCreateConnection}
-          onUpdateConnection={handleUpdateConnection}
-          onDeleteConnection={handleDeleteConnection}
-          onReplayAnimation={() => setAnimationTick((t) => t + 1)}
-          onOpenCodeStudio={() => setCodeStudioOpen(true)}
-          onGenerateElementBgImage={handleGenerateElementBgImage}
-        />
+        {/* Collapsible Right Properties / Canva Side Editor / Frame Write Code Sidebar */}
+        {frameCodeWriteId ? (
+          <FrameCodeWriteSidebar
+            isOpen
+            frame={activePage.frames.find((f) => f.id === frameCodeWriteId) || selectedFrame}
+            importedCode={activePage.importedCode || null}
+            onClose={() => setFrameCodeWriteId(null)}
+            onApplyLiveCode={(fId, nextMeta) => {
+              updateActivePage(
+                (p) => ({
+                  ...p,
+                  importedCode: nextMeta,
+                  frames: p.frames.map((fr) =>
+                    fr.id === fId ? { ...fr, liveCodePreview: true } : fr
+                  ),
+                }),
+                true
+              );
+            }}
+            onOpenFolderImport={() => {
+              setFolderSimMeta(activePage.importedCode || null);
+              setFolderImportOpen(true);
+            }}
+            onNotify={notify}
+          />
+        ) : sideEditorOpen && selectedElement && selectedFrame ? (
+          <CanvaSideEditorPanel
+            isOpen
+            activeTab={sideEditorTab}
+            onTabChange={setSideEditorTab}
+            onClose={() => setSideEditorOpen(false)}
+            frame={selectedFrame}
+            element={selectedElement}
+            onUpdateElement={handleUpdateElement}
+            onReorderElementZ={handleReorderElementZ}
+            onCopyStyle={(el) => {
+              setCopiedStyle({ ...el.style });
+              notify(`Copied style from "${el.name}"`);
+            }}
+            onPasteStyle={() => {
+              if (!copiedStyle || !selectedFrameId) return;
+              const targets = selectedElementIds.length > 1 ? selectedElementIds : selectedElementId ? [selectedElementId] : [];
+              targets.forEach((tid) =>
+                handleUpdateElement(selectedFrameId, tid, { style: { ...copiedStyle } }, true)
+              );
+              notify(`Pasted style onto ${targets.length} item(s)`);
+            }}
+            hasCopiedStyle={Boolean(copiedStyle)}
+            onNotify={notify}
+          />
+        ) : (
+          <RightInspectorPanel
+            isOpen={rightPanelOpen}
+            onClose={() => setRightPanelOpen(false)}
+            activeTab={rightTab}
+            onTabChange={setRightTab}
+            page={activePage}
+            selectedFrame={selectedFrame}
+            selectedElement={selectedElement}
+            selectedConnection={selectedConnection}
+            onUpdateFrame={handleUpdateFrame}
+            onUpdateElement={handleUpdateElement}
+            onCreateConnection={handleCreateConnection}
+            onUpdateConnection={handleUpdateConnection}
+            onDeleteConnection={handleDeleteConnection}
+            onReplayAnimation={() => setAnimationTick((t) => t + 1)}
+            onOpenCodeStudio={() => setCodeStudioOpen(true)}
+            onGenerateElementBgImage={handleGenerateElementBgImage}
+          />
+        )}
       </div>
 
       {/* Top-Right Pure Glowing Flowing Live Jarvis Voice Orb with Orbital Stage Checkboxes */}
@@ -6540,6 +6725,32 @@ function JarvisStudioWorkspace() {
         onOpenMcpServer={() => setMcpModalOpen(true)}
         onOpenUserGuide={() => setUserGuideOpen(true)}
         onAIPrefsChange={(next) => setActiveAiEngine(next.engine)}
+        onNotify={notify}
+      />
+
+      {/* Open-Source AI Model Hub Modal */}
+      <OpenSourceModelHubModal
+        isOpen={modelHubOpen}
+        onClose={() => setModelHubOpen(false)}
+        onNotify={notify}
+        onInsertElement={(type, partial) => handleAddElement(type, partial)}
+      />
+
+      {/* Design Version History Modal */}
+      <VersionHistoryModal
+        isOpen={versionHistoryOpen}
+        onClose={() => setVersionHistoryOpen(false)}
+        project={project}
+        onRestoreProject={(restored, snapLabel) => {
+          setProject(restored);
+          const firstPage = restored.pages[0];
+          if (firstPage) {
+            setSelectedFrameId(firstPage.frames[0]?.id || null);
+            setSelectedElementId(null);
+            setSelectedElementIds([]);
+          }
+          notify(`Restored version "${snapLabel}"`);
+        }}
         onNotify={notify}
       />
 

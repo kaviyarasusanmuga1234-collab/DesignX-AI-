@@ -108,6 +108,7 @@ export type ElementType =
   | 'slider'
   | 'gallery'
   | 'lottie'
+  | 'model3d'
   | 'code-element'
   | 'container';
 
@@ -583,6 +584,21 @@ export interface ElementProps {
   musicTrackId?: string;
   audioTrimStart?: number;
   audioTrimEnd?: number;
+  // Interactive 3D Component Studio (Three.js / WebGL)
+  model3dShape?: 'torus-knot' | 'cube' | 'sphere' | 'pyramid' | 'cylinder' | 'ring' | 'icosahedron' | 'laptop' | 'phone';
+  model3dColor?: string;
+  model3dEmissive?: string;
+  model3dMetalness?: number;
+  model3dRoughness?: number;
+  model3dWireframe?: boolean;
+  model3dAutoRotate?: boolean;
+  model3dSpeed?: number;
+  model3dLightPreset?: 'studio' | 'neon' | 'sunset' | 'rim';
+  model3dRotX?: number;
+  model3dRotY?: number;
+  model3dRotZ?: number;
+  model3dScale?: number;
+  model3dFileName?: string;
 }
 
 export interface ImportedLibraryItem {

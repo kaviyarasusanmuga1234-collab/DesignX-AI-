@@ -195,6 +195,14 @@ interface InfiniteCanvasProps {
   onUpdateImportedMeta?: (patch: Partial<ImportedCodebaseMeta>) => void;
   liveLinkEditActive?: boolean;
   onToggleLiveLinkEdit?: () => void;
+  onOpenSideEditor?: (frameId: string, elementId: string, tab: 'edit' | 'position' | 'size' | 'script' | 'bg-remove') => void;
+  onOpenFrameCodeWrite?: (frameId: string) => void;
+  onSetMultiSelect?: (frameId: string, elementIds: string[]) => void;
+  onCutSelected?: () => void;
+  onDeleteSelected?: () => void;
+  onCopyStyle?: (el: DesignElement) => void;
+  onPasteStyle?: () => void;
+  hasCopiedStyle?: boolean;
 }
 
 type DragState =
@@ -249,6 +257,16 @@ type DragState =
       startCanvasY: number;
       currCanvasX: number;
       currCanvasY: number;
+    }
+  | {
+      kind: 'marquee';
+      frameId: string;
+      startX: number;
+      startY: number;
+      currX: number;
+      currY: number;
+      originClientX: number;
+      originClientY: number;
     };
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
@@ -312,6 +330,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onUpdateImportedMeta,
   liveLinkEditActive,
   onToggleLiveLinkEdit,
+  onOpenSideEditor,
+  onOpenFrameCodeWrite,
+  onSetMultiSelect,
+  onCutSelected,
+  onDeleteSelected,
+  onCopyStyle,
+  onPasteStyle,
+  hasCopiedStyle,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const bgImgInputRef = useRef<HTMLInputElement>(null);
@@ -546,6 +572,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           x: dragState.origPanX + (e.clientX - dragState.startX),
           y: dragState.origPanY + (e.clientY - dragState.startY),
         });
+      } else if (dragState.kind === 'marquee') {
+        setDragState({
+          ...dragState,
+          currX: dragState.startX + (e.clientX - dragState.originClientX) / zoom,
+          currY: dragState.startY + (e.clientY - dragState.originClientY) / zoom,
+        });
       } else if (dragState.kind === 'move-frame') {
         const dx = (e.clientX - dragState.startX) / zoom;
         const dy = (e.clientY - dragState.startY) / zoom;
@@ -761,6 +793,28 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               { x: el.x, y: el.y, width: el.width, height: el.height, rotation: el.rotation },
               true
             );
+          }
+        }
+      } else if (dragState.kind === 'marquee') {
+        const minX = Math.min(dragState.startX, dragState.currX);
+        const maxX = Math.max(dragState.startX, dragState.currX);
+        const minY = Math.min(dragState.startY, dragState.currY);
+        const maxY = Math.max(dragState.startY, dragState.currY);
+        const fr = page.frames.find((f) => f.id === dragState.frameId);
+        if (fr && maxX - minX > 6 && maxY - minY > 6) {
+          const hitIds = fr.elements
+            .filter(
+              (el) =>
+                el.visible &&
+                el.x < maxX &&
+                el.x + el.width > minX &&
+                el.y < maxY &&
+                el.y + el.height > minY
+            )
+            .map((el) => el.id);
+          if (hitIds.length && onSetMultiSelect) {
+            onSetMultiSelect(fr.id, hitIds);
+            onNotify?.(`Selected ${hitIds.length} objects`);
           }
         }
       }
@@ -1922,6 +1976,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         onSelectConnection(null);
                         setContextMenu(null);
                         setEditingTextId(null);
+                        if (e.button === 0 && !spacePressed && !(page.importedCode && frame.liveCodePreview)) {
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          const localX = (e.clientX - rect.left) / zoom;
+                          const localY = (e.clientY - rect.top) / zoom;
+                          setDragState({
+                            kind: 'marquee',
+                            frameId: frame.id,
+                            startX: localX,
+                            startY: localY,
+                            currX: localX,
+                            currY: localY,
+                            originClientX: e.clientX,
+                            originClientY: e.clientY,
+                          });
+                        }
                       }}
                       onWheel={(e) => {
                         if (e.ctrlKey || e.metaKey) return;
@@ -2136,6 +2205,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             }}
                           />
                         </div>
+                      )}
+
+                      {/* Desktop Drag Marquee Selection Box */}
+                      {dragState?.kind === 'marquee' && dragState.frameId === frame.id && (
+                        <div
+                          className="pointer-events-none absolute z-50 border border-cyan-400 bg-cyan-400/15 rounded-sm"
+                          style={{
+                            left: Math.min(dragState.startX, dragState.currX),
+                            top: Math.min(dragState.startY, dragState.currY),
+                            width: Math.abs(dragState.currX - dragState.startX),
+                            height: Math.abs(dragState.currY - dragState.startY),
+                          }}
+                        />
                       )}
 
                       {/* Elements Layer */}
@@ -3088,6 +3170,31 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             >
 
               <div className="p-3 space-y-2.5 max-h-[78vh] overflow-y-auto">
+                {/* Canva-Style Side Editor Bar Launchers */}
+                {onOpenSideEditor && (
+                  <div className="grid grid-cols-5 gap-1 pb-2 border-b border-white/10">
+                    {([
+                      { id: 'edit', label: 'Edit', cls: 'from-violet-600/40 to-cyan-600/35 text-white border-cyan-400/40' },
+                      { id: 'position', label: 'Position', cls: 'bg-white/8 text-cyan-200 border-white/15' },
+                      { id: 'size', label: 'Size', cls: 'bg-white/8 text-violet-200 border-white/15' },
+                      { id: 'script', label: 'Code', cls: 'bg-white/8 text-amber-200 border-white/15' },
+                      { id: 'bg-remove', label: 'BG Cut', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35' },
+                    ] as const).map((act) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => {
+                          onOpenSideEditor(ctxFrame.id, ctxEl.id, act.id);
+                          setContextMenu(null);
+                        }}
+                        className={`py-1.5 rounded-lg bg-gradient-to-b border text-[9.5px] font-bold hover:brightness-125 cursor-pointer ${act.cls}`}
+                      >
+                        {act.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {/* Isolated Per-Component Undo / Redo Bar (NEVER affects any other component!) */}
                 {onElementUndo && onElementRedo && (
                   <div className="p-2 rounded-xl bg-[#090F22] border border-cyan-500/25 space-y-1.5">
@@ -5889,6 +5996,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             >
 
               <div className="p-3 space-y-2.5 max-h-[80vh] overflow-y-auto">
+                {/* Blank Frame Write Code (Live HTML / CSS / JS / React Preview) */}
+                {onOpenFrameCodeWrite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenFrameCodeWrite(ctxFrame.id);
+                      setContextMenu(null);
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 hover:brightness-110 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>Write Code (Live HTML / React Preview)</span>
+                  </button>
+                )}
+
                 {/* Frame-Only Undo / Redo */}
                 {onFrameUndo && onFrameRedo && (
                   <div className="flex items-center gap-1.5">
@@ -6261,6 +6383,56 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </MovableContextPopup>
           );
         })()}
+
+      {/* Floating Multi-Select Action Bar (Cut / Copy / Paste / Delete / Copy Style) */}
+      {selectedFrameId && selectedElementIds.length > 1 && (
+        <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-40 px-3 py-2 rounded-2xl bg-[#0C1326]/95 border border-cyan-400/50 shadow-2xl backdrop-blur-xl flex items-center gap-1.5 text-xs">
+          <span className="px-2 py-0.5 rounded-lg bg-cyan-500/20 text-cyan-200 font-bold text-[11px]">
+            {selectedElementIds.length} Selected
+          </span>
+          {onCutSelected && (
+            <button type="button" onClick={onCutSelected} className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-amber-500/25 text-slate-100 font-semibold">
+              Cut
+            </button>
+          )}
+          {onCopyElement && selectedElementId && (
+            <button type="button" onClick={() => onCopyElement(selectedFrameId, selectedElementId)} className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-violet-500/30 text-slate-100 font-semibold">
+              Copy
+            </button>
+          )}
+          {onPasteElement && hasClipboard && (
+            <button type="button" onClick={onPasteElement} className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-cyan-500/25 text-cyan-200 font-semibold">
+              Paste
+            </button>
+          )}
+          {onCopyStyle && selectedElementId && (() => {
+            const fr = page.frames.find((f) => f.id === selectedFrameId);
+            const el = fr?.elements.find((x) => x.id === selectedElementId);
+            return el ? (
+              <button type="button" onClick={() => onCopyStyle(el)} className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-violet-500/30 text-violet-200 font-semibold">
+                Copy Style
+              </button>
+            ) : null;
+          })()}
+          {hasCopiedStyle && onPasteStyle && (
+            <button type="button" onClick={onPasteStyle} className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 text-cyan-100 font-semibold">
+              Paste Style
+            </button>
+          )}
+          {onDeleteSelected && (
+            <button type="button" onClick={onDeleteSelected} className="px-2.5 py-1 rounded-lg bg-rose-500/25 hover:bg-rose-500/45 text-rose-100 font-semibold">
+              Delete
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSelectElement(selectedFrameId, null)}
+            className="px-2 py-1 rounded-lg text-slate-400 hover:text-white"
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {/* Interactive Image Crop Modal for canvas image elements */}
       <ImageCropModal

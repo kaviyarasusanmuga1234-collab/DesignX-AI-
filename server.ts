@@ -53,6 +53,163 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+function isSafeModelEndpoint(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === 'api-inference.huggingface.co' ||
+      host === 'router.huggingface.co'
+    );
+  } catch {
+    return false;
+  }
+}
+
+app.post('/api/models/ping', async (req, res) => {
+  const runtime = typeof req.body?.runtime === 'string' ? req.body.runtime : '';
+  const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+  if (!rawUrl || !isSafeModelEndpoint(rawUrl)) {
+    res.status(400).json({
+      ok: false,
+      message: 'Only localhost (Ollama/ComfyUI) or Hugging Face Inference endpoints are allowed.',
+    });
+    return;
+  }
+  try {
+    const base = rawUrl.replace(/\/+$/, '');
+    const probeUrl =
+      runtime === 'local-ollama'
+        ? `${base}/api/tags`
+        : runtime === 'comfyui'
+          ? `${base}/system_stats`
+          : base;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3500);
+    const resp = await fetch(probeUrl, { method: 'GET', signal: ctrl.signal });
+    clearTimeout(timer);
+    if (resp.ok || resp.status === 401 || resp.status === 404) {
+      res.json({
+        ok: true,
+        status: resp.status,
+        message: `${runtime} endpoint reachable (HTTP ${resp.status}).`,
+      });
+      return;
+    }
+    res.json({ ok: false, status: resp.status, message: `${runtime} returned HTTP ${resp.status}.` });
+  } catch {
+    res.json({
+      ok: false,
+      message: `Cannot reach ${runtime} at ${rawUrl}. Make sure the service is running locally.`,
+    });
+  }
+});
+
+app.post('/api/models/run', async (req, res) => {
+  const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+  const modelName = typeof req.body?.modelName === 'string' ? req.body.modelName.trim() : 'AI Model';
+  const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId.trim() : '';
+  const category = typeof req.body?.category === 'string' ? req.body.category.trim() : 'assistant';
+  const runtime = typeof req.body?.runtime === 'string' ? req.body.runtime.trim() : 'studio-cloud';
+  const ollamaUrl = typeof req.body?.ollamaUrl === 'string' ? req.body.ollamaUrl.trim() : 'http://localhost:11434';
+  const aspect = typeof req.body?.aspect === 'string' ? req.body.aspect.trim() : '1:1';
+
+  if (!prompt || prompt.length > 4000) {
+    res.status(400).json({ error: 'Please provide a prompt (1–4000 characters).' });
+    return;
+  }
+
+  // 1. Local Ollama route for assistant/text models
+  if (runtime === 'local-ollama') {
+    if (!isSafeModelEndpoint(ollamaUrl)) {
+      res.status(400).json({ error: 'Ollama URL must point to localhost / 127.0.0.1.' });
+      return;
+    }
+    try {
+      const ollamaModel = modelId.includes('deepseek')
+        ? 'deepseek-coder-v2'
+        : modelId.includes('qwen3')
+          ? 'qwen3:8b'
+          : modelId.includes('qwen')
+            ? 'qwen2.5-coder:14b'
+            : 'llama3.2';
+      const base = ollamaUrl.replace(/\/+$/, '');
+      const resp = await fetch(`${base}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: ollamaModel, prompt, stream: false }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { response?: string };
+        res.json({
+          outputType: 'text',
+          outputText: (data.response || '').trim() || `No output returned by ${ollamaModel}.`,
+        });
+        return;
+      }
+      res.status(502).json({ error: `Ollama returned HTTP ${resp.status}. Pull ${ollamaModel} first.` });
+      return;
+    } catch {
+      res.status(503).json({ error: `Local Ollama not reachable at ${ollamaUrl}. Switch runtime to Studio Cloud AI or start Ollama.` });
+      return;
+    }
+  }
+
+  // 2. ComfyUI guidance response when local server is requested
+  if (runtime === 'comfyui') {
+    res.status(400).json({
+      error: `Direct ComfyUI graph submission requires your local ComfyUI workflow JSON running on port 8188. Test connection in Runtimes or switch to Studio Cloud AI for instant output.`,
+    });
+    return;
+  }
+
+  // 3. Studio Cloud AI (server-side Gemini proxy)
+  const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  if (!apiKey) {
+    res.status(503).json({
+      error: 'Cloud AI API key is not configured on this server. Use Local Ollama or configure GEMINI_API_KEY.',
+    });
+    return;
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    if (category === 'image-gen' || category === 'image-edit' || category === 'upscale') {
+      const dims =
+        aspect === '16:9' ? '16:9 widescreen' : aspect === '9:16' ? '9:16 vertical' : aspect === '4:3' ? '4:3 landscape' : '1:1 square';
+      const svgRes = await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: `Create a rich, modern, high-craft SVG artwork (${dims}, viewBox="0 0 800 800" or matching aspect) styled after ${modelName} for the prompt: "${prompt}". Use sleek linear/radial gradients, layered geometric shapes, glowing highlights, and clean vector polish. Return ONLY raw <svg>...</svg> markup with no markdown fences.`,
+      });
+      const raw = (svgRes.text || '').replace(/```svg|```xml|```/g, '').trim();
+      const svgStart = raw.indexOf('<svg');
+      const svgEnd = raw.lastIndexOf('</svg>');
+      if (svgStart >= 0 && svgEnd > svgStart) {
+        const svg = raw.slice(svgStart, svgEnd + 6);
+        const dataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        res.json({ outputType: 'image', outputUrl: dataUrl, outputText: `Vector visual styled after ${modelName}` });
+        return;
+      }
+      res.json({ outputType: 'text', outputText: raw || 'Generated prompt plan.' });
+      return;
+    }
+
+    const textRes = await ai.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: `You are acting inside the Open-Source AI Model Hub using the workflow profile of "${modelName}" (${category}). Fulfill this user request concisely, practically, and cleanly (if code, provide ready-to-use React/Tailwind; if audio/video/bg-removal, provide a concise actionable creative plan):\n\n${prompt}`,
+    });
+    res.json({
+      outputType: 'text',
+      outputText: (textRes.text || '').trim() || 'Completed request.',
+    });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Studio AI generation failed.' });
+  }
+});
+
 function detectSourceLanguageCode(text: string): string {
   if (/[\u0B80-\u0BFF]/.test(text)) return 'ta';
   if (/[\u0900-\u097F]/.test(text)) return 'hi';

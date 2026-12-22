@@ -51,6 +51,24 @@
   background-size: 24px 24px;
 }
 
+/* Studio Light Mode Toggle Support */
+html[data-studio-theme="light"] body {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+html[data-studio-theme="light"] .dx-studio-shell {
+  filter: invert(0.91) hue-rotate(180deg);
+}
+
+html[data-studio-theme="light"] .dx-studio-shell img,
+html[data-studio-theme="light"] .dx-studio-shell video,
+html[data-studio-theme="light"] .dx-studio-shell canvas,
+html[data-studio-theme="light"] .dx-studio-shell iframe,
+html[data-studio-theme="light"] .dx-studio-no-invert {
+  filter: invert(1) hue-rotate(180deg);
+}
+
 /* Built-in DesignX AI Animation Keyframes */
 @keyframes dx-fade-in {
   from { opacity: 0; }

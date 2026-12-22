@@ -26,6 +26,7 @@ import { soundSynthEngine } from '../utils/soundSynthEngine';
 import { computeOutlineStrokeRgba, loadFontSafely } from '../data/fontsCatalog500';
 import { findSoundById } from '../data/soundLibrary1000';
 import { buildIframeFontLink } from '../utils/socialCodeEditor';
+import { Model3DRenderer } from './Model3DRenderer';
 
 const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   Sparkles,
@@ -1606,6 +1607,9 @@ export const CanvasElementRenderer: React.FC<CanvasElementRendererProps> = ({
             <span className="text-xs font-semibold text-violet-200">{p.text || 'Motion Layer'}</span>
           </div>
         );
+
+      case 'model3d':
+        return <Model3DRenderer element={element} isPreview={isPreview} />;
 
       case 'container':
         return (

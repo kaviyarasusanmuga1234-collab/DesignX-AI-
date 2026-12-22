@@ -220,6 +220,198 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                 />
               )}
 
+              {selectedElement.type === 'model3d' && (
+                <div className="p-2.5 rounded-xl bg-[#0F162B] border border-cyan-400/35 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-cyan-200">3D Component Studio</span>
+                    <span className="text-[9px] text-slate-400">Three.js WebGL</span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      ['torus-knot', 'Knot'],
+                      ['cube', 'Cube'],
+                      ['sphere', 'Sphere'],
+                      ['pyramid', 'Pyramid'],
+                      ['cylinder', 'Cyl'],
+                      ['ring', 'Ring'],
+                      ['icosahedron', 'Crystal'],
+                      ['laptop', 'Laptop'],
+                      ['phone', 'Phone'],
+                    ] as const).map(([val, lbl]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dShape: val },
+                          })
+                        }
+                        className={`py-1 rounded text-[10px] font-semibold border ${
+                          (selectedElement.props.model3dShape || 'torus-knot') === val
+                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-100'
+                            : 'bg-[#090D1A] border-[#1E2744] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[9px] text-slate-400">Base Color</span>
+                      <input
+                        type="color"
+                        value={selectedElement.props.model3dColor || '#8B5CF6'}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dColor: e.target.value },
+                          })
+                        }
+                        className="w-full h-6 rounded bg-transparent cursor-pointer"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[9px] text-slate-400">Emissive Glow</span>
+                      <input
+                        type="color"
+                        value={selectedElement.props.model3dEmissive || '#22D3EE'}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dEmissive: e.target.value },
+                          })
+                        }
+                        className="w-full h-6 rounded bg-transparent cursor-pointer"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(['studio', 'neon', 'sunset', 'rim'] as const).map((lp) => (
+                      <button
+                        key={lp}
+                        type="button"
+                        onClick={() =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dLightPreset: lp },
+                          })
+                        }
+                        className={`py-1 rounded text-[9px] font-semibold capitalize border ${
+                          (selectedElement.props.model3dLightPreset || 'neon') === lp
+                            ? 'bg-violet-600/40 border-violet-400 text-white'
+                            : 'bg-[#090D1A] border-[#1E2744] text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {lp}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[10px]">
+                    <label className="space-y-0.5">
+                      <span className="text-slate-400">Metal {(selectedElement.props.model3dMetalness ?? 0.65).toFixed(1)}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={selectedElement.props.model3dMetalness ?? 0.65}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dMetalness: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full h-1 accent-cyan-400"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-slate-400">Rough {(selectedElement.props.model3dRoughness ?? 0.22).toFixed(1)}</span>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={1}
+                        step={0.05}
+                        value={selectedElement.props.model3dRoughness ?? 0.22}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dRoughness: Number(e.target.value) },
+                          })
+                        }
+                        className="w-full h-1 accent-violet-400"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(selectedFrame.id, selectedElement.id, {
+                          props: {
+                            ...selectedElement.props,
+                            model3dAutoRotate: selectedElement.props.model3dAutoRotate === false,
+                          },
+                        })
+                      }
+                      className={`flex-1 py-1 rounded border font-semibold ${
+                        selectedElement.props.model3dAutoRotate !== false
+                          ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                          : 'bg-[#090D1A] border-[#1E2744] text-slate-400'
+                      }`}
+                    >
+                      Auto-Rotate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(selectedFrame.id, selectedElement.id, {
+                          props: {
+                            ...selectedElement.props,
+                            model3dWireframe: !selectedElement.props.model3dWireframe,
+                          },
+                        })
+                      }
+                      className={`flex-1 py-1 rounded border font-semibold ${
+                        selectedElement.props.model3dWireframe
+                          ? 'bg-pink-500/20 border-pink-400/50 text-pink-200'
+                          : 'bg-[#090D1A] border-[#1E2744] text-slate-400'
+                      }`}
+                    >
+                      Wireframe
+                    </button>
+                  </div>
+                  <label className="block space-y-0.5 text-[10px]">
+                    <span className="text-slate-400">
+                      Scale {(selectedElement.props.model3dScale ?? 1).toFixed(2)}× · Speed {(selectedElement.props.model3dSpeed ?? 1).toFixed(1)}×
+                    </span>
+                    <div className="flex gap-2">
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={1.8}
+                        step={0.05}
+                        value={selectedElement.props.model3dScale ?? 1}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dScale: Number(e.target.value) },
+                          })
+                        }
+                        className="flex-1 h-1 accent-cyan-400"
+                      />
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={3}
+                        step={0.1}
+                        value={selectedElement.props.model3dSpeed ?? 1}
+                        onChange={(e) =>
+                          onUpdateElement(selectedFrame.id, selectedElement.id, {
+                            props: { ...selectedElement.props, model3dSpeed: Number(e.target.value) },
+                          })
+                        }
+                        className="flex-1 h-1 accent-violet-400"
+                      />
+                    </div>
+                  </label>
+                </div>
+              )}
+
               {selectedElement.type !== 'button' && (
                 <button
                   type="button"
@@ -2081,6 +2273,32 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
                   <span>Download</span>
                 </button>
               </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetFrame = selectedFrame || page.frames[0];
+                    if (!targetFrame) return;
+                    const blob = new Blob([JSON.stringify(targetFrame, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${targetFrame.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'frame'}.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="py-1.5 px-2 rounded-lg bg-[#11172A] hover:bg-[#192340] border border-[#1E2744] text-[10.5px] font-medium text-cyan-200"
+                >
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="py-1.5 px-2 rounded-lg bg-[#11172A] hover:bg-[#192340] border border-[#1E2744] text-[10.5px] font-medium text-violet-200"
+                >
+                  Print / PDF
+                </button>
+              </div>
             </div>
           </>
         )}
@@ -2265,18 +2483,17 @@ export const RightInspectorPanel: React.FC<RightInspectorPanelProps> = ({
           </div>
         )}
 
-        {/* Inspect CSS / Specs Tab */}
-        {activeTab === 'inspect' && (
-          <div className="space-y-3">
-            <div className="text-xs font-semibold text-white">Live CSS Properties</div>
-            {selectedElement ? (
-              <pre className="p-3 rounded-xl bg-[#070A12] border border-[#1E2744] text-[11px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
-{`/* ${selectedElement.name} */
+        {/* Inspect CSS / Tailwind / JSX Tab */}
+        {activeTab === 'inspect' && (() => {
+          const cssSnippet = selectedElement
+            ? `/* ${selectedElement.name} */
 position: absolute;
 left: ${Math.round(selectedElement.x)}px;
 top: ${Math.round(selectedElement.y)}px;
 width: ${Math.round(selectedElement.width)}px;
 height: ${Math.round(selectedElement.height)}px;
+opacity: ${selectedElement.opacity ?? 1};
+transform: rotate(${selectedElement.rotation ?? 0}deg);
 border-radius: ${
   selectedElement.style.useIndividualRadius
     ? `${selectedElement.style.corners.tl}px ${selectedElement.style.corners.tr}px ${selectedElement.style.corners.br}px ${selectedElement.style.corners.bl}px`
@@ -2289,18 +2506,70 @@ background: ${
       ? 'transparent'
       : selectedElement.style.gradient
 };
-font-family: '${selectedElement.style.fontFamily}';
+font-family: '${selectedElement.style.fontFamily}', sans-serif;
 font-size: ${selectedElement.style.fontSize}px;
 font-weight: ${selectedElement.style.fontWeight};
-color: ${selectedElement.style.color};`}
-              </pre>
-            ) : (
-              <div className="text-xs text-slate-400">
-                Select any layer to inspect live CSS measurements and tokens.
+color: ${selectedElement.style.color};`
+            : '';
+          const jsxSnippet = selectedElement
+            ? `<div
+  className="absolute"
+  style={{
+    left: ${Math.round(selectedElement.x)},
+    top: ${Math.round(selectedElement.y)},
+    width: ${Math.round(selectedElement.width)},
+    height: ${Math.round(selectedElement.height)},
+    borderRadius: ${selectedElement.style.borderRadius},
+    background: '${selectedElement.style.fillType === 'solid' ? selectedElement.style.backgroundColor : selectedElement.style.fillType === 'none' ? 'transparent' : selectedElement.style.gradient}',
+    color: '${selectedElement.style.color}',
+    fontFamily: "'${selectedElement.style.fontFamily}', sans-serif",
+    fontSize: ${selectedElement.style.fontSize},
+  }}
+>
+  ${selectedElement.props.text || selectedElement.name}
+</div>`
+            : '';
+          return (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-white">Live CSS Inspector</span>
+                {selectedElement && (
+                  <button
+                    type="button"
+                    onClick={() => navigator.clipboard?.writeText(cssSnippet)}
+                    className="px-2 py-0.5 rounded bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/40 text-[10px] font-semibold text-cyan-100"
+                  >
+                    Copy CSS
+                  </button>
+                )}
               </div>
-            )}
-          </div>
-        )}
+              {selectedElement ? (
+                <>
+                  <pre className="p-3 rounded-xl bg-[#070A12] border border-[#1E2744] text-[10.5px] font-mono text-cyan-200 overflow-x-auto leading-relaxed">
+                    {cssSnippet}
+                  </pre>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">Live React JSX</span>
+                    <button
+                      type="button"
+                      onClick={() => navigator.clipboard?.writeText(jsxSnippet)}
+                      className="px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/40 text-[10px] font-semibold text-violet-100"
+                    >
+                      Copy JSX
+                    </button>
+                  </div>
+                  <pre className="p-3 rounded-xl bg-[#070A12] border border-[#1E2744] text-[10.5px] font-mono text-violet-200 overflow-x-auto leading-relaxed">
+                    {jsxSnippet}
+                  </pre>
+                </>
+              ) : (
+                <div className="text-xs text-slate-400">
+                  Select any layer to inspect live CSS measurements, React JSX, and design tokens.
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Bottom Pinned Convert to Code CTA */}
