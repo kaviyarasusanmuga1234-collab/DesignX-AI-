@@ -35,6 +35,7 @@ import { getAllFontEntries, loadFontSafely, recordRecentFont } from '../data/fon
 import { TEXT_EFFECTS_140 } from '../data/textEffects140';
 import { executeElementCustomScript } from '../utils/inputValidation';
 import { SocialComponentEditor } from './SocialComponentEditor';
+import { createEdgeToEdgeMotionPoints, EdgePathPreset } from '../utils/motionPathEngine';
 
 export type CanvaSideEditorTab = 'edit' | 'position' | 'size' | 'script' | 'bg-remove';
 
@@ -57,12 +58,64 @@ interface CanvaSideEditorPanelProps {
   onNotify: (msg: string) => void;
 }
 
-const SCRIPT_SNIPPETS = [
-  { label: 'Toast Alert', code: `toast('Clicked ${'{name}'}!');` },
-  { label: 'Open Link', code: `window.open('https://example.com', '_blank', 'noopener,noreferrer');` },
-  { label: 'Toggle Glow', code: `toast('Glow action triggered!');` },
-  { label: 'Counter +1', code: `const n = (window.__dxCount || 0) + 1;\nwindow.__dxCount = n;\ntoast('Count: ' + n);` },
-  { label: 'Confirm Msg', code: `toast('Action completed successfully!');` },
+type ScriptLangId = 'javascript' | 'python' | 'java' | 'react';
+
+const SCRIPT_LANG_META: {
+  id: ScriptLangId;
+  label: string;
+  short: string;
+  badge: string;
+  placeholder: string;
+  snippets: { label: string; code: string }[];
+}[] = [
+  {
+    id: 'javascript',
+    label: 'JavaScript',
+    short: 'JS',
+    badge: 'text-amber-300 border-amber-400/40 bg-amber-500/15',
+    placeholder: "toast('Hello from ' + ctx.element.name);",
+    snippets: [
+      { label: 'Toast Alert', code: `toast('Clicked {name}!');` },
+      { label: 'Counter +1', code: `const n = (window.__dxCount || 0) + 1;\nwindow.__dxCount = n;\ntoast('Count: ' + n);` },
+      { label: 'Navigate', code: `navigate('Home');` },
+    ],
+  },
+  {
+    id: 'python',
+    label: 'Python',
+    short: 'PY',
+    badge: 'text-sky-300 border-sky-400/40 bg-sky-500/15',
+    placeholder: `name = "{name}"\nprint(f"Clicked {name}!")`,
+    snippets: [
+      { label: 'Print Msg', code: `name = "{name}"\nprint(f"Hello from {name}!")` },
+      { label: 'Condition', code: `score = 95\nif score >= 90:\n  toast("Level Up: S-Rank!")` },
+      { label: 'Navigate', code: `toast("Opening screen...")\nnavigate("Home")` },
+    ],
+  },
+  {
+    id: 'java',
+    label: 'Java',
+    short: 'JAVA',
+    badge: 'text-orange-300 border-orange-400/40 bg-orange-500/15',
+    placeholder: `String item = "{name}";\nSystem.out.println("Clicked " + item);`,
+    snippets: [
+      { label: 'Println', code: `String title = "{name}";\nSystem.out.println("Running: " + title);` },
+      { label: 'Dialog', code: `JOptionPane.showMessageDialog(null, "Action from {name} complete!");` },
+      { label: 'Navigate', code: `System.out.println("Navigating...");\nnavigate("Home");` },
+    ],
+  },
+  {
+    id: 'react',
+    label: 'React',
+    short: 'JSX',
+    badge: 'text-cyan-300 border-cyan-400/40 bg-cyan-500/15',
+    placeholder: `export default function Action() {\n  const handleClick = () => toast('React action from {name}!');\n  return handleClick();\n}`,
+    snippets: [
+      { label: 'Handler', code: `export default function OnClick() {\n  toast('React component "{name}" triggered!');\n}` },
+      { label: 'State Sim', code: `const active = true;\ntoast('React state updated for {name}: ' + active);` },
+      { label: 'Route', code: `toast('React router navigating...');\nnavigate('Home');` },
+    ],
+  },
 ];
 
 function hexToRgbTuple(hex: string): [number, number, number] {
@@ -103,6 +156,7 @@ export const CanvaSideEditorPanel: React.FC<CanvaSideEditorPanelProps> = ({
   const [fontSearch, setFontSearch] = useState('');
   const [lockAspect, setLockAspect] = useState(true);
   const [scriptDraft, setScriptDraft] = useState('');
+  const [scriptLang, setScriptLang] = useState<ScriptLangId>('javascript');
   const [scriptStatus, setScriptStatus] = useState('');
 
   // Background removal & Color tracing state
@@ -122,6 +176,7 @@ export const CanvaSideEditorPanel: React.FC<CanvaSideEditorPanelProps> = ({
   useEffect(() => {
     if (element) {
       setScriptDraft(element.props.customScript || '');
+      setScriptLang(element.props.customScriptLanguage || 'javascript');
       setScriptStatus('');
     }
   }, [element?.id]);
@@ -391,7 +446,7 @@ export const CanvaSideEditorPanel: React.FC<CanvaSideEditorPanelProps> = ({
           { id: 'edit', label: 'Edit', icon: SlidersHorizontal },
           { id: 'position', label: 'Position', icon: Move },
           { id: 'size', label: 'Size', icon: Maximize2 },
-          { id: 'script', label: 'Code', icon: Code2 },
+          { id: 'script', label: 'Script', icon: Code2 },
           { id: 'bg-remove', label: 'BG Cut', icon: Eraser },
         ] as const).map((t) => {
           const Icon = t.icon;
@@ -695,6 +750,301 @@ export const CanvaSideEditorPanel: React.FC<CanvaSideEditorPanelProps> = ({
                 <option value="orbitalSpin">Orbital Spin</option>
                 <option value="neonPulse">Neon Pulse</option>
               </select>
+
+              {/* Clip Children Toggle for Box / Square / Container elements */}
+              {(element.type === 'rectangle' ||
+                element.type === 'container' ||
+                element.type === 'card') && (
+                <label className="flex items-center justify-between pt-2 border-t border-white/10 text-[11px] text-slate-200 cursor-pointer">
+                  <span>Clip Inside This Box (overflow hidden)</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(p.clipChildren)}
+                    onChange={(e) => updateProps({ clipChildren: e.target.checked })}
+                    className="accent-cyan-400"
+                  />
+                </label>
+              )}
+
+              {/* Drawn Motion Path (Animation Line) + Quick Edge-to-Edge Controls */}
+              <div className="mt-2 pt-2.5 border-t border-cyan-500/25 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-cyan-200">
+                    Animation Line {element.animation.motionPath ? `(${element.animation.motionPath.points.length} pts)` : '· Auto Edge Path'}
+                  </span>
+                  {element.animation.motionPath && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateAnim({
+                          motionPath: {
+                            ...element.animation.motionPath!,
+                            enabled: !element.animation.motionPath!.enabled,
+                          },
+                        })
+                      }
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                        element.animation.motionPath.enabled
+                          ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                          : 'bg-white/10 text-slate-400'
+                      }`}
+                    >
+                      {element.animation.motionPath.enabled ? 'Active' : 'Paused'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Edge-to-Edge 1-Click Path Builders */}
+                <div className="grid grid-cols-4 gap-1">
+                  {(
+                    [
+                      ['left-to-right', 'L → R'],
+                      ['right-to-left', 'R → L'],
+                      ['top-to-bottom', 'T → B'],
+                      ['s-curve', 'S-Curve'],
+                    ] as [EdgePathPreset, string][]
+                  ).map(([presetKey, label]) => (
+                    <button
+                      key={presetKey}
+                      type="button"
+                      onClick={() => {
+                        const pts = createEdgeToEdgeMotionPoints(
+                          frame.width,
+                          frame.height,
+                          element.width,
+                          element.height,
+                          element.y + element.height / 2,
+                          element.x + element.width / 2,
+                          presetKey
+                        );
+                        const isOneTime = presetKey !== 's-curve';
+                        updateAnim({
+                          motionPath: {
+                            enabled: true,
+                            points: pts,
+                            duration: element.animation.motionPath?.duration || 3,
+                            delay: element.animation.motionPath?.delay || 0,
+                            easing: element.animation.motionPath?.easing || 'ease-in-out',
+                            loop: !isOneTime,
+                            loopCount: isOneTime ? 1 : 'infinite',
+                            direction: 'normal',
+                            orientAlongPath: element.animation.motionPath?.orientAlongPath ?? (presetKey === 's-curve'),
+                            speedScale: element.animation.motionPath?.speedScale ?? 1,
+                            hideAtEnd: element.animation.motionPath?.hideAtEnd ?? false,
+                            clipToBoxId: element.animation.motionPath?.clipToBoxId,
+                          },
+                        });
+                        onNotify(`Applied ${label} path (line stays hidden)`);
+                      }}
+                      className="py-1 rounded bg-[#080D1B] hover:bg-cyan-500/20 border border-cyan-500/25 text-[10px] font-semibold text-cyan-100 cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {element.animation.motionPath && element.animation.motionPath.points.length >= 2 && (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Duration (sec)</span>
+                        <input
+                          type="number"
+                          min={0.2}
+                          max={60}
+                          step={0.5}
+                          value={element.animation.motionPath.duration}
+                          onChange={(e) =>
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                duration: Math.max(0.2, Math.min(60, Number(e.target.value) || 0.2)),
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Start Delay (sec)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={30}
+                          step={0.2}
+                          value={element.animation.motionPath.delay || 0}
+                          onChange={(e) =>
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                delay: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Looping</span>
+                        <select
+                          value={
+                            !element.animation.motionPath.loop
+                              ? 'off'
+                              : element.animation.motionPath.loopCount === 'infinite'
+                                ? 'infinite'
+                                : String(element.animation.motionPath.loopCount)
+                          }
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                loop: v !== 'off',
+                                loopCount: v === 'off' ? 1 : v === 'infinite' ? 'infinite' : Number(v),
+                              },
+                            });
+                          }}
+                          className="w-full px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                        >
+                          <option value="off">1× Once (Edge → Edge)</option>
+                          <option value="infinite">Infinite Loop (∞)</option>
+                          <option value="2">2 Loops</option>
+                          <option value="3">3 Loops</option>
+                          <option value="5">5 Loops</option>
+                        </select>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Easing Curve</span>
+                        <select
+                          value={element.animation.motionPath.easing || 'ease-in-out'}
+                          onChange={(e) =>
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                easing: e.target.value as 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out',
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                        >
+                          <option value="linear">Linear (Constant)</option>
+                          <option value="ease-in">Ease In</option>
+                          <option value="ease-out">Ease Out</option>
+                          <option value="ease-in-out">Smooth Ease In-Out</option>
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={element.animation.motionPath.direction}
+                        onChange={(e) =>
+                          updateAnim({
+                            motionPath: {
+                              ...element.animation.motionPath!,
+                              direction: e.target.value as 'normal' | 'reverse' | 'alternate',
+                            },
+                          })
+                        }
+                        className="px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                      >
+                        <option value="normal">Start → End</option>
+                        <option value="alternate">Bounce Back &amp; Forth</option>
+                        <option value="reverse">End → Start</option>
+                      </select>
+                      <select
+                        value={String(element.animation.motionPath.speedScale || 1)}
+                        onChange={(e) =>
+                          updateAnim({
+                            motionPath: {
+                              ...element.animation.motionPath!,
+                              speedScale: Number(e.target.value) || 1,
+                            },
+                          })
+                        }
+                        className="px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                      >
+                        <option value="0.5">0.5× Slow Speed</option>
+                        <option value="1">1× Normal Speed</option>
+                        <option value="1.5">1.5× Fast</option>
+                        <option value="2">2× Turbo</option>
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10px] text-amber-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(element.animation.motionPath.orientAlongPath)}
+                          onChange={(e) =>
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                orientAlongPath: e.target.checked,
+                              },
+                            })
+                          }
+                          className="accent-amber-400"
+                        />
+                        <span>Auto-Orient Angle</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(element.animation.motionPath.hideAtEnd)}
+                          onChange={(e) =>
+                            updateAnim({
+                              motionPath: {
+                                ...element.animation.motionPath!,
+                                hideAtEnd: e.target.checked,
+                              },
+                            })
+                          }
+                          className="accent-cyan-400"
+                        />
+                        <span>Hide Outside/End</span>
+                      </label>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-slate-400">
+                        Clip Boundary Inside Box (disappears outside box)
+                      </span>
+                      <select
+                        value={element.animation.motionPath.clipToBoxId || ''}
+                        onChange={(e) =>
+                          updateAnim({
+                            motionPath: {
+                              ...element.animation.motionPath!,
+                              clipToBoxId: e.target.value || undefined,
+                            },
+                          })
+                        }
+                        className="w-full px-2 py-1 rounded bg-[#080D1B] border border-[#24325B] text-[10.5px] text-white"
+                      >
+                        <option value="">No Box Clipping (Full Frame)</option>
+                        {frame.elements
+                          .filter((cand) => cand.id !== element.id)
+                          .map((cand) => (
+                            <option key={cand.id} value={cand.id}>
+                              {cand.name} ({cand.type})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => updateAnim({ motionPath: undefined })}
+                      className="w-full py-1 rounded bg-rose-500/15 hover:bg-rose-500/30 text-[10px] text-rose-200 font-semibold cursor-pointer"
+                    >
+                      Remove Animation Line
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
           </div>
         )}
@@ -946,84 +1296,143 @@ export const CanvaSideEditorPanel: React.FC<CanvaSideEditorPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 4: WRITE CODE (CUSTOM OBJECT CLICK SCRIPT) */}
-        {activeTab === 'script' && (
-          <div className="space-y-3">
-            <div className="p-3 rounded-xl bg-[#101830] border border-cyan-500/30 space-y-2.5">
-              <div className="font-bold text-cyan-200 flex items-center gap-1.5">
-                <Code2 className="w-4 h-4" />
-                Write Code (Runs on Click)
-              </div>
-              <p className="text-[10.5px] text-slate-400 leading-relaxed">
-                Write JavaScript executed whenever users click <b>{element.name}</b>. Use <code>toast('...')</code> or <code>alert('...')</code>.
-              </p>
-              <div className="flex flex-wrap gap-1">
-                {SCRIPT_SNIPPETS.map((sn) => (
+        {/* TAB 4: WRITE YOUR SCRIPT (MULTI-LANGUAGE CLICK SCRIPT: PYTHON, JS, JAVA, REACT) */}
+        {activeTab === 'script' && (() => {
+          const langCfg =
+            SCRIPT_LANG_META.find((l) => l.id === scriptLang) || SCRIPT_LANG_META[0];
+          return (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl bg-[#101830] border border-cyan-500/30 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-bold text-cyan-200 flex items-center gap-1.5">
+                    <Code2 className="w-4 h-4" />
+                    <span>Write Your Script</span>
+                  </div>
+                  <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${langCfg.badge}`}>
+                    {langCfg.label}
+                  </span>
+                </div>
+                <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                  Choose a language on the left &amp; write click behavior for <b>{element.name}</b>.
+                </p>
+
+                {/* Side Language Selector Rail + Script Editor */}
+                <div className="flex gap-2 items-stretch">
+                  <div className="w-[74px] shrink-0 flex flex-col gap-1 p-1 rounded-xl bg-[#070A12] border border-white/10">
+                    <div className="text-[8.5px] font-bold uppercase tracking-wider text-slate-500 px-1 pt-0.5">
+                      Language
+                    </div>
+                    {SCRIPT_LANG_META.map((lang) => {
+                      const active = scriptLang === lang.id;
+                      return (
+                        <button
+                          key={lang.id}
+                          type="button"
+                          onClick={() => {
+                            setScriptLang(lang.id);
+                            if (!scriptDraft.trim()) {
+                              setScriptDraft(
+                                lang.snippets[0].code.replace(/\{name\}/g, element.name)
+                              );
+                            }
+                          }}
+                          className={`w-full px-1.5 py-2 rounded-lg text-left transition-all cursor-pointer border ${
+                            active
+                              ? 'bg-gradient-to-r from-violet-600/45 to-cyan-500/35 border-cyan-400/60 text-white shadow'
+                              : 'bg-transparent border-transparent text-slate-400 hover:text-white hover:bg-white/5'
+                          }`}
+                        >
+                          <div className="text-[10px] font-bold leading-tight">{lang.label}</div>
+                          <div className="text-[8.5px] font-mono opacity-75">{lang.short}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex-1 min-w-0 flex flex-col gap-1.5">
+                    <div className="flex flex-wrap gap-1">
+                      {langCfg.snippets.map((sn) => (
+                        <button
+                          key={sn.label}
+                          type="button"
+                          onClick={() =>
+                            setScriptDraft(sn.code.replace(/\{name\}/g, element.name))
+                          }
+                          className="px-1.5 py-0.5 rounded bg-[#080D1B] hover:bg-violet-600/30 border border-white/10 text-[9px] text-cyan-200 cursor-pointer"
+                        >
+                          + {sn.label}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={9}
+                      value={scriptDraft}
+                      onChange={(e) => setScriptDraft(e.target.value)}
+                      spellCheck={false}
+                      placeholder={langCfg.placeholder.replace(/\{name\}/g, element.name)}
+                      className="flex-1 w-full p-2.5 rounded-xl bg-[#070A12] border border-[#24325B] font-mono text-[11px] leading-relaxed text-emerald-300 outline-none focus:border-cyan-400 resize-y"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
                   <button
-                    key={sn.label}
                     type="button"
-                    onClick={() => setScriptDraft(sn.code.replace('{name}', element.name))}
-                    className="px-2 py-1 rounded bg-[#080D1B] hover:bg-violet-600/30 border border-white/10 text-[9.5px] text-cyan-200"
+                    onClick={() => {
+                      updateProps({
+                        customScript: scriptDraft,
+                        customScriptLanguage: scriptLang,
+                      });
+                      setScriptStatus(`Saved ${langCfg.label} script!`);
+                      onNotify(`Saved ${langCfg.label} script on "${element.name}"`);
+                    }}
+                    className="py-2 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-bold text-[11px] cursor-pointer"
                   >
-                    + {sn.label}
+                    Save Script
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!scriptDraft.trim()) return;
+                      const res = executeElementCustomScript(
+                        scriptDraft,
+                        {
+                          element,
+                          frame,
+                          inputs: {},
+                          toast: (msg) => onNotify(msg),
+                          navigate: (target) => onNotify(`Navigate -> ${target}`),
+                          goBack: () => onNotify('Go back'),
+                        },
+                        scriptLang
+                      );
+                      setScriptStatus(
+                        res.ok ? `${langCfg.label} script ran OK!` : res.error || 'Error'
+                      );
+                    }}
+                    className="py-2 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-400/40 text-emerald-100 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Play className="w-3 h-3" /> Run
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScriptDraft('');
+                      updateProps({ customScript: '', customScriptLanguage: undefined });
+                      setScriptStatus('Cleared script');
+                    }}
+                    className="py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" /> Clear
+                  </button>
+                </div>
+                {scriptStatus && (
+                  <div className="text-[10.5px] text-cyan-200 font-semibold">{scriptStatus}</div>
+                )}
               </div>
-              <textarea
-                rows={8}
-                value={scriptDraft}
-                onChange={(e) => setScriptDraft(e.target.value)}
-                placeholder="toast('Hello from ' + ctx.element.name);"
-                className="w-full p-2.5 rounded-xl bg-[#070A12] border border-[#24325B] font-mono text-[11px] text-emerald-300 outline-none focus:border-cyan-400 resize-y"
-              />
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    updateProps({ customScript: scriptDraft });
-                    setScriptStatus('Saved! Runs when clicked.');
-                    onNotify(`Saved click script on "${element.name}"`);
-                  }}
-                  className="py-2 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-bold text-[11px]"
-                >
-                  OK / Save
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!scriptDraft.trim()) return;
-                    const res = executeElementCustomScript(scriptDraft, {
-                      element,
-                      frame,
-                      inputs: {},
-                      toast: (msg) => onNotify(msg),
-                      navigate: (target) => onNotify(`Navigate -> ${target}`),
-                      goBack: () => onNotify('Go back'),
-                    });
-                    setScriptStatus(res.ok ? 'Script ran OK!' : res.error || 'Error');
-                  }}
-                  className="py-2 rounded-lg bg-emerald-600/30 hover:bg-emerald-600/50 border border-emerald-400/40 text-emerald-100 font-bold text-[11px] flex items-center justify-center gap-1"
-                >
-                  <Play className="w-3 h-3" /> Run
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScriptDraft('');
-                    updateProps({ customScript: '' });
-                    setScriptStatus('Cleared script');
-                  }}
-                  className="py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 font-bold text-[11px] flex items-center justify-center gap-1"
-                >
-                  <Trash2 className="w-3 h-3" /> Clear
-                </button>
-              </div>
-              {scriptStatus && (
-                <div className="text-[10.5px] text-cyan-200 font-semibold">{scriptStatus}</div>
-              )}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* TAB 5: AI BACKGROUND REMOVAL & COLOR TRACING TOOL */}
         {activeTab === 'bg-remove' && (

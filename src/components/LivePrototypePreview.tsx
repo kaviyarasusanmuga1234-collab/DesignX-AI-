@@ -19,6 +19,7 @@ import { ScrollAnchorDockOverlay } from './ScrollAnchorDockOverlay';
 import { reflowFrameToDevice } from '../utils/responsiveReflow';
 import { ensureGoogleFontLoaded } from '../data/themesAndCatalogs';
 import { executeElementCustomScript, validateInputValue } from '../utils/inputValidation';
+import { evaluateMotionPathAtTime } from '../utils/motionPathEngine';
 
 interface LivePrototypePreviewProps {
   isOpen: boolean;
@@ -127,6 +128,35 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
     if (rawMode === responsiveMode) return rawActiveFrame;
     return reflowFrameToDevice(rawActiveFrame, responsiveMode);
   }, [rawActiveFrame, isLiveImportedCode, responsiveMode]);
+
+  const [motionElapsedSec, setMotionElapsedSec] = useState(0);
+  const hasMotionPaths = useMemo(
+    () =>
+      Boolean(
+        activeFrame?.elements.some(
+          (el) =>
+            el.visible &&
+            Boolean(el.animation.motionPath?.enabled) &&
+            (el.animation.motionPath?.points.length || 0) >= 2
+        )
+      ),
+    [activeFrame]
+  );
+
+  useEffect(() => {
+    if (!isOpen || !hasMotionPaths) {
+      setMotionElapsedSec(0);
+      return;
+    }
+    const start = performance.now();
+    let rafId = 0;
+    const tick = (now: number) => {
+      setMotionElapsedSec((now - start) / 1000);
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isOpen, hasMotionPaths, activeFrame?.id, transitionTick]);
 
   useEffect(() => {
     if (!isOpen || !activeFrame) return;
@@ -567,18 +597,34 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
                     .map((el) => {
                       const matchingConns = frameConns.filter((c) => c.fromElementId === el.id);
                       const isInteractive = matchingConns.length > 0;
-                      return (
+                      const mp = el.animation.motionPath;
+                      const mpSample =
+                        mp?.enabled && mp.points.length >= 2
+                          ? evaluateMotionPathAtTime(mp, motionElapsedSec)
+                          : null;
+                      const renderX = mpSample ? Math.round(mpSample.x - el.width / 2) : el.x;
+                      const renderY = mpSample ? Math.round(mpSample.y - el.height / 2) : el.y;
+                      const renderHidden = mpSample ? !mpSample.visible : false;
+                      const renderRotation =
+                        (el.rotation || 0) +
+                        (mpSample && (mp?.orientAlongPath || mp?.rotateAlongPath) ? mpSample.angleDeg : 0);
+                      const clipBox = mp?.clipToBoxId
+                        ? activeFrame.elements.find((b) => b.id === mp.clipToBoxId)
+                        : undefined;
+
+                      const node = (
                         <div
-                          key={el.id}
+                          key={clipBox ? undefined : el.id}
                           style={{
                             position: 'absolute',
-                            left: el.x,
-                            top: el.y,
+                            left: clipBox ? renderX - clipBox.x : renderX,
+                            top: clipBox ? renderY - clipBox.y : renderY,
                             width: el.width,
                             height: el.height,
-                            opacity: el.opacity,
-                            transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                            opacity: renderHidden ? 0 : el.opacity,
+                            transform: renderRotation ? `rotate(${renderRotation.toFixed(1)}deg)` : undefined,
                             zIndex: el.zIndex,
+                            pointerEvents: clipBox ? 'auto' : undefined,
                           }}
                           className={
                             isInteractive && showHotspots
@@ -601,6 +647,29 @@ export const LivePrototypePreview: React.FC<LivePrototypePreviewProps> = ({
                           />
                         </div>
                       );
+
+                      if (clipBox) {
+                        return (
+                          <div
+                            key={el.id}
+                            style={{
+                              position: 'absolute',
+                              left: clipBox.x,
+                              top: clipBox.y,
+                              width: clipBox.width,
+                              height: clipBox.height,
+                              borderRadius: clipBox.style.borderRadius,
+                              overflow: 'hidden',
+                              pointerEvents: 'none',
+                              zIndex: Math.max(el.zIndex, clipBox.zIndex + 1),
+                            }}
+                          >
+                            {node}
+                          </div>
+                        );
+                      }
+
+                      return node;
                     })}
                 </div>
 

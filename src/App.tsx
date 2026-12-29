@@ -5,7 +5,6 @@ import {
   BookOpen,
   Bug,
   Check,
-  Clock,
   Code2,
   Columns2,
   Cpu,
@@ -13,6 +12,7 @@ import {
   FileCode2,
   FolderOpen,
   Globe,
+  History,
   Image as ImageIcon,
   Link2,
   LogIn,
@@ -49,6 +49,7 @@ import {
 import { createExpandedTemplatePage } from './data/expandedTemplates';
 import {
   AnimationType,
+  DesignActivityHistoryEntry,
   DesignElement,
   DesignFrame,
   DesignPage,
@@ -73,6 +74,7 @@ import {
   buildSocialIconSvgMarkup,
   ensureGoogleFontLoaded,
   resolveThemeFromPrompt,
+  THEME_CATALOG,
 } from './data/themesAndCatalogs';
 import {
   deleteServerProject,
@@ -152,6 +154,11 @@ import {
   generateDynamicWebsite,
   shouldUseDynamicSiteGenerator,
 } from './utils/dynamicSiteGenerator';
+import {
+  classifyElementUpdate,
+  loadActivityHistory,
+  saveActivityHistory,
+} from './components/HistoryStudioPanel';
 import { FolderImportModal } from './components/FolderImportModal';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { MovableContextPopup } from './components/MovableContextPopup';
@@ -396,6 +403,9 @@ function JarvisStudioWorkspace() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [modelHubOpen, setModelHubOpen] = useState(false);
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
+  const [activityHistory, setActivityHistory] = useState<DesignActivityHistoryEntry[]>(() =>
+    loadActivityHistory(project.id)
+  );
   const [sideEditorOpen, setSideEditorOpen] = useState(false);
   const [sideEditorTab, setSideEditorTab] = useState<CanvaSideEditorTab>('edit');
   const [frameCodeWriteId, setFrameCodeWriteId] = useState<string | null>(null);
@@ -511,6 +521,36 @@ function JarvisStudioWorkspace() {
       // storage full
     }
   }, [project]);
+
+  useEffect(() => {
+    setActivityHistory(loadActivityHistory(project.id));
+  }, [project.id]);
+
+  const appendActivityEntry = useCallback(
+    (entry: Omit<DesignActivityHistoryEntry, 'id' | 'timestamp'>) => {
+      const full: DesignActivityHistoryEntry = {
+        ...entry,
+        id: `hist_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      };
+      setActivityHistory((prev) => {
+        const next = [full, ...prev].slice(0, 120);
+        saveActivityHistory(project.id, next);
+        return next;
+      });
+    },
+    [project.id]
+  );
+
+  const handleClearActivityHistory = useCallback(() => {
+    setActivityHistory([]);
+    saveActivityHistory(project.id, []);
+    notify('Cleared activity history log');
+  }, [project.id, notify]);
 
   // Initial server fetch
   useEffect(() => {
@@ -1067,6 +1107,16 @@ function JarvisStudioWorkspace() {
           setResponsiveHudOpen(false);
           return;
         }
+        if (key === 'g') {
+          e.preventDefault();
+          const glassThemes = THEME_CATALOG.filter((t) => t.glassmorphism);
+          if (glassThemes.length > 0) {
+            const pick = glassThemes[Math.floor(Math.random() * glassThemes.length)];
+            handleApplyThemePreset(pick);
+            setResponsiveHudOpen(false);
+          }
+          return;
+        }
         if ((e.key === 'Alt' || e.key === 'Control' || key === 'r') && !e.repeat) {
           e.preventDefault();
           setResponsiveHudOpen((v) => !v);
@@ -1422,6 +1472,22 @@ function JarvisStudioWorkspace() {
       targetFrame.elements.length + 2,
       extraOverrides
     );
+    const snap = JSON.parse(JSON.stringify(el)) as DesignElement;
+    appendActivityEntry({
+      actionType: 'add',
+      summary: `Added ${el.type} "${el.name}"`,
+      pageId: activePage.id,
+      frameId: targetFrame.id,
+      frameName: targetFrame.name,
+      elementId: el.id,
+      elementName: el.name,
+      elementType: el.type,
+      elementSnapshot: snap,
+      meta: {
+        fontFamily: el.style?.fontFamily,
+        coords: { x: Math.round(el.x), y: Math.round(el.y) },
+      },
+    });
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
@@ -1445,6 +1511,22 @@ function JarvisStudioWorkspace() {
     const targetFrame = activePage.frames.find((f) => f.id === frameId);
     if (!targetFrame) return;
     const el = createElementFromType(type, x, y, targetFrame.elements.length + 2);
+    const snap = JSON.parse(JSON.stringify(el)) as DesignElement;
+    appendActivityEntry({
+      actionType: 'add',
+      summary: `Dropped ${el.type} "${el.name}" at (${Math.round(el.x)}, ${Math.round(el.y)})`,
+      pageId: activePage.id,
+      frameId: targetFrame.id,
+      frameName: targetFrame.name,
+      elementId: el.id,
+      elementName: el.name,
+      elementType: el.type,
+      elementSnapshot: snap,
+      meta: {
+        fontFamily: el.style?.fontFamily,
+        coords: { x: Math.round(el.x), y: Math.round(el.y) },
+      },
+    });
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
@@ -1480,6 +1562,21 @@ function JarvisStudioWorkspace() {
         const baseSnap = pendingElementBaseRef.current[elementId] || currentEl;
         delete pendingElementBaseRef.current[elementId];
         recordElementHistory(elementId, baseSnap);
+        const nextEl = { ...currentEl, ...patch } as DesignElement;
+        const info = classifyElementUpdate(baseSnap, nextEl, patch);
+        appendActivityEntry({
+          actionType: info.actionType,
+          summary: info.summary,
+          pageId: activePage.id,
+          frameId,
+          frameName: frame?.name || 'Frame',
+          elementId,
+          elementName: nextEl.name,
+          elementType: nextEl.type,
+          elementSnapshot: JSON.parse(JSON.stringify(nextEl)) as DesignElement,
+          prevElementSnapshot: JSON.parse(JSON.stringify(baseSnap)) as DesignElement,
+          meta: info.meta,
+        });
       }
     }
     updateActivePage(
@@ -1513,6 +1610,21 @@ function JarvisStudioWorkspace() {
       props: { ...el.props },
       animation: { ...el.animation },
     };
+    appendActivityEntry({
+      actionType: 'add',
+      summary: `Duplicated "${el.name}" → "${copy.name}"`,
+      pageId: activePage.id,
+      frameId,
+      frameName: frame.name,
+      elementId: copy.id,
+      elementName: copy.name,
+      elementType: copy.type,
+      elementSnapshot: JSON.parse(JSON.stringify(copy)) as DesignElement,
+      meta: {
+        fontFamily: copy.style?.fontFamily,
+        coords: { x: Math.round(copy.x), y: Math.round(copy.y) },
+      },
+    });
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
@@ -1525,6 +1637,30 @@ function JarvisStudioWorkspace() {
   };
 
   const handleDeleteElement = (frameId: string, elementId: string) => {
+    const frame = activePage.frames.find((f) => f.id === frameId);
+    const targetEl = frame?.elements.find((e) => e.id === elementId);
+    if (frame && targetEl) {
+      const snap = JSON.parse(JSON.stringify(targetEl)) as DesignElement;
+      appendActivityEntry({
+        actionType: 'delete',
+        summary: `Deleted "${targetEl.name}" (${targetEl.type}) from (${Math.round(targetEl.x)}, ${Math.round(targetEl.y)})`,
+        pageId: activePage.id,
+        frameId,
+        frameName: frame.name,
+        elementId: targetEl.id,
+        elementName: targetEl.name,
+        elementType: targetEl.type,
+        elementSnapshot: snap,
+        meta: {
+          fontFamily: targetEl.style?.fontFamily,
+          effectName:
+            targetEl.style?.liveEffectId ||
+            targetEl.style?.text3dPreset ||
+            (targetEl.style?.glassmorphism ? 'Glassmorphism' : undefined),
+          coords: { x: Math.round(targetEl.x), y: Math.round(targetEl.y) },
+        },
+      });
+    }
     updateActivePage((p) => ({
       ...p,
       frames: p.frames.map((f) =>
@@ -1535,6 +1671,63 @@ function JarvisStudioWorkspace() {
     if (selectedElementId === elementId) setSelectedElementId(null);
     setSelectedElementIds((prev) => prev.filter((id) => id !== elementId));
   };
+
+  const handleRestoreActivityEntry = useCallback(
+    (entry: DesignActivityHistoryEntry, mode: 'snapshot' | 'previous') => {
+      const rawSnap =
+        mode === 'previous' && entry.prevElementSnapshot
+          ? entry.prevElementSnapshot
+          : entry.elementSnapshot;
+      if (!rawSnap) return;
+      const cloned = JSON.parse(JSON.stringify(rawSnap)) as DesignElement;
+      if (cloned.style?.fontFamily) ensureGoogleFontLoaded(cloned.style.fontFamily);
+
+      let restoredFrameId = entry.frameId;
+      commitProject((prev) => {
+        const targetPage =
+          prev.pages.find((pg) => pg.id === entry.pageId) ||
+          prev.pages.find((pg) => pg.id === prev.activePageId) ||
+          prev.pages[0];
+        if (!targetPage) return prev;
+        const targetFrame =
+          targetPage.frames.find((fr) => fr.id === entry.frameId) || targetPage.frames[0];
+        if (!targetFrame) return prev;
+        restoredFrameId = targetFrame.id;
+
+        return {
+          ...prev,
+          activePageId: targetPage.id,
+          pages: prev.pages.map((pg) => {
+            if (pg.id !== targetPage.id) return pg;
+            return {
+              ...pg,
+              frames: pg.frames.map((fr) => {
+                if (fr.id !== targetFrame.id) return fr;
+                const exists = fr.elements.some((e) => e.id === cloned.id);
+                return {
+                  ...fr,
+                  liveCodePreview: false,
+                  elements: exists
+                    ? fr.elements.map((e) => (e.id === cloned.id ? cloned : e))
+                    : [...fr.elements, cloned],
+                };
+              }),
+            };
+          }),
+        };
+      });
+
+      setWorkspaceMode('design');
+      setSelectedFrameId(restoredFrameId);
+      setSelectedElementId(cloned.id);
+      setSelectedElementIds([cloned.id]);
+      setTimeout(() => setFocusRequest({ frameId: restoredFrameId, nonce: Date.now() }), 40);
+      notify(
+        `Restored "${cloned.name}" to exact position (${Math.round(cloned.x)}, ${Math.round(cloned.y)})`
+      );
+    },
+    [commitProject, notify]
+  );
 
   const handleReorderElementZ = (
     frameId: string,
@@ -1631,6 +1824,22 @@ function JarvisStudioWorkspace() {
         iterationCount: '1',
       },
     };
+    appendActivityEntry({
+      actionType: payload.stylePatch.textEffectIds?.length || payload.stylePatch.text3dPreset ? 'effect' : 'font',
+      summary: `Added styled text "${payload.name}" (${payload.stylePatch.fontFamily || baseStyle.fontFamily})`,
+      pageId: activePage.id,
+      frameId: targetFrame.id,
+      frameName: targetFrame.name,
+      elementId: el.id,
+      elementName: el.name,
+      elementType: el.type,
+      elementSnapshot: JSON.parse(JSON.stringify(el)) as DesignElement,
+      meta: {
+        fontFamily: el.style.fontFamily,
+        effectName: el.style.text3dPreset || el.style.textEffectClass,
+        coords: { x: Math.round(el.x), y: Math.round(el.y) },
+      },
+    });
     updateActivePage(
       (p) => ({
         ...p,
@@ -2503,10 +2712,21 @@ function JarvisStudioWorkspace() {
     (theme: ThemePreset) => {
       if (theme.fontFamily) ensureGoogleFontLoaded(theme.fontFamily);
       const targetFrameId = selectedFrameId || activePage.frames[0]?.id || null;
+      const targetFrame = activePage.frames.find((f) => f.id === targetFrameId) || activePage.frames[0];
+      if (targetFrame) {
+        appendActivityEntry({
+          actionType: 'effect',
+          summary: `Applied theme "${theme.name}" (${theme.fontFamily || 'Theme'})`,
+          pageId: activePage.id,
+          frameId: targetFrame.id,
+          frameName: targetFrame.name,
+          meta: { fontFamily: theme.fontFamily, effectName: theme.name },
+        });
+      }
       updateActivePage((p) => applyThemePresetToPage(p, theme, targetFrameId), true);
       notify(`Applied "${theme.name}" theme`);
     },
-    [selectedFrameId, activePage.frames, updateActivePage, notify]
+    [selectedFrameId, activePage, appendActivityEntry, updateActivePage, notify]
   );
 
   const handleGenerateAITheme = useCallback(
@@ -5305,15 +5525,24 @@ function JarvisStudioWorkspace() {
             <Cpu className="w-3.5 h-3.5 text-cyan-200" />
           </TopIconButton>
 
-          <TopIconButton
-            title="Design Version History"
-            definition="Save named project snapshots and restore any previous version with one click."
-            active={versionHistoryOpen}
-            tooltipAlign="right"
+          <button
+            type="button"
+            title="Design History & Restore (Added, Deleted, Fonts, Effects)"
             onClick={() => setVersionHistoryOpen(true)}
+            className={`relative h-7 xl:h-8 px-2 rounded-lg border flex items-center justify-center gap-1.5 transition-all shrink-0 cursor-pointer ${
+              versionHistoryOpen
+                ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                : 'bg-[#0F162B] hover:bg-[#17213E] border-[#24325B] text-slate-200'
+            }`}
           >
-            <Clock className="w-3.5 h-3.5 text-violet-300" />
-          </TopIconButton>
+            <History className="w-3.5 h-3.5 text-cyan-300" />
+            <span className="hidden xl:inline text-[11px] font-semibold">History</span>
+            {activityHistory.length > 0 && (
+              <span className="px-1 py-0.2 rounded bg-emerald-500/25 text-emerald-200 text-[9px] font-bold">
+                {activityHistory.length}
+              </span>
+            )}
+          </button>
 
           <TopIconButton
             title={studioTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
@@ -5398,6 +5627,10 @@ function JarvisStudioWorkspace() {
           onDuplicateElement={handleDuplicateElement}
           onMoveLayer={handleMoveLayer}
           onReorderElementZ={handleReorderElementZ}
+          activityHistory={activityHistory}
+          onRestoreActivityEntry={handleRestoreActivityEntry}
+          onClearActivityHistory={handleClearActivityHistory}
+          onOpenSnapshotsModal={() => setVersionHistoryOpen(true)}
           onAddTextPreset={(payload) => {
             const target = selectedFrame || activePage.frames[0];
             if (target) handleDropTextPreset(target.id, payload);
@@ -6004,6 +6237,7 @@ function JarvisStudioWorkspace() {
                   );
                   notify(`Pasted style onto ${targets.length} item(s)`);
                 }}
+                onApplyThemePreset={handleApplyThemePreset}
                 hasCopiedStyle={Boolean(copiedStyle)}
               />
 
@@ -6736,11 +6970,14 @@ function JarvisStudioWorkspace() {
         onInsertElement={(type, partial) => handleAddElement(type, partial)}
       />
 
-      {/* Design Version History Modal */}
+      {/* Design Version History & Live Activity Restore Modal */}
       <VersionHistoryModal
         isOpen={versionHistoryOpen}
         onClose={() => setVersionHistoryOpen(false)}
         project={project}
+        activityEntries={activityHistory}
+        onRestoreActivityEntry={handleRestoreActivityEntry}
+        onClearActivityHistory={handleClearActivityHistory}
         onRestoreProject={(restored, snapLabel) => {
           setProject(restored);
           const firstPage = restored.pages[0];

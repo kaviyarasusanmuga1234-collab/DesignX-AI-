@@ -18,6 +18,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderTree,
+  History,
   Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
@@ -67,6 +68,7 @@ import {
   THEME_CATALOG,
 } from '../data/themesAndCatalogs';
 import {
+  DesignActivityHistoryEntry,
   DesignElement,
   DesignPage,
   DesignProject,
@@ -125,6 +127,7 @@ import {
 } from '../data/openSourceSocialComponents100';
 import { createLayerFromPreset } from '../data/animationsCatalog1000';
 import { AnimationPreset, DesignFrame, ElementAnimationLayer, ElementSoundBinding } from '../types/design';
+import { HistoryStudioPanel } from './HistoryStudioPanel';
 
 interface LeftStudioSidebarProps {
   activeTab: LeftSidebarTab;
@@ -189,6 +192,10 @@ interface LeftStudioSidebarProps {
     elementId: string,
     direction: 'front' | 'back' | 'forward' | 'backward' | 'background'
   ) => void;
+  activityHistory?: DesignActivityHistoryEntry[];
+  onRestoreActivityEntry?: (entry: DesignActivityHistoryEntry, mode: 'snapshot' | 'previous') => void;
+  onClearActivityHistory?: () => void;
+  onOpenSnapshotsModal?: () => void;
   isOpen: boolean;
   onClose: () => void;
 }
@@ -259,6 +266,10 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
   onInsertTemplateFrames,
   onAddTextPreset,
   onReorderElementZ,
+  activityHistory = [],
+  onRestoreActivityEntry,
+  onClearActivityHistory,
+  onOpenSnapshotsModal,
   isOpen,
   onClose,
 }) => {
@@ -517,6 +528,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
     { id: 'media', label: 'AI Media', Icon: Sparkles },
     { id: 'layers', label: 'Layers', Icon: Layers },
     { id: 'files', label: 'Files', Icon: FolderTree },
+    { id: 'history', label: 'History', Icon: History },
     { id: 'projects', label: 'Projects', Icon: FolderKanban },
   ];
 
@@ -1349,17 +1361,35 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                     ))}
                   </div>
 
-                  {/* Themes Grid */}
+                  <div className="px-2 py-1.5 rounded-lg bg-cyan-500/10 border border-cyan-400/25 text-[10px] text-cyan-200 flex items-center justify-between gap-2">
+                    <span>Drag any card onto an element or frame</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/40 font-mono text-[9px] text-violet-200 shrink-0">
+                      Ctrl+Alt+Click
+                    </span>
+                  </div>
+
+                  {/* Themes Grid (including 18 Glassmorphism themes) */}
                   <div className="grid grid-cols-2 gap-2">
                     {filteredThemes.map((t) => (
                       <div
                         key={t.id}
-                        className="rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 transition-all group relative"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/designx-template-theme', JSON.stringify(t));
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        title="Click or Ctrl+Alt+Click to transform design · Drag onto element/frame"
+                        className="rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-cyan-400/60 transition-all group relative cursor-grab active:cursor-grabbing"
                       >
                         <button
                           type="button"
-                          onClick={() => triggerThemeApply(t)}
-                          className="w-full text-left"
+                          onClick={(e) => {
+                            triggerThemeApply(t);
+                            if (e.ctrlKey && e.altKey) {
+                              onNotify(`Ctrl+Alt transformed design to "${t.name}"!`);
+                            }
+                          }}
+                          className="w-full text-left cursor-pointer"
                         >
                           <div
                             className="h-12 w-full p-1.5 flex items-end justify-between relative"
@@ -1392,7 +1422,7 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                               setSavedThemes(deleteCustomTheme(t.id));
                             }}
                             title="Delete custom theme"
-                            className="absolute top-1 right-1 p-0.5 rounded bg-black/60 text-slate-300 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition-opacity"
+                            className="absolute top-1 right-1 p-0.5 rounded bg-black/60 text-slate-300 hover:text-rose-400 opacity-0 group-hover:opacity-100 transition-all duration-200 active:scale-50"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -1424,12 +1454,40 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                   <div className="space-y-2.5">
                     {TEMPLATE_CATALOG.filter(
                       (t) => templateFilter === 'All' || t.styleTag === templateFilter
-                    ).map((tpl) => (
+                    ).map((tpl, tplIdx) => {
+                      const glassPool = THEME_CATALOG.filter((th) => th.glassmorphism);
+                      const fallbackTheme =
+                        tpl.styleTag === 'Glassmorphism'
+                          ? glassPool[tplIdx % Math.max(1, glassPool.length)] || THEME_CATALOG[0]
+                          : THEME_CATALOG.find((th) =>
+                              th.category.toLowerCase().includes(tpl.styleTag.split(' ')[0].toLowerCase())
+                            ) || glassPool[0] || THEME_CATALOG[0];
+                      return (
                       <button
                         key={tpl.key}
                         type="button"
-                        onClick={() => onApplyTemplate(tpl.key)}
-                        className="w-full text-left rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-violet-500/60 transition-all group"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/designx-template-theme',
+                            JSON.stringify({ ...fallbackTheme, name: tpl.title })
+                          );
+                          e.dataTransfer.setData(
+                            'application/designx-layout-template',
+                            JSON.stringify({ key: tpl.key, title: tpl.title })
+                          );
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onClick={(e) => {
+                          if (e.ctrlKey && e.altKey && onApplyThemePreset) {
+                            onApplyThemePreset({ ...fallbackTheme, name: tpl.title });
+                            onNotify(`Ctrl+Alt transformed design using "${tpl.title}" style!`);
+                          } else {
+                            onApplyTemplate(tpl.key);
+                          }
+                        }}
+                        title="Click to load layout · Drag onto element/frame or Ctrl+Alt+Click to transform current design"
+                        className="w-full text-left rounded-xl overflow-hidden bg-[#11172A] border border-[#1F2947] hover:border-violet-500/60 transition-all group cursor-grab active:cursor-grabbing"
                       >
                         {tpl.img ? (
                           <div
@@ -1464,7 +1522,8 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                           <div className="text-[11px] text-slate-400 mt-0.5 leading-snug">{tpl.desc}</div>
                         </div>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 </>
               )}
@@ -1656,6 +1715,58 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
                       </button>
                     ))}
                   </div>
+
+                  {/* Clip Square Frame Box (Clips animated objects outside its boundaries) */}
+                  <button
+                    type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        'application/designx-custom-element',
+                        JSON.stringify({
+                          type: 'rectangle',
+                          name: 'Clip Box Frame',
+                          width: 240,
+                          height: 240,
+                          style: {
+                            fillType: 'solid',
+                            backgroundColor: 'rgba(15, 23, 42, 0.35)',
+                            borderColor: '#22D3EE',
+                            borderWidth: 2,
+                            borderStyle: 'dashed',
+                            borderRadius: 16,
+                          },
+                          props: { clipChildren: true },
+                        })
+                      );
+                    }}
+                    onClick={() => {
+                      onAddElement('rectangle', {
+                        name: 'Clip Box Frame',
+                        width: 240,
+                        height: 240,
+                        style: {
+                          ...createDefaultStyle(),
+                          fillType: 'solid',
+                          backgroundColor: 'rgba(15, 23, 42, 0.35)',
+                          borderColor: '#22D3EE',
+                          borderWidth: 2,
+                          borderStyle: 'dashed',
+                          borderRadius: 16,
+                        },
+                        props: { clipChildren: true },
+                      });
+                      onNotify('Added Clip Box Frame — objects animated outside this box hide & loop cleanly');
+                    }}
+                    className="w-full p-2.5 rounded-xl bg-gradient-to-r from-cyan-500/20 to-indigo-600/20 hover:from-cyan-500/30 hover:to-indigo-600/30 border border-cyan-400/40 text-left cursor-grab active:cursor-grabbing"
+                  >
+                    <div className="text-[11px] font-bold text-cyan-200">
+                      + Clip Square Frame Box (Motion Boundary)
+                    </div>
+                    <div className="text-[9.5px] text-slate-400 mt-0.5">
+                      Drag onto canvas: objects moving outside this box automatically hide &amp; loop
+                    </div>
+                  </button>
 
                   {/* Custom Frame Size Builder */}
                   <div className="p-2.5 rounded-xl bg-[#10172B] border border-[#223059] space-y-2">
@@ -2774,6 +2885,16 @@ export const LeftStudioSidebar: React.FC<LeftStudioSidebarProps> = ({
             onAnalyzeAndGenerateUi={onAnalyzeAndGenerateUi}
             onUpdatePageImportedCode={onUpdatePageImportedCode}
             onNotify={onNotify}
+          />
+        )}
+
+        {activeTab === 'history' && (
+          <HistoryStudioPanel
+            entries={activityHistory}
+            onRestoreEntry={(entry, mode) => onRestoreActivityEntry?.(entry, mode)}
+            onClearHistory={onClearActivityHistory}
+            onOpenSnapshotsModal={onOpenSnapshotsModal}
+            compact
           />
         )}
 

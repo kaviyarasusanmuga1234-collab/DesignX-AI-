@@ -747,10 +747,19 @@ export function generateStandaloneHTML(
             .filter(Boolean)
             .join('');
 
-          return `      <div id="${el.id}" class="dx-el${animClass}${hoverClass}" style="${inlineStyle}"${clickAttr}${scriptAttr}${btnValAttr}>${bgMediaHtml}<div style="position:relative;z-index:2;width:100%;height:100%;display:inherit;align-items:inherit;justify-content:inherit;">${renderElementInnerHtml(el, urlToPublicRef)}</div></div>`;
+          const motionAttr =
+            el.animation.motionPath?.enabled && el.animation.motionPath.points.length >= 2
+              ? ` data-dx-motion="${escapeHtml(JSON.stringify(el.animation.motionPath))}"`
+              : '';
+          const scriptLangAttr = el.props.customScriptLanguage
+            ? ` data-dx-script-lang="${escapeHtml(el.props.customScriptLanguage)}"`
+            : '';
+
+          return `      <div id="${el.id}" class="dx-el${animClass}${hoverClass}" style="${inlineStyle}"${clickAttr}${scriptAttr}${scriptLangAttr}${motionAttr}${btnValAttr}>${bgMediaHtml}<div style="position:relative;z-index:2;width:100%;height:100%;display:inherit;align-items:inherit;justify-content:inherit;">${renderElementInnerHtml(el, urlToPublicRef)}</div></div>`;
         })
         .join('\n');
 
+      // Group elements clipped inside a square/container clipBox if motionPath.clipToBoxId is set
       return `    <section class="dx-frame ${index === 0 ? 'is-active' : ''}" data-frame-id="${frame.id}" style="width:${frame.width}px;height:${frame.height}px;border-radius:${frame.borderRadius}px;background:${bg};">
 ${frameBgVideoTag}${elementsHtml}
     </section>`;
@@ -855,9 +864,30 @@ ${page.frames
         }
       }
       if (el.dataset.dxScript) {
+        const lang = (el.dataset.dxScriptLang || 'javascript').toLowerCase();
+        const code = el.dataset.dxScript;
         try {
-          const fn = new Function('inputs', 'toast', 'navigate', 'goBack', 'alert', el.dataset.dxScript);
-          fn(inputs, dxShowToast, dxNavigate, dxGoBack, (m) => dxShowToast(String(m), false));
+          if (lang === 'python') {
+            const prints = Array.from(code.matchAll(/print\s*\(([^)]*)\)/g));
+            if (prints.length) {
+              prints.forEach(m => dxShowToast(m[1].replace(/^['"]|['"]$/g, ''), false));
+            } else {
+              dxShowToast('Python script ran!', false);
+            }
+          } else if (lang === 'java') {
+            const prints = Array.from(code.matchAll(/System\.out\.println?\s*\(([^)]*)\)/g));
+            if (prints.length) {
+              prints.forEach(m => dxShowToast(m[1].replace(/^['"]|['"]$/g, ''), false));
+            } else {
+              dxShowToast('Java script ran!', false);
+            }
+          } else {
+            const cleaned = lang === 'react'
+              ? code.replace(/import\s+[\s\S]*?from\s+['"][^'"]+['"];?/g, '').replace(/export\s+default\s+/g, '')
+              : code;
+            const fn = new Function('inputs', 'toast', 'navigate', 'goBack', 'alert', cleaned);
+            fn(inputs, dxShowToast, dxNavigate, dxGoBack, (m) => dxShowToast(String(m), false));
+          }
         } catch (err) {
           dxShowToast('Script error: ' + err.message, true);
           return;
@@ -883,6 +913,84 @@ ${page.frames
       if (target) target.classList.add('is-active');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
+    // Motion Path (Animation Line) + Clip Box Runtime
+    (function dxInitMotionPaths() {
+      const moving = Array.from(document.querySelectorAll('[data-dx-motion]'));
+      if (!moving.length) return;
+      const startTs = performance.now();
+      moving.forEach((node) => {
+        try {
+          const mp = JSON.parse(node.dataset.dxMotion || '{}');
+          if (mp.clipToBoxId) {
+            const box = document.getElementById(mp.clipToBoxId);
+            if (box) {
+              const clipWrap = document.createElement('div');
+              clipWrap.style.cssText = 'position:absolute;left:' + box.style.left + ';top:' + box.style.top + ';width:' + box.style.width + ';height:' + box.style.height + ';border-radius:' + (box.style.borderRadius || '0px') + ';overflow:hidden;pointer-events:none;z-index:' + (box.style.zIndex || 2) + ';';
+              box.parentElement.appendChild(clipWrap);
+              node.dataset.dxClipOx = String(parseFloat(box.style.left || '0'));
+              node.dataset.dxClipOy = String(parseFloat(box.style.top || '0'));
+              node.style.pointerEvents = 'auto';
+              clipWrap.appendChild(node);
+            }
+          }
+        } catch (e) {}
+      });
+      function dxEase(t, mode) {
+        var c = Math.max(0, Math.min(1, t));
+        if (mode === 'ease-in') return c * c;
+        if (mode === 'ease-out') return 1 - (1 - c) * (1 - c);
+        if (mode === 'ease-in-out' || mode === 'ease') return c < 0.5 ? 2 * c * c : 1 - Math.pow(-2 * c + 2, 2) / 2;
+        return c;
+      }
+      function tick(now) {
+        const elapsed = (now - startTs) / 1000;
+        for (const node of moving) {
+          try {
+            const mp = JSON.parse(node.dataset.dxMotion || '{}');
+            const pts = mp.points || [];
+            if (!mp.enabled || pts.length < 2) continue;
+            const speed = Math.max(0.2, mp.speedScale || 1);
+            const dur = Math.max(0.15, (mp.duration || 2.5) / speed);
+            const delay = Math.max(0, mp.delay || 0);
+            if (elapsed < delay) continue;
+            const active = elapsed - delay;
+            const maxCycles = mp.loop ? (mp.loopCount === 'infinite' ? Infinity : Math.max(1, Number(mp.loopCount) || 1)) : 1;
+            const raw = active / dur;
+            const done = raw >= maxCycles;
+            const cycleIdx = done ? Math.max(0, maxCycles - 1) : Math.floor(raw);
+            let t = done ? 1 : raw - cycleIdx;
+            if (mp.direction === 'reverse' || (mp.direction === 'alternate' && cycleIdx % 2 === 1)) t = 1 - t;
+            t = dxEase(t, mp.easing || 'linear');
+            let total = 0; const lens = [];
+            for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i+1].x - pts[i].x, pts[i+1].y - pts[i].y); lens.push(l); total += l; }
+            const targetDist = t * total;
+            let acc = 0, cx = pts[0].x, cy = pts[0].y, angleDeg = 0;
+            for (let i = 0; i < lens.length; i++) {
+              if (acc + lens[i] >= targetDist || i === lens.length - 1) {
+                const lt = lens[i] > 0 ? Math.max(0, Math.min(1, (targetDist - acc) / lens[i])) : 0;
+                cx = pts[i].x + (pts[i+1].x - pts[i].x) * lt;
+                cy = pts[i].y + (pts[i+1].y - pts[i].y) * lt;
+                angleDeg = (Math.atan2(pts[i+1].y - pts[i].y, pts[i+1].x - pts[i].x) * 180) / Math.PI;
+                break;
+              }
+              acc += lens[i];
+            }
+            const w = parseFloat(node.style.width || '40');
+            const h = parseFloat(node.style.height || '40');
+            const ox = parseFloat(node.dataset.dxClipOx || '0');
+            const oy = parseFloat(node.dataset.dxClipOy || '0');
+            node.style.left = Math.round(cx - w / 2 - ox) + 'px';
+            node.style.top = Math.round(cy - h / 2 - oy) + 'px';
+            if (mp.orientAlongPath || mp.rotateAlongPath) {
+              node.style.transform = 'rotate(' + angleDeg.toFixed(1) + 'deg)';
+            }
+            node.style.visibility = mp.hideAtEnd && (done || (!done && (raw - cycleIdx) >= 0.992)) ? 'hidden' : 'visible';
+          } catch (e) {}
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    })();
   </script>`;
 
   const googleFontsHref = buildGoogleFontsHrefForPage(page);
@@ -1988,6 +2096,69 @@ ${isTypeScript ? '};' : '}'}
   return files;
 }
 
+export function generateWindowsRunBatFile(
+  projectName: string,
+  mode: 'node' | 'static',
+  entryHtml = 'index.html'
+): string {
+  const safeName = (projectName || 'DesignX Project').replace(/[&|<>^"%]/g, '');
+  const cleanEntry = (entryHtml || 'index.html').replace(/[^a-zA-Z0-9._/-]/g, '') || 'index.html';
+
+  if (mode === 'node') {
+    return `@echo off\r
+title ${safeName} - Launcher\r
+cd /d "%~dp0"\r
+echo ==================================================\r
+echo   Launching ${safeName} ...\r
+echo ==================================================\r
+where node >nul 2>nul\r
+if errorlevel 1 (\r
+  echo [ERROR] Node.js is required to run this project.\r
+  start "" "https://nodejs.org"\r
+  pause\r
+  exit /b 1\r
+)\r
+if not exist "node_modules" (\r
+  echo Installing project dependencies...\r
+  call npm install\r
+  if errorlevel 1 (\r
+    echo Dependency installation failed.\r
+    pause\r
+    exit /b 1\r
+  )\r
+)\r
+echo Starting dev server and opening browser...\r
+start "" cmd /c "timeout /t 3 /nobreak >nul && start http://localhost:3000"\r
+call npm run dev\r
+pause\r
+`;
+  }
+
+  return `@echo off\r
+title ${safeName} - Launcher\r
+cd /d "%~dp0"\r
+echo ==================================================\r
+echo   Launching ${safeName} ...\r
+echo ==================================================\r
+where python >nul 2>nul\r
+if not errorlevel 1 (\r
+  echo Starting local web server at http://localhost:4173/${cleanEntry}\r
+  start "" cmd /c "timeout /t 2 /nobreak >nul && start http://localhost:4173/${cleanEntry}"\r
+  python -m http.server 4173\r
+  goto :eof\r
+)\r
+where npx >nul 2>nul\r
+if not errorlevel 1 (\r
+  echo Starting local web server at http://localhost:4173/${cleanEntry}\r
+  start "" cmd /c "timeout /t 2 /nobreak >nul && start http://localhost:4173/${cleanEntry}"\r
+  call npx --yes serve -l 4173 .\r
+  goto :eof\r
+)\r
+echo Opening ${cleanEntry} directly in your browser...\r
+start "" "%~dp0${cleanEntry}"\r
+`;
+}
+
 export interface GenerateProjectOptions {
   language?: ExportLanguage;
   bundleMediaAssets?: boolean;
@@ -2053,6 +2224,18 @@ export function generateStructuredDeveloperProject(
         category: 'app',
       });
     }
+    if (!exportedImported.some((f) => /^run-project\.bat$/i.test(f.path))) {
+      exportedImported.push({
+        path: 'run-project.bat',
+        language: 'bat',
+        content: generateWindowsRunBatFile(
+          page.importedCode.projectName || project.name,
+          'static',
+          page.importedCode.entryFile || 'index.html'
+        ),
+        category: 'config',
+      });
+    }
     return [...exportedImported, ...mediaVirtualFiles];
   }
 
@@ -2063,20 +2246,29 @@ export function generateStructuredDeveloperProject(
     page.importedCode.files.length > 0 &&
     page.frames.every((f) => f.elements.length === 0)
   ) {
-    return [
-      ...page.importedCode.files
-        .filter((f) => !/(^|\/)\.env(\.|$)/i.test(f.path))
-        .map((f) => {
-          const ext = (f.path.split('.').pop() || 'txt').toLowerCase();
-          return {
-            path: f.path,
-            language: ext,
-            content: f.content,
-            category: (ext === 'css' ? 'styles' : ext === 'json' ? 'config' : 'app') as VirtualProjectFile['category'],
-          };
-        }),
-      ...mediaVirtualFiles,
-    ];
+    const reactImported: VirtualProjectFile[] = page.importedCode.files
+      .filter((f) => !/(^|\/)\.env(\.|$)/i.test(f.path))
+      .map((f) => {
+        const ext = (f.path.split('.').pop() || 'txt').toLowerCase();
+        return {
+          path: f.path,
+          language: ext,
+          content: f.content,
+          category: (ext === 'css' ? 'styles' : ext === 'json' ? 'config' : 'app') as VirtualProjectFile['category'],
+        };
+      });
+    if (!reactImported.some((f) => /^run-project\.bat$/i.test(f.path))) {
+      reactImported.push({
+        path: 'run-project.bat',
+        language: 'bat',
+        content: generateWindowsRunBatFile(
+          page.importedCode.projectName || project.name,
+          'node'
+        ),
+        category: 'config',
+      });
+    }
+    return [...reactImported, ...mediaVirtualFiles];
   }
 
   const tokensCss = `/* Design Tokens — ${project.name} */
@@ -2175,6 +2367,12 @@ document.querySelectorAll('input, textarea').forEach((field) => {
       { path: 'styles/tokens.css', language: 'css', content: tokensCss, category: 'styles' },
       { path: 'styles/main.css', language: 'css', content: staticCss, category: 'styles' },
       ...jsFiles,
+      {
+        path: 'run-project.bat',
+        language: 'bat',
+        content: generateWindowsRunBatFile(project.name, 'static', 'index.html'),
+        category: 'config',
+      },
       { path: 'README.md', language: 'markdown', content: readmeMd, category: 'config' },
       ...mediaVirtualFiles,
     ];
@@ -2331,6 +2529,12 @@ const goBack = () => {
         category: 'styles',
       },
       {
+        path: 'run-project.bat',
+        language: 'bat',
+        content: generateWindowsRunBatFile(project.name, 'node'),
+        category: 'config',
+      },
+      {
         path: 'README.md',
         language: 'markdown',
         content: `# ${project.name}\n\nVue 3 + Vite project generated with used components only and bundled media assets.\n\n\`\`\`bash\nnpm install && npm run dev\n\`\`\`\n`,
@@ -2472,6 +2676,12 @@ export default function HomePage() {
       { path: 'package.json', language: 'json', content: nextPackageJson, category: 'config' },
       { path: 'tsconfig.json', language: 'json', content: nextTsconfig, category: 'config' },
       { path: 'next.config.mjs', language: 'js', content: nextConfigMjs, category: 'config' },
+      {
+        path: 'run-project.bat',
+        language: 'bat',
+        content: generateWindowsRunBatFile(project.name, 'node'),
+        category: 'config',
+      },
       {
         path: 'README.md',
         language: 'markdown',
@@ -2616,6 +2826,12 @@ npm run dev
       path: `vite.config.${configExt}`,
       language: configExt,
       content: viteConfig,
+      category: 'config',
+    },
+    {
+      path: 'run-project.bat',
+      language: 'bat',
+      content: generateWindowsRunBatFile(project.name, 'node'),
       category: 'config',
     },
     { path: 'README.md', language: 'markdown', content: readmeMd, category: 'config' },

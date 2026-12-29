@@ -39,6 +39,7 @@ import {
   ExportLanguage,
   generateStandaloneHTML,
   generateStructuredDeveloperProject,
+  generateWindowsRunBatFile,
   getExportLanguageOption,
   VirtualProjectFile,
 } from '../utils/codeGenerator';
@@ -459,6 +460,20 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
   const [fixError, setFixError] = useState('');
   const [downloadingZip, setDownloadingZip] = useState(false);
   const [zipStatus, setZipStatus] = useState('');
+  const [exitingDeleteKeys, setExitingDeleteKeys] = useState<Record<string, boolean>>({});
+
+  const triggerAnimatedDelete = (key: string, action: () => void) => {
+    if (exitingDeleteKeys[key]) return;
+    setExitingDeleteKeys((prev) => ({ ...prev, [key]: true }));
+    window.setTimeout(() => {
+      action();
+      setExitingDeleteKeys((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+    }, 180);
+  };
 
   useEffect(() => {
     setEditedMap({});
@@ -798,8 +813,19 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
               : file.content;
           zip.file(file.path, content);
         }
-        const blob = await zip.generateAsync({ type: 'blob' });
         const rawLabel = activeLiveSession ? activeLiveSession.name : project.name || 'project-root';
+        if (!displayedFiles.some((f) => f.path.toLowerCase() === 'run-project.bat')) {
+          const hasPkgJson = displayedFiles.some((f) => f.path.toLowerCase() === 'package.json');
+          const htmlEntry =
+            displayedFiles.find((f) => f.path.toLowerCase() === 'index.html')?.path ||
+            displayedFiles.find((f) => f.path.toLowerCase().endsWith('.html'))?.path ||
+            'index.html';
+          zip.file(
+            'run-project.bat',
+            generateWindowsRunBatFile(rawLabel, hasPkgJson ? 'node' : 'static', htmlEntry)
+          );
+        }
+        const blob = await zip.generateAsync({ type: 'blob' });
         const slug =
           rawLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') ||
           'live-session';
@@ -810,7 +836,7 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
         a.download = filename;
         a.click();
         URL.revokeObjectURL(url);
-        setZipStatus(`Downloaded ${filename} (${displayedFiles.length} files · Clean export)`);
+        setZipStatus(`Downloaded ${filename} (${displayedFiles.length} files + run-project.bat)`);
       } else {
         const result = await downloadProjectZip(project, page, selectedLanguage, editedMap);
         setZipStatus(
@@ -894,10 +920,16 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleDeletePath(node.fullPath, true);
+                  triggerAnimatedDelete(`folder:${node.fullPath}`, () =>
+                    handleDeletePath(node.fullPath, true)
+                  );
                 }}
                 title={`Delete folder ${node.fullPath}`}
-                className="p-1 mr-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/20 opacity-50 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0 cursor-pointer"
+                className={`p-1 mr-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/20 opacity-50 group-hover:opacity-100 focus:opacity-100 transition-all duration-200 shrink-0 cursor-pointer ${
+                  exitingDeleteKeys[`folder:${node.fullPath}`]
+                    ? 'scale-50 opacity-0 -rotate-12 pointer-events-none'
+                    : 'scale-100'
+                }`}
               >
                 <Trash2 className="w-3 h-3" />
               </button>
@@ -933,10 +965,16 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              handleDeletePath(file.path, false);
+              triggerAnimatedDelete(`file:${file.path}`, () =>
+                handleDeletePath(file.path, false)
+              );
             }}
             title={`Delete ${file.path}`}
-            className="p-1 mr-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/20 opacity-50 group-hover:opacity-100 focus:opacity-100 transition-opacity shrink-0 cursor-pointer"
+            className={`p-1 mr-1 rounded text-slate-500 hover:text-rose-300 hover:bg-rose-500/20 opacity-50 group-hover:opacity-100 focus:opacity-100 transition-all duration-200 shrink-0 cursor-pointer ${
+              exitingDeleteKeys[`file:${file.path}`]
+                ? 'scale-50 opacity-0 -rotate-12 pointer-events-none'
+                : 'scale-100'
+            }`}
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -992,11 +1030,13 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (activeLiveSession) {
-                  setConfirmDeleteSessionId(activeLiveSession.id);
-                } else {
-                  handleClearProjectRoot();
-                }
+                triggerAnimatedDelete('header-delete-all', () => {
+                  if (activeLiveSession) {
+                    setConfirmDeleteSessionId(activeLiveSession.id);
+                  } else {
+                    handleClearProjectRoot();
+                  }
+                });
               }}
               disabled={!activeLiveSession && displayedFiles.length === 0}
               title={
@@ -1004,7 +1044,9 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                   ? 'Clear all files & folders or delete this session'
                   : 'Delete all files & folders inside PROJECT-ROOT (keeps empty section)'
               }
-              className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40"
+              className={`px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold flex items-center gap-1.5 transition-all duration-200 cursor-pointer disabled:opacity-40 ${
+                exitingDeleteKeys['header-delete-all'] ? 'scale-75 opacity-0' : 'scale-100'
+              }`}
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>{activeLiveSession ? 'Delete' : 'Delete All'}</span>
@@ -1253,11 +1295,13 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (activeLiveSession) {
-                        setConfirmDeleteSessionId(activeLiveSession.id);
-                      } else {
-                        handleClearProjectRoot();
-                      }
+                      triggerAnimatedDelete('rail-delete-session', () => {
+                        if (activeLiveSession) {
+                          setConfirmDeleteSessionId(activeLiveSession.id);
+                        } else {
+                          handleClearProjectRoot();
+                        }
+                      });
                     }}
                     disabled={!activeLiveSession && displayedFiles.length === 0}
                     title={
@@ -1265,7 +1309,9 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                         ? 'Delete Active Live Session / Clear Files'
                         : 'Delete all files & folders in PROJECT-ROOT'
                     }
-                    className="w-6 h-6 rounded-md bg-rose-500/15 hover:bg-rose-500/35 border border-rose-500/35 text-rose-300 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                    className={`w-6 h-6 rounded-md bg-rose-500/15 hover:bg-rose-500/35 border border-rose-500/35 text-rose-300 flex items-center justify-center cursor-pointer disabled:opacity-40 transition-all duration-200 ${
+                      exitingDeleteKeys['rail-delete-session'] ? 'scale-50 opacity-0 -rotate-12' : 'scale-100'
+                    }`}
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -1355,10 +1401,14 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleDeleteSession(session.id);
+                              triggerAnimatedDelete(`session:${session.id}`, () =>
+                                handleDeleteSession(session.id)
+                              );
                             }}
                             title="Delete session"
-                            className="p-0.5 rounded text-slate-400 hover:text-rose-300"
+                            className={`p-0.5 rounded text-slate-400 hover:text-rose-300 transition-all duration-200 ${
+                              exitingDeleteKeys[`session:${session.id}`] ? 'scale-50 opacity-0 -rotate-12' : 'scale-100'
+                            }`}
                           >
                             <Trash2 className="w-2.5 h-2.5" />
                           </button>
@@ -1392,10 +1442,12 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handleClearActiveSection}
+                  onClick={() => triggerAnimatedDelete('explorer-clear-all', handleClearActiveSection)}
                   disabled={displayedFiles.length === 0}
                   title="Delete all files & folders in this section"
-                  className="p-1 rounded bg-rose-500/15 hover:bg-rose-500/35 text-rose-300 disabled:opacity-35 cursor-pointer"
+                  className={`p-1 rounded bg-rose-500/15 hover:bg-rose-500/35 text-rose-300 disabled:opacity-35 cursor-pointer transition-all duration-200 ${
+                    exitingDeleteKeys['explorer-clear-all'] ? 'scale-50 opacity-0 -rotate-12' : 'scale-100'
+                  }`}
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -1499,9 +1551,11 @@ export const CodeStudioModal: React.FC<CodeStudioModalProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={handleClearActiveSection}
+                    onClick={() => triggerAnimatedDelete('footer-clear-all', handleClearActiveSection)}
                     disabled={displayedFiles.length === 0}
-                    className="px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-[9px] font-semibold disabled:opacity-40 cursor-pointer"
+                    className={`px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 text-rose-200 border border-rose-500/30 text-[9px] font-semibold disabled:opacity-40 cursor-pointer transition-all duration-200 ${
+                      exitingDeleteKeys['footer-clear-all'] ? 'scale-75 opacity-0' : 'scale-100'
+                    }`}
                   >
                     Clear All
                   </button>

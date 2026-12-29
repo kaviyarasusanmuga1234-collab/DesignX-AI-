@@ -10,10 +10,15 @@ import {
   ArrowDown,
   ArrowLeftRight,
   ArrowUp,
+  Box,
+  Code2,
   Columns2,
+  Compass,
   Copy,
   Crop,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   Film,
   Grid2X2,
@@ -28,14 +33,18 @@ import {
   Monitor,
   Music,
   PanelTop,
+  Pause,
+  PenTool,
   Play,
   Plus,
   Redo2,
+  Repeat,
   RotateCcw,
   RotateCw,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
+  Spline,
   Square,
   Tablet,
   Trash2,
@@ -56,10 +65,19 @@ import {
   ElementType,
   ImportedCodebaseMeta,
   InputValidationMode,
+  MotionPathPoint,
   PageTransitionType,
   PrototypeConnection,
+  ThemePreset,
   WorkspaceMode,
 } from '../types/design';
+import {
+  createEdgeToEdgeMotionPoints,
+  EdgePathPreset,
+  evaluateMotionPathAtTime,
+  pointsToSmoothSvgPath,
+  simplifyMotionPoints,
+} from '../utils/motionPathEngine';
 import { SAMPLE_VIDEO_CLIPS, STUDIO_ASSETS, TEXT_GRADIENT_PRESETS } from '../data/presets';
 import {
   COLOR_FAMILIES,
@@ -203,6 +221,7 @@ interface InfiniteCanvasProps {
   onCopyStyle?: (el: DesignElement) => void;
   onPasteStyle?: () => void;
   hasCopiedStyle?: boolean;
+  onApplyThemePreset?: (theme: ThemePreset) => void;
 }
 
 type DragState =
@@ -267,6 +286,12 @@ type DragState =
       currY: number;
       originClientX: number;
       originClientY: number;
+    }
+  | {
+      kind: 'draw-motion-path';
+      frameId: string;
+      points: MotionPathPoint[];
+      targetElementId?: string | null;
     };
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
@@ -338,6 +363,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onCopyStyle,
   onPasteStyle,
   hasCopiedStyle,
+  onApplyThemePreset,
 }) => {
   const viewportRef = useRef<HTMLDivElement>(null);
   const bgImgInputRef = useRef<HTMLInputElement>(null);
@@ -398,6 +424,114 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [scrollMenuFrameId, setScrollMenuFrameId] = useState<string | null>(null);
   const [liveCanvasOverlayEdit, setLiveCanvasOverlayEdit] = useState<Record<string, boolean>>({});
   const liveIframeRefs = useRef<Record<string, HTMLIFrameElement | null>>({});
+
+  // Animation Line (Motion Path) Tool + Clip Box + Exit Delete state
+  const [animLineToolActive, setAnimLineToolActive] = useState(false);
+  const [pendingMotionPath, setPendingMotionPath] = useState<{
+    frameId: string;
+    points: MotionPathPoint[];
+  } | null>(null);
+  const [motionPlaying, setMotionPlaying] = useState(true);
+  const [motionElapsedSec, setMotionElapsedSec] = useState(0);
+  const [motionStartEpoch, setMotionStartEpoch] = useState(() => performance.now());
+  const [showMotionGuides, setShowMotionGuides] = useState(false);
+  const [exitingDeleteId, setExitingDeleteId] = useState<string | null>(null);
+
+  const hasAnyMotionPaths = useMemo(
+    () =>
+      page.frames.some((f) =>
+        f.elements.some(
+          (el) =>
+            el.visible &&
+            Boolean(el.animation.motionPath?.enabled) &&
+            (el.animation.motionPath?.points.length || 0) >= 2
+        )
+      ),
+    [page.frames]
+  );
+
+  useEffect(() => {
+    if (!motionPlaying || animLineToolActive || !hasAnyMotionPaths) return;
+    let rafId = 0;
+    const step = (now: number) => {
+      setMotionElapsedSec((now - motionStartEpoch) / 1000);
+      rafId = window.requestAnimationFrame(step);
+    };
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [motionPlaying, animLineToolActive, hasAnyMotionPaths, motionStartEpoch]);
+
+  const findContainingClipBox = useCallback(
+    (frame: DesignFrame, x: number, y: number, excludeElId?: string): string | undefined => {
+      const box = frame.elements.find(
+        (cand) =>
+          cand.id !== excludeElId &&
+          cand.visible &&
+          (cand.props.clipChildren ||
+            cand.name.toLowerCase().includes('clip box') ||
+            cand.type === 'container') &&
+          x >= cand.x &&
+          x <= cand.x + cand.width &&
+          y >= cand.y &&
+          y <= cand.y + cand.height
+      );
+      return box?.id;
+    },
+    []
+  );
+
+  const createClipBoxInFrame = useCallback(
+    (targetFrame: DesignFrame) => {
+      const newBox: DesignElement = {
+        id: uid('el'),
+        type: 'rectangle',
+        name: 'Clip Box Frame',
+        x: Math.round((targetFrame.width - 240) / 2),
+        y: Math.round((targetFrame.height - 240) / 2),
+        width: 240,
+        height: 240,
+        rotation: 0,
+        opacity: 1,
+        visible: true,
+        locked: false,
+        zIndex: targetFrame.elements.length + 1,
+        style: {
+          ...createDefaultStyle(),
+          fillType: 'solid',
+          backgroundColor: 'rgba(15, 23, 42, 0.35)',
+          borderColor: '#22D3EE',
+          borderWidth: 2,
+          borderStyle: 'dashed',
+          borderRadius: 18,
+        },
+        props: { clipChildren: true },
+        animation: {
+          entrance: 'none',
+          hover: 'none',
+          duration: 0.45,
+          delay: 0,
+          easing: 'ease-out',
+          iterationCount: '1',
+        },
+      };
+      onUpdateFrame(targetFrame.id, { elements: [...targetFrame.elements, newBox] }, true);
+      onSelectElement(targetFrame.id, newBox.id);
+      onNotify?.('Added Clip Box Frame — animated objects leaving this box hide & loop cleanly!');
+    },
+    [onNotify, onSelectElement, onUpdateFrame]
+  );
+
+  const triggerCanvasDeleteWithAnim = useCallback(
+    (key: string, action: () => void) => {
+      if (exitingDeleteId === key) return;
+      setExitingDeleteId(key);
+      window.setTimeout(() => {
+        action();
+        setExitingDeleteId(null);
+      }, 175);
+    },
+    [exitingDeleteId]
+  );
 
   useEffect(() => {
     Object.values(liveIframeRefs.current).forEach((iframe) => {
@@ -756,6 +890,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         setDragState((prev) =>
           prev && prev.kind === 'connect' ? { ...prev, currCanvasX: pt.x, currCanvasY: pt.y } : prev
         );
+      } else if (dragState.kind === 'draw-motion-path') {
+        const frame = page.frames.find((f) => f.id === dragState.frameId);
+        if (frame) {
+          const pt = clientToCanvas(e.clientX, e.clientY);
+          const scrollOffset = frameScrollMap[frame.id] || 0;
+          const localX = Math.round(pt.x - frame.x);
+          const localY = Math.round(pt.y - frame.y + scrollOffset);
+          setDragState((prev) => {
+            if (!prev || prev.kind !== 'draw-motion-path') return prev;
+            const last = prev.points[prev.points.length - 1];
+            if (last && Math.hypot(localX - last.x, localY - last.y) < 7) return prev;
+            return { ...prev, points: [...prev.points, { x: localX, y: localY }] };
+          });
+        }
       }
     };
 
@@ -774,6 +922,66 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         if (targetFrame) {
           onCreateConnection(dragState.fromFrameId, dragState.fromElementId, targetFrame.id);
         }
+      } else if (dragState.kind === 'draw-motion-path') {
+        const f = page.frames.find((fr) => fr.id === dragState.frameId);
+        if (f && dragState.points.length >= 2) {
+          const simplified = simplifyMotionPoints(dragState.points, 6);
+          const startPt = simplified[0];
+          const explicitTarget = dragState.targetElementId
+            ? f.elements.find((item) => item.id === dragState.targetElementId && !item.props.clipChildren)
+            : undefined;
+          const nearbyTarget =
+            explicitTarget ||
+            f.elements.find(
+              (item) =>
+                item.visible &&
+                !item.props.clipChildren &&
+                Math.hypot(item.x + item.width / 2 - startPt.x, item.y + item.height / 2 - startPt.y) <=
+                  Math.max(52, Math.max(item.width, item.height) * 0.65)
+            );
+          if (nearbyTarget) {
+            const clipBoxId = findContainingClipBox(f, startPt.x, startPt.y, nearbyTarget.id);
+            onUpdateElement(
+              f.id,
+              nearbyTarget.id,
+              {
+                animation: {
+                  ...nearbyTarget.animation,
+                  motionPath: {
+                    enabled: true,
+                    points: simplified,
+                    duration: 2.8,
+                    delay: 0,
+                    easing: 'ease-in-out',
+                    loop: true,
+                    loopCount: 'infinite',
+                    direction: 'normal',
+                    hideAtEnd: Boolean(clipBoxId),
+                    clipToBoxId: clipBoxId,
+                  },
+                },
+              },
+              true
+            );
+            setPendingMotionPath(null);
+            setAnimLineToolActive(false);
+            setMotionStartEpoch(performance.now());
+            setMotionElapsedSec(0);
+            setMotionPlaying(true);
+            onSelectElement(f.id, nearbyTarget.id);
+            onNotify?.(
+              clipBoxId
+                ? `Animation Line active on "${nearbyTarget.name}" (clipped & looping inside box)!`
+                : `Animation Line active on "${nearbyTarget.name}"!`
+            );
+          } else {
+            setPendingMotionPath({ frameId: f.id, points: simplified });
+            setAnimLineToolActive(false);
+            onNotify?.(
+              'Line drawn! Drag any Circle, Image, or Text onto this line (or select one & click Attach).'
+            );
+          }
+        }
       } else if (
         dragState.kind === 'move-frame' ||
         dragState.kind === 'move-el' ||
@@ -787,6 +995,53 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           const f = page.frames.find((fr) => fr.id === dragState.frameId);
           const el = f?.elements.find((item) => item.id === dragState.elementId);
           if (f && el) {
+            if (
+              dragState.kind === 'move-el' &&
+              pendingMotionPath &&
+              pendingMotionPath.frameId === f.id &&
+              !el.props.clipChildren
+            ) {
+              const cx = el.x + el.width / 2;
+              const cy = el.y + el.height / 2;
+              const hitsPath = pendingMotionPath.points.some(
+                (pt) => Math.hypot(pt.x - cx, pt.y - cy) <= 58
+              );
+              if (hitsPath) {
+                const startPt = pendingMotionPath.points[0];
+                const clipBoxId = findContainingClipBox(f, startPt.x, startPt.y, el.id);
+                onUpdateElement(
+                  f.id,
+                  el.id,
+                  {
+                    x: el.x,
+                    y: el.y,
+                    animation: {
+                      ...el.animation,
+                      motionPath: {
+                        enabled: true,
+                        points: pendingMotionPath.points,
+                        duration: 2.8,
+                        delay: 0,
+                        easing: 'ease-in-out',
+                        loop: true,
+                        loopCount: 'infinite',
+                        direction: 'normal',
+                        hideAtEnd: Boolean(clipBoxId),
+                        clipToBoxId: clipBoxId,
+                      },
+                    },
+                  },
+                  true
+                );
+                setPendingMotionPath(null);
+                setMotionStartEpoch(performance.now());
+                setMotionElapsedSec(0);
+                setMotionPlaying(true);
+                onNotify?.(`Attached "${el.name}" to your Animation Line!`);
+                setDragState(null);
+                return;
+              }
+            }
             onUpdateElement(
               f.id,
               el.id,
@@ -827,7 +1082,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       window.removeEventListener('mousemove', handleMove);
       window.removeEventListener('mouseup', handleUp);
     };
-  }, [dragState, zoom, pan, page.frames, snapToGrid, snapStep]);
+  }, [dragState, zoom, pan, page.frames, snapToGrid, snapStep, frameScrollMap, pendingMotionPath, findContainingClipBox]);
 
   const handleWheel = (e: React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
@@ -1182,6 +1437,56 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           >
             {snapStep}px
           </button>
+          <div className="w-px h-5 bg-white/15 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => {
+              const next = !animLineToolActive;
+              setAnimLineToolActive(next);
+              if (next) {
+                onNotify?.(
+                  'Animation Line Tool active — draw an S-curve or straight path on your screen!'
+                );
+              }
+            }}
+            title="Animation Line Tool — draw any path or S-curve for selected/dropped objects to follow"
+            className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all whitespace-nowrap cursor-pointer ${
+              animLineToolActive
+                ? 'bg-gradient-to-r from-cyan-500 to-violet-600 text-white shadow-[0_0_16px_rgba(34,211,238,0.5)]'
+                : 'text-cyan-200 hover:text-white hover:bg-cyan-500/15'
+            }`}
+          >
+            <Spline className="w-3.5 h-3.5" />
+            <span>Anim Line</span>
+          </button>
+          {activeFrame && (
+            <button
+              type="button"
+              onClick={() => createClipBoxInFrame(activeFrame)}
+              title="Add Clip Box Frame (objects leaving this box clip/hide and loop)"
+              className="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-200 hover:text-white hover:bg-white/10 flex items-center gap-1 whitespace-nowrap cursor-pointer"
+            >
+              <Box className="w-3.5 h-3.5 text-cyan-300" />
+              <span className="hidden xl:inline">+ Clip Box</span>
+            </button>
+          )}
+          {hasAnyMotionPaths && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!motionPlaying) setMotionStartEpoch(performance.now() - motionElapsedSec * 1000);
+                setMotionPlaying((p) => !p);
+              }}
+              title={motionPlaying ? 'Pause Animation Lines' : 'Play Animation Lines'}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                motionPlaying
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-amber-500/20 text-amber-300'
+              }`}
+            >
+              {motionPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
         </DraggableHudWidget>
       </div>
@@ -1192,6 +1497,471 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           Drag any cyan handle on an element to another frame to wire an interactive flow
         </div>
       )}
+
+      {/* Floating Animation Line & Clip Box Control HUD */}
+      {(animLineToolActive ||
+        pendingMotionPath ||
+        (() => {
+          const f = page.frames.find((fr) => fr.id === selectedFrameId);
+          const el = f?.elements.find((item) => item.id === selectedElementId);
+          return Boolean(el?.animation.motionPath?.points?.length);
+        })()) && (() => {
+        const hudFrame =
+          page.frames.find((fr) => fr.id === (pendingMotionPath?.frameId || selectedFrameId)) ||
+          activeFrame;
+        const hudEl = hudFrame?.elements.find((item) => item.id === selectedElementId) || null;
+        const hudMp = hudEl?.animation.motionPath;
+
+        const applyEdgePreset = (preset: EdgePathPreset) => {
+          if (!hudFrame || !hudEl) return;
+          const pts = createEdgeToEdgeMotionPoints(
+            hudFrame.width,
+            hudFrame.height,
+            hudEl.width,
+            hudEl.height,
+            hudEl.y + hudEl.height / 2,
+            hudEl.x + hudEl.width / 2,
+            preset
+          );
+          const isOneTime = preset !== 's-curve';
+          onUpdateElement(
+            hudFrame.id,
+            hudEl.id,
+            {
+              animation: {
+                ...hudEl.animation,
+                motionPath: {
+                  enabled: true,
+                  points: pts,
+                  duration: hudMp?.duration || 3,
+                  delay: hudMp?.delay || 0,
+                  easing: hudMp?.easing || 'ease-in-out',
+                  loop: !isOneTime,
+                  loopCount: isOneTime ? 1 : 'infinite',
+                  direction: 'normal',
+                  orientAlongPath: hudMp?.orientAlongPath ?? (preset === 's-curve'),
+                  speedScale: hudMp?.speedScale ?? 1,
+                  hideAtEnd: hudMp?.hideAtEnd ?? false,
+                  clipToBoxId: hudMp?.clipToBoxId,
+                },
+              },
+            },
+            true
+          );
+          setPendingMotionPath(null);
+          setAnimLineToolActive(false);
+          setMotionStartEpoch(performance.now());
+          setMotionElapsedSec(0);
+          setMotionPlaying(true);
+          onNotify?.(
+            `Applied ${preset.replace(/-/g, ' ')} path (${isOneTime ? '1× Once' : '∞ Loop'}) — guide hidden`
+          );
+        };
+
+        return (
+          <div
+            onMouseDown={(e) => e.stopPropagation()}
+            className="absolute top-16 left-1/2 -translate-x-1/2 z-30 px-3 py-2 rounded-2xl bg-[#0A1022]/96 border border-cyan-400/50 shadow-[0_14px_40px_rgba(0,0,0,0.75),0_0_24px_rgba(34,211,238,0.28)] backdrop-blur-xl flex flex-wrap items-center gap-1.5 text-[11px] text-white max-w-[96%]"
+          >
+            <span className="flex items-center gap-1 font-bold text-cyan-200 mr-1">
+              <Spline className="w-3.5 h-3.5 text-cyan-400" />
+              <span>
+                {animLineToolActive
+                  ? 'Draw Path (auto-hides after drawing)'
+                  : pendingMotionPath
+                    ? 'Drag element onto line or Attach'
+                    : `Path: ${hudEl?.name}`}
+              </span>
+            </span>
+
+            {hudEl && hudFrame && !hudEl.props.clipChildren && (
+              <div className="flex items-center gap-1 bg-white/5 px-1.5 py-0.5 rounded-lg border border-white/10">
+                <span className="text-[9.5px] text-slate-400 font-semibold">Quick:</span>
+                {(
+                  [
+                    ['left-to-right', 'L→R Edge'],
+                    ['right-to-left', 'R→L Edge'],
+                    ['top-to-bottom', 'T→B Edge'],
+                    ['s-curve', 'S-Curve'],
+                  ] as const
+                ).map(([presetKey, lbl]) => (
+                  <button
+                    key={presetKey}
+                    type="button"
+                    onClick={() => applyEdgePreset(presetKey)}
+                    className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/35 text-cyan-100 text-[9.5px] font-semibold cursor-pointer"
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {pendingMotionPath && hudEl && hudFrame && !hudEl.props.clipChildren && (
+              <button
+                type="button"
+                onClick={() => {
+                  const startPt = pendingMotionPath.points[0];
+                  const clipBoxId = findContainingClipBox(hudFrame, startPt.x, startPt.y, hudEl.id);
+                  onUpdateElement(
+                    hudFrame.id,
+                    hudEl.id,
+                    {
+                      animation: {
+                        ...hudEl.animation,
+                        motionPath: {
+                          enabled: true,
+                          points: pendingMotionPath.points,
+                          duration: 2.8,
+                          delay: 0,
+                          easing: 'ease-in-out',
+                          loop: true,
+                          loopCount: 'infinite',
+                          direction: 'normal',
+                          orientAlongPath: false,
+                          speedScale: 1,
+                          hideAtEnd: Boolean(clipBoxId),
+                          clipToBoxId: clipBoxId,
+                        },
+                      },
+                    },
+                    true
+                  );
+                  setPendingMotionPath(null);
+                  setMotionStartEpoch(performance.now());
+                  setMotionElapsedSec(0);
+                  setMotionPlaying(true);
+                  onNotify?.(`Attached Animation Line to "${hudEl.name}" (line hidden)!`);
+                }}
+                className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-cyan-500 to-violet-600 font-bold text-white cursor-pointer"
+              >
+                Attach "{hudEl.name}"
+              </button>
+            )}
+
+            {hudMp && hudEl && hudFrame && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!motionPlaying) setMotionStartEpoch(performance.now() - motionElapsedSec * 1000);
+                    setMotionPlaying((v) => !v);
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer"
+                >
+                  {motionPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{motionPlaying ? 'Pause' : 'Play'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMotionStartEpoch(performance.now());
+                    setMotionElapsedSec(0);
+                    setMotionPlaying(true);
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Replay</span>
+                </button>
+
+                {/* Duration in seconds */}
+                <label className="flex items-center gap-1 px-1.5 py-0.5 rounded-lg bg-[#070B18] border border-cyan-500/30">
+                  <span className="text-[9.5px] text-slate-400">Time</span>
+                  <input
+                    type="number"
+                    min={0.2}
+                    max={60}
+                    step={0.5}
+                    value={hudMp.duration}
+                    onChange={(e) => {
+                      const val = Math.max(0.2, Math.min(60, Number(e.target.value) || 0.2));
+                      onUpdateElement(
+                        hudFrame.id,
+                        hudEl.id,
+                        { animation: { ...hudEl.animation, motionPath: { ...hudMp, duration: val } } },
+                        true
+                      );
+                    }}
+                    className="w-11 bg-transparent text-cyan-100 text-[10.5px] font-bold text-center outline-none"
+                  />
+                  <span className="text-[9.5px] text-cyan-400">s</span>
+                </label>
+
+                {/* Quick Second Presets */}
+                <div className="flex items-center gap-0.5">
+                  {[1, 2, 3, 5].map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => {
+                        onUpdateElement(
+                          hudFrame.id,
+                          hudEl.id,
+                          { animation: { ...hudEl.animation, motionPath: { ...hudMp, duration: sec } } },
+                          true
+                        );
+                        setMotionStartEpoch(performance.now());
+                        setMotionElapsedSec(0);
+                        setMotionPlaying(true);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold cursor-pointer ${
+                        Math.abs(hudMp.duration - sec) < 0.05
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+
+                {/* One-Time Edge-to-Edge vs Loopings */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      {
+                        animation: {
+                          ...hudEl.animation,
+                          motionPath: {
+                            ...hudMp,
+                            loop: false,
+                            loopCount: 1,
+                          },
+                        },
+                      },
+                      true
+                    );
+                    setMotionStartEpoch(performance.now());
+                    setMotionElapsedSec(0);
+                    setMotionPlaying(true);
+                  }}
+                  title="Move across edge-to-edge only 1 time and stop"
+                  className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold cursor-pointer ${
+                    !hudMp.loop
+                      ? 'bg-violet-500/30 border-violet-400/60 text-violet-100'
+                      : 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  1× Once
+                </button>
+
+                <select
+                  value={
+                    !hudMp.loop
+                      ? '1'
+                      : hudMp.loopCount === 'infinite'
+                        ? 'infinite'
+                        : String(hudMp.loopCount)
+                  }
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      {
+                        animation: {
+                          ...hudEl.animation,
+                          motionPath: {
+                            ...hudMp,
+                            loop: v !== '1',
+                            loopCount: v === 'infinite' ? 'infinite' : Number(v),
+                          },
+                        },
+                      },
+                      true
+                    );
+                    setMotionStartEpoch(performance.now());
+                    setMotionElapsedSec(0);
+                    setMotionPlaying(true);
+                  }}
+                  title="Loop count"
+                  className="px-1.5 py-0.5 rounded-lg bg-[#070B18] border border-emerald-500/35 text-[10px] text-emerald-100 outline-none"
+                >
+                  <option value="infinite">Loop ∞</option>
+                  <option value="1">Once (1×)</option>
+                  <option value="2">2× Loops</option>
+                  <option value="3">3× Loops</option>
+                  <option value="5">5× Loops</option>
+                </select>
+
+                {/* Direction (Normal / Bounce / Reverse) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextDir =
+                      hudMp.direction === 'normal'
+                        ? 'alternate'
+                        : hudMp.direction === 'alternate'
+                          ? 'reverse'
+                          : 'normal';
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      { animation: { ...hudEl.animation, motionPath: { ...hudMp, direction: nextDir } } },
+                      true
+                    );
+                  }}
+                  className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 flex items-center gap-1 text-[10px] cursor-pointer"
+                  title="Toggle Normal / Bounce Back & Forth / Reverse"
+                >
+                  <Repeat className="w-3 h-3 text-cyan-300" />
+                  <span>
+                    {hudMp.direction === 'alternate'
+                      ? 'Bounce'
+                      : hudMp.direction === 'reverse'
+                        ? 'Reverse'
+                        : 'Forward'}
+                  </span>
+                </button>
+
+                {/* Extra Feature 1: Auto-Orient Along Curve */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      {
+                        animation: {
+                          ...hudEl.animation,
+                          motionPath: {
+                            ...hudMp,
+                            orientAlongPath: !hudMp.orientAlongPath,
+                          },
+                        },
+                      },
+                      true
+                    )
+                  }
+                  title="Rotate element dynamically along the path direction"
+                  className={`px-2 py-0.5 rounded-lg flex items-center gap-1 border text-[10px] cursor-pointer ${
+                    hudMp.orientAlongPath
+                      ? 'bg-amber-500/25 border-amber-400/60 text-amber-100'
+                      : 'bg-white/5 border-white/15 text-slate-300'
+                  }`}
+                >
+                  <Compass className="w-3 h-3" />
+                  <span>Auto-Orient</span>
+                </button>
+
+                {/* Extra Feature 2: Easing + Speed */}
+                <select
+                  value={hudMp.easing || 'ease-in-out'}
+                  onChange={(e) =>
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      {
+                        animation: {
+                          ...hudEl.animation,
+                          motionPath: {
+                            ...hudMp,
+                            easing: e.target.value as 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out',
+                          },
+                        },
+                      },
+                      true
+                    )
+                  }
+                  title="Path easing curve"
+                  className="px-1.5 py-0.5 rounded-lg bg-[#070B18] border border-cyan-500/35 text-[10px] text-cyan-100 outline-none"
+                >
+                  <option value="linear">Linear</option>
+                  <option value="ease-in">Ease In</option>
+                  <option value="ease-out">Ease Out</option>
+                  <option value="ease-in-out">Smooth</option>
+                </select>
+
+                <select
+                  value={hudMp.clipToBoxId || ''}
+                  onChange={(e) =>
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      {
+                        animation: {
+                          ...hudEl.animation,
+                          motionPath: {
+                            ...hudMp,
+                            clipToBoxId: e.target.value || undefined,
+                            hideAtEnd: Boolean(e.target.value),
+                          },
+                        },
+                      },
+                      true
+                    )
+                  }
+                  title="Clip object inside a square box"
+                  className="px-1.5 py-0.5 rounded-lg bg-[#070B18] border border-cyan-500/35 text-[10px] text-cyan-100 outline-none"
+                >
+                  <option value="">Clip Box: None</option>
+                  {hudFrame.elements
+                    .filter((cand) => cand.id !== hudEl.id)
+                    .map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        Clip in: {cand.name}
+                      </option>
+                    ))}
+                </select>
+
+                {/* Guide Visibility Toggle (Hidden by default!) */}
+                <button
+                  type="button"
+                  onClick={() => setShowMotionGuides((v) => !v)}
+                  title="Toggle drawn line guide visibility (hidden by default)"
+                  className={`px-2 py-0.5 rounded-lg flex items-center gap-1 border text-[10px] cursor-pointer ${
+                    showMotionGuides
+                      ? 'bg-cyan-500/25 border-cyan-400/50 text-cyan-100'
+                      : 'bg-white/5 border-white/15 text-slate-400'
+                  }`}
+                >
+                  {showMotionGuides ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                  <span>{showMotionGuides ? 'Guide On' : 'Line Hidden'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateElement(
+                      hudFrame.id,
+                      hudEl.id,
+                      { animation: { ...hudEl.animation, motionPath: undefined } },
+                      true
+                    )
+                  }
+                  className="px-2 py-0.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 cursor-pointer"
+                >
+                  Clear Path
+                </button>
+              </>
+            )}
+
+            {pendingMotionPath && (
+              <button
+                type="button"
+                onClick={() => setPendingMotionPath(null)}
+                className="px-2 py-0.5 rounded-lg bg-rose-500/20 text-rose-200 cursor-pointer"
+              >
+                Discard Line
+              </button>
+            )}
+
+            {animLineToolActive && (
+              <button
+                type="button"
+                onClick={() => setAnimLineToolActive(false)}
+                className="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 cursor-pointer"
+              >
+                Done
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Multi-Select Badge */}
       {selectedElementIds.length > 1 && (
@@ -1826,6 +2596,34 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         }
                       }
 
+                      // 4b. Dragged Glassmorphism / Template Theme dropped onto frame
+                      const themeRaw = e.dataTransfer.getData('application/designx-template-theme');
+                      if (themeRaw) {
+                        try {
+                          const theme = JSON.parse(themeRaw) as ThemePreset;
+                          if (theme.fontFamily) ensureGoogleFontLoaded(theme.fontFamily);
+                          if (onApplyThemePreset) {
+                            onSelectFrame(frame.id);
+                            onApplyThemePreset(theme);
+                          } else {
+                            onUpdateFrame(
+                              frame.id,
+                              {
+                                backgroundType: 'gradient',
+                                gradient: theme.frameGradient,
+                                backgroundColor: theme.bg1,
+                                borderRadius: theme.borderRadius,
+                              },
+                              true
+                            );
+                          }
+                          onNotify?.(`Applied "${theme.name}" template to frame!`);
+                          return;
+                        } catch {
+                          // fall through
+                        }
+                      }
+
                       // 5. Internal Component / Element drag
                       const elType = e.dataTransfer.getData('application/designx-element') as ElementType;
                       if (!elType) return;
@@ -1957,10 +2755,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onDeleteFrame(frame.id);
+                              triggerCanvasDeleteWithAnim(`frame:${frame.id}`, () =>
+                                onDeleteFrame(frame.id)
+                              );
                             }}
                             title="Delete frame"
-                            className="p-1 rounded bg-[#13192D] text-slate-400 hover:text-rose-400 border border-white/10"
+                            className={`p-1 rounded bg-[#13192D] text-slate-400 hover:text-rose-400 border border-white/10 transition-all duration-200 ${
+                              exitingDeleteId === `frame:${frame.id}`
+                                ? 'scale-50 opacity-0 -rotate-12'
+                                : 'scale-100'
+                            }`}
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -1970,12 +2774,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
                     {/* Frame Artboard Body */}
                     <div
+                      data-frame-artboard="true"
                       onMouseDown={(e) => {
                         e.stopPropagation();
                         onSelectFrame(frame.id);
                         onSelectConnection(null);
                         setContextMenu(null);
                         setEditingTextId(null);
+                        if (animLineToolActive && e.button === 0 && !spacePressed) {
+                          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                          const scrollOffset = frameScrollMap[frame.id] || 0;
+                          const localX = Math.round((e.clientX - rect.left) / zoom);
+                          const localY = Math.round((e.clientY - rect.top) / zoom + scrollOffset);
+                          setDragState({
+                            kind: 'draw-motion-path',
+                            frameId: frame.id,
+                            points: [{ x: localX, y: localY }],
+                            targetElementId: selectedFrameId === frame.id ? selectedElementId : null,
+                          });
+                          return;
+                        }
                         if (e.button === 0 && !spacePressed && !(page.importedCode && frame.liveCodePreview)) {
                           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
                           const localX = (e.clientX - rect.left) / zoom;
@@ -2061,13 +2879,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       style={{
                         borderRadius: `${frame.borderRadius}px`,
                         overflow: frame.clipContent || maxFrameScroll > 0 ? 'hidden' : 'visible',
+                        cursor: animLineToolActive ? 'crosshair' : undefined,
                       }}
                       className={`relative w-full h-full transition-all duration-300 ease-out hover:scale-[1.012] hover:shadow-[0_32px_90px_rgba(34,211,238,0.25)] ${
                         selectedConn?.toFrameId === frame.id
                           ? 'ring-2 ring-fuchsia-400 shadow-[0_0_46px_rgba(232,121,249,0.75)]'
-                          : isFrameSelected
-                            ? 'ring-2 ring-violet-500 shadow-[0_0_50px_rgba(109,74,255,0.28)]'
-                            : 'ring-1 ring-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.65)]'
+                          : animLineToolActive
+                            ? 'ring-2 ring-cyan-400 shadow-[0_0_46px_rgba(34,211,238,0.4)]'
+                            : isFrameSelected
+                              ? 'ring-2 ring-violet-500 shadow-[0_0_50px_rgba(109,74,255,0.28)]'
+                              : 'ring-1 ring-white/15 shadow-[0_24px_70px_rgba(0,0,0,0.65)]'
                       }`}
                     >
                       {/* Link Target Beacon when a Connection Link Line points here */}
@@ -2262,10 +3083,49 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             const showConnectHandle =
                               workspaceMode === 'prototype' || isPrimarySelected;
 
-                            return (
+                            const mp = el.animation.motionPath;
+                            const isMovingThisEl =
+                              dragState?.kind === 'move-el' && dragState.elementId === el.id;
+                            const mpSample =
+                              !animLineToolActive &&
+                              !isMovingThisEl &&
+                              mp?.enabled &&
+                              mp.points.length >= 2
+                                ? evaluateMotionPathAtTime(mp, motionElapsedSec)
+                                : null;
+                            const renderX = mpSample ? Math.round(mpSample.x - el.width / 2) : el.x;
+                            const renderY = mpSample ? Math.round(mpSample.y - el.height / 2) : el.y;
+                            const renderHidden = mpSample ? !mpSample.visible : false;
+                            const renderRotation =
+                              (el.rotation || 0) +
+                              (mpSample && (mp?.orientAlongPath || mp?.rotateAlongPath) ? mpSample.angleDeg : 0);
+                            const clipBox = mp?.clipToBoxId
+                              ? frame.elements.find((b) => b.id === mp.clipToBoxId)
+                              : undefined;
+
+                            const elNode = (
                               <div
-                                key={el.id}
+                                key={clipBox ? undefined : el.id}
                                 onMouseDown={(e) => {
+                                  if (animLineToolActive && e.button === 0 && !spacePressed) {
+                                    // Let frame artboard start drawing a motion line starting from this element!
+                                    const frameBody = e.currentTarget.closest('[data-frame-artboard="true"]');
+                                    if (frameBody) {
+                                      e.stopPropagation();
+                                      const rect = frameBody.getBoundingClientRect();
+                                      const scrollOffset = frameScrollMap[frame.id] || 0;
+                                      const localX = Math.round((e.clientX - rect.left) / zoom);
+                                      const localY = Math.round((e.clientY - rect.top) / zoom + scrollOffset);
+                                      onSelectElement(frame.id, el.id);
+                                      setDragState({
+                                        kind: 'draw-motion-path',
+                                        frameId: frame.id,
+                                        points: [{ x: localX, y: localY }],
+                                        targetElementId: el.props.clipChildren ? null : el.id,
+                                      });
+                                    }
+                                    return;
+                                  }
                                   e.stopPropagation();
                                   setContextMenu(null);
                                   onSelectElement(frame.id, el.id, e.shiftKey);
@@ -2313,19 +3173,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                         position: 'relative',
                                         width: '100%',
                                         minHeight: el.height,
-                                        opacity: el.opacity,
-                                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                                        opacity: renderHidden ? 0 : el.opacity,
+                                        transform: renderRotation ? `rotate(${renderRotation.toFixed(1)}deg)` : undefined,
                                         zIndex: el.zIndex,
                                       }
                                     : {
                                         position: 'absolute',
-                                        left: el.x,
-                                        top: el.y,
+                                        left: clipBox ? renderX - clipBox.x : renderX,
+                                        top: clipBox ? renderY - clipBox.y : renderY,
                                         width: el.width,
                                         height: el.height,
-                                        opacity: el.opacity,
-                                        transform: el.rotation ? `rotate(${el.rotation}deg)` : undefined,
+                                        opacity: renderHidden ? 0 : el.opacity,
+                                        transform: renderRotation ? `rotate(${renderRotation.toFixed(1)}deg)` : undefined,
                                         zIndex: el.zIndex,
+                                        pointerEvents: clipBox ? 'auto' : undefined,
                                       }
                                 }
                                 onDragOver={(e) => {
@@ -2335,6 +3196,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                     types.includes('application/designx-effect') ||
                                     types.includes('application/designx-animation') ||
                                     types.includes('application/designx-sound') ||
+                                    types.includes('application/designx-template-theme') ||
+                                    types.includes('application/designx-layout-template') ||
                                     types.includes('Files')
                                   ) {
                                     e.preventDefault();
@@ -2352,15 +3215,60 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                   const animRaw = e.dataTransfer.getData('application/designx-animation');
                                   const soundRaw = e.dataTransfer.getData('application/designx-sound');
                                   const textPresetRaw = e.dataTransfer.getData('application/designx-text-preset');
+                                  const themeRaw = e.dataTransfer.getData('application/designx-template-theme');
                                   const imgFile = Array.from(e.dataTransfer.files || []).find(
                                     (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|svg|gif)$/i.test(f.name)
                                   );
-                                  if (!colorRaw && !effectRaw && !animRaw && !soundRaw && !textPresetRaw && !imgFile) return;
+                                  if (!colorRaw && !effectRaw && !animRaw && !soundRaw && !textPresetRaw && !themeRaw && !imgFile) return;
 
                                   e.preventDefault();
                                   e.stopPropagation();
                                   setDropTargetElId(null);
                                   onSelectElement(frame.id, el.id);
+
+                                  if (themeRaw) {
+                                    try {
+                                      const theme = JSON.parse(themeRaw) as ThemePreset;
+                                      if (theme.fontFamily) ensureGoogleFontLoaded(theme.fontFamily);
+                                      const targetIds =
+                                        selectedFrameId === frame.id &&
+                                        selectedElementIds.length > 1 &&
+                                        selectedElementIds.includes(el.id)
+                                          ? selectedElementIds
+                                          : [el.id];
+                                      targetIds.forEach((tid) => {
+                                        const target = frame.elements.find((item) => item.id === tid);
+                                        if (!target) return;
+                                        const isBtn = target.type === 'button';
+                                        onUpdateElement(
+                                          frame.id,
+                                          tid,
+                                          {
+                                            style: {
+                                              ...target.style,
+                                              fillType: isBtn ? 'linear-gradient' : 'solid',
+                                              backgroundColor: theme.surface || target.style.backgroundColor,
+                                              gradient: (isBtn ? theme.buttonGradient : theme.frameGradient) || target.style.gradient,
+                                              borderColor: theme.border || target.style.borderColor,
+                                              borderWidth: theme.glassmorphism ? 1.5 : Math.max(1, target.style.borderWidth || 1),
+                                              borderRadius: theme.borderRadius ?? target.style.borderRadius,
+                                              glassmorphism: Boolean(theme.glassmorphism),
+                                              backdropBlur: theme.glassmorphism ? 18 : 0,
+                                              color: isBtn ? '#FFFFFF' : theme.text || target.style.color,
+                                              fontFamily: theme.fontFamily || target.style.fontFamily,
+                                            },
+                                          },
+                                          true
+                                        );
+                                      });
+                                      onNotify?.(
+                                        `Applied "${theme.name}" template to ${targetIds.length} element${targetIds.length === 1 ? '' : 's'}!`
+                                      );
+                                    } catch {
+                                      // ignore invalid template drop
+                                    }
+                                    return;
+                                  }
 
                                   if (textPresetRaw) {
                                     try {
@@ -2590,8 +3498,102 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                 )}
                               </div>
                             );
+
+                            if (clipBox && !frame.autoLayout.enabled) {
+                              return (
+                                <div
+                                  key={el.id}
+                                  style={{
+                                    position: 'absolute',
+                                    left: clipBox.x,
+                                    top: clipBox.y,
+                                    width: clipBox.width,
+                                    height: clipBox.height,
+                                    borderRadius: clipBox.style.borderRadius,
+                                    overflow: 'hidden',
+                                    pointerEvents: 'none',
+                                    zIndex: Math.max(el.zIndex, clipBox.zIndex + 1),
+                                  }}
+                                >
+                                  {elNode}
+                                </div>
+                              );
+                            }
+
+                            return elNode;
                           })}
                       </div>
+
+                      {/* Animation Line (Motion Path) SVG Overlay — Auto-hidden after drawing unless Guide toggle is turned ON */}
+                      {((dragState?.kind === 'draw-motion-path' && dragState.frameId === frame.id) ||
+                        pendingMotionPath?.frameId === frame.id ||
+                        (showMotionGuides &&
+                          frame.elements.some((el) => (el.animation.motionPath?.points.length || 0) >= 2))) && (
+                        <svg
+                          width={frame.width}
+                          height={frame.height}
+                          viewBox={`0 0 ${frame.width} ${frame.height}`}
+                          className="absolute inset-0 pointer-events-none z-40"
+                          style={{
+                            transform: maxFrameScroll > 0 ? `translateY(-${currentFrameScroll}px)` : undefined,
+                          }}
+                        >
+                          {showMotionGuides &&
+                            frame.elements.map((el) => {
+                              const pts = el.animation.motionPath?.points;
+                              if (!pts || pts.length < 2) return null;
+                              const active = selectedElementId === el.id || animLineToolActive;
+                              return (
+                                <g key={`mp_${el.id}`} opacity={active ? 0.95 : 0.45}>
+                                  <path
+                                    d={pointsToSmoothSvgPath(pts)}
+                                    fill="none"
+                                    stroke="#22D3EE"
+                                    strokeWidth={2.5}
+                                    strokeDasharray="6 5"
+                                    strokeLinecap="round"
+                                  />
+                                  <circle cx={pts[0].x} cy={pts[0].y} r={5} fill="#10B981" stroke="#fff" strokeWidth={1.5} />
+                                  <circle cx={pts[pts.length - 1].x} cy={pts[pts.length - 1].y} r={5} fill="#F43F5E" stroke="#fff" strokeWidth={1.5} />
+                                </g>
+                              );
+                            })}
+
+                          {pendingMotionPath && pendingMotionPath.frameId === frame.id && (
+                            <g>
+                              <path
+                                d={pointsToSmoothSvgPath(pendingMotionPath.points)}
+                                fill="none"
+                                stroke="#E879F9"
+                                strokeWidth={3}
+                                strokeDasharray="7 5"
+                                strokeLinecap="round"
+                              />
+                              <circle
+                                cx={pendingMotionPath.points[0].x}
+                                cy={pendingMotionPath.points[0].y}
+                                r={6}
+                                fill="#22D3EE"
+                                stroke="#fff"
+                                strokeWidth={2}
+                              />
+                            </g>
+                          )}
+
+                          {dragState?.kind === 'draw-motion-path' &&
+                            dragState.frameId === frame.id &&
+                            dragState.points.length >= 2 && (
+                              <path
+                                d={pointsToSmoothSvgPath(dragState.points)}
+                                fill="none"
+                                stroke="#22D3EE"
+                                strokeWidth={3.5}
+                                strokeDasharray="6 4"
+                                strokeLinecap="round"
+                              />
+                            )}
+                        </svg>
+                      )}
 
                       {/* Linked Scroll Dock & Sticky Anchor Bar for Selected Overflowing Frames */}
                       {((selectedFrameId === frame.id && (maxFrameScroll > 0 || frame.siteMode === 'single-page')) ||
@@ -3172,26 +4174,56 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               <div className="p-3 space-y-2.5 max-h-[78vh] overflow-y-auto">
                 {/* Canva-Style Side Editor Bar Launchers */}
                 {onOpenSideEditor && (
-                  <div className="grid grid-cols-5 gap-1 pb-2 border-b border-white/10">
-                    {([
-                      { id: 'edit', label: 'Edit', cls: 'from-violet-600/40 to-cyan-600/35 text-white border-cyan-400/40' },
-                      { id: 'position', label: 'Position', cls: 'bg-white/8 text-cyan-200 border-white/15' },
-                      { id: 'size', label: 'Size', cls: 'bg-white/8 text-violet-200 border-white/15' },
-                      { id: 'script', label: 'Code', cls: 'bg-white/8 text-amber-200 border-white/15' },
-                      { id: 'bg-remove', label: 'BG Cut', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35' },
-                    ] as const).map((act) => (
+                  <div className="space-y-1.5 pb-2 border-b border-white/10">
+                    <div className="grid grid-cols-5 gap-1">
+                      {([
+                        { id: 'edit', label: 'Edit', cls: 'from-violet-600/40 to-cyan-600/35 text-white border-cyan-400/40' },
+                        { id: 'position', label: 'Position', cls: 'bg-white/8 text-cyan-200 border-white/15' },
+                        { id: 'size', label: 'Size', cls: 'bg-white/8 text-violet-200 border-white/15' },
+                        { id: 'script', label: 'Script', cls: 'bg-white/8 text-amber-200 border-white/15' },
+                        { id: 'bg-remove', label: 'BG Cut', cls: 'bg-emerald-500/20 text-emerald-200 border-emerald-400/35' },
+                      ] as const).map((act) => (
+                        <button
+                          key={act.id}
+                          type="button"
+                          onClick={() => {
+                            onOpenSideEditor(ctxFrame.id, ctxEl.id, act.id);
+                            setContextMenu(null);
+                          }}
+                          className={`py-1.5 rounded-lg bg-gradient-to-b border text-[9.5px] font-bold hover:brightness-125 cursor-pointer ${act.cls}`}
+                        >
+                          {act.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
                       <button
-                        key={act.id}
                         type="button"
                         onClick={() => {
-                          onOpenSideEditor(ctxFrame.id, ctxEl.id, act.id);
+                          onOpenSideEditor(ctxFrame.id, ctxEl.id, 'script');
                           setContextMenu(null);
                         }}
-                        className={`py-1.5 rounded-lg bg-gradient-to-b border text-[9.5px] font-bold hover:brightness-125 cursor-pointer ${act.cls}`}
+                        className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-amber-500/20 to-cyan-500/20 hover:from-amber-500/35 hover:to-cyan-500/35 border border-amber-400/40 text-amber-100 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
                       >
-                        {act.label}
+                        <Code2 className="w-3 h-3 text-amber-300" />
+                        <span>Write Your Script</span>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectElement(ctxFrame.id, ctxEl.id);
+                          setAnimLineToolActive(true);
+                          setContextMenu(null);
+                          onNotify?.(
+                            `Draw an Animation Line for "${ctxEl.name}" anywhere on the screen!`
+                          );
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-gradient-to-r from-cyan-500/20 to-violet-600/25 hover:from-cyan-500/35 hover:to-violet-600/40 border border-cyan-400/40 text-cyan-100 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Spline className="w-3 h-3 text-cyan-300" />
+                        <span>Anim Line</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -5935,11 +6967,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    onDeleteElement(ctxFrame.id, ctxEl.id);
-                    setContextMenu(null);
-                  }}
-                  className="w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-semibold text-center cursor-pointer"
+                  onClick={() =>
+                    triggerCanvasDeleteWithAnim(`el:${ctxEl.id}`, () => {
+                      onDeleteElement(ctxFrame.id, ctxEl.id);
+                      setContextMenu(null);
+                    })
+                  }
+                  className={`w-full py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 font-semibold text-center cursor-pointer transition-all duration-200 ${
+                    exitingDeleteId === `el:${ctxEl.id}`
+                      ? 'scale-75 opacity-0'
+                      : 'scale-100'
+                  }`}
                 >
                   Delete Selected Layer
                 </button>

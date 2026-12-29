@@ -12,6 +12,7 @@ export type LeftSidebarTab =
   | 'media'
   | 'layers'
   | 'files'
+  | 'history'
   | 'projects';
 
 export type RightInspectorTab = 'design' | 'prototype' | 'inspect';
@@ -486,6 +487,56 @@ export interface MusicTrackPreset {
   tags: string[];
 }
 
+export interface MotionPathPoint {
+  x: number;
+  y: number;
+}
+
+export interface ElementMotionPath {
+  enabled: boolean;
+  points: MotionPathPoint[];
+  duration: number; // seconds
+  delay: number; // seconds
+  loop: boolean;
+  loopCount: number | 'infinite';
+  direction: 'normal' | 'reverse' | 'alternate';
+  easing: 'linear' | 'ease' | 'ease-in' | 'ease-out' | 'ease-in-out';
+  rotateAlongPath?: boolean;
+  orientAlongPath?: boolean;
+  speedScale?: number;
+  hideAtEnd?: boolean;
+  clipToBoxId?: string;
+}
+
+export type ActivityHistoryActionType =
+  | 'add'
+  | 'delete'
+  | 'font'
+  | 'effect'
+  | 'style'
+  | 'animation'
+  | 'frame';
+
+export interface DesignActivityHistoryEntry {
+  id: string;
+  timestamp: string;
+  actionType: ActivityHistoryActionType;
+  summary: string;
+  pageId: string;
+  frameId: string;
+  frameName: string;
+  elementId?: string;
+  elementName?: string;
+  elementType?: ElementType;
+  elementSnapshot?: DesignElement;
+  prevElementSnapshot?: DesignElement;
+  meta?: {
+    fontFamily?: string;
+    effectName?: string;
+    coords?: { x: number; y: number };
+  };
+}
+
 export interface ElementAnimation {
   entrance: AnimationType;
   hover: HoverAnimationType;
@@ -501,6 +552,7 @@ export interface ElementAnimation {
   fxColor?: string;
   multiAnimations?: ElementAnimationLayer[];
   soundBindings?: ElementSoundBinding[];
+  motionPath?: ElementMotionPath;
 }
 
 export interface ElementProps {
@@ -543,8 +595,10 @@ export interface ElementProps {
   // Security hardening flags
   passwordHashed?: boolean;
   securityValidated?: boolean;
-  // Custom JavaScript behavior & Input Validation Rules
+  // Custom Multi-Language Script Behavior & Input Validation Rules
   customScript?: string;
+  customScriptLanguage?: 'javascript' | 'python' | 'java' | 'react';
+  clipChildren?: boolean;
   inputValidation?: InputValidationRule;
   // Imported HTML / React DOM Source Tracking for bidirectional sync
   sourceSelector?: string;
